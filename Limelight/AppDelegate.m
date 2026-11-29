@@ -7,6 +7,49 @@
 //
 
 #import "AppDelegate.h"
+#import "Utils.h"
+
+#if !TARGET_OS_TV
+// Exfil: current iOS SDKs refuse to launch apps that don't use the UIScene
+// life cycle, so the window is created here instead of by UIMainStoryboardFile.
+@interface ExfilSceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property (strong, nonatomic) UIWindow *window;
+@end
+
+@implementation ExfilSceneDelegate
+
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
+    if (![scene isKindOfClass:[UIWindowScene class]]) {
+        return;
+    }
+    UIWindowScene* windowScene = (UIWindowScene*)scene;
+    BOOL pad = windowScene.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad;
+    UIStoryboard* storyboard = [UIStoryboard storyboardWithName:(pad ? @"iPad" : @"iPhone") bundle:nil];
+
+    self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
+    [Utils applyExfilThemeToWindow:self.window];
+    self.window.rootViewController = [storyboard instantiateInitialViewController];
+    ((AppDelegate*)UIApplication.sharedApplication.delegate).window = self.window;
+    [self.window makeKeyAndVisible];
+
+    UIApplicationShortcutItem* shortcut = connectionOptions.shortcutItem;
+    if (shortcut != nil) {
+        ((AppDelegate*)UIApplication.sharedApplication.delegate).pcUuidToLoad = (NSString*)[shortcut.userInfo objectForKey:@"UUID"];
+    }
+}
+
+- (void)windowScene:(UIWindowScene *)windowScene performActionForShortcutItem:(UIApplicationShortcutItem *)shortcutItem completionHandler:(void (^)(BOOL))completionHandler {
+    AppDelegate* app = (AppDelegate*)UIApplication.sharedApplication.delegate;
+    app.pcUuidToLoad = (NSString*)[shortcutItem.userInfo objectForKey:@"UUID"];
+    app.shortcutCompletionHandler = completionHandler;
+}
+
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+    [(AppDelegate*)UIApplication.sharedApplication.delegate saveContext];
+}
+
+@end
+#endif
 
 @implementation AppDelegate
 

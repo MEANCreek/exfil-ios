@@ -133,10 +133,10 @@ static NSMutableSet* hostList;
         self.title = _selectedHost.name;
     }
     else if ([hostList count] == 0) {
-        self.title = @"Searching for PCs on your network...";
+        self.title = @"SCANNING FOR PCS...";
     }
     else {
-        self.title = @"Select Host";
+        self.title = @"SELECT PC";
     }
 }
 
@@ -561,7 +561,7 @@ static NSMutableSet* hostList;
 
 - (void) addHostClicked {
     Log(LOG_D, @"Clicked add host");
-    UIAlertController* alertController = [UIAlertController alertControllerWithTitle:@"Add Host Manually" message:@"If Moonlight doesn't find your local gaming PC automatically,\nenter the IP address of your PC" preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController* alertController = [UIAlertController alertControllerWithTitle:@"Add PC" message:@"Enter your PC's Tailscale name or IP address (or its local IP if you're at home)" preferredStyle:UIAlertControllerStyleAlert];
     [alertController addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [alertController addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
         NSString* hostAddress = [((UITextField*)[[alertController textFields] objectAtIndex:0]).text trim];
@@ -584,7 +584,7 @@ static NSMutableSet* hostList;
                             error = [error stringByAppendingString:@"\n\nYour device's network connection is blocking Moonlight. Streaming may not work while connected to this network."];
                         }
                         
-                        UIAlertController* hostNotFoundAlert = [UIAlertController alertControllerWithTitle:@"Add Host Manually" message:error preferredStyle:UIAlertControllerStyleAlert];
+                        UIAlertController* hostNotFoundAlert = [UIAlertController alertControllerWithTitle:@"Add PC" message:error preferredStyle:UIAlertControllerStyleAlert];
                         [Utils addHelpOptionToDialog:hostNotFoundAlert];
                         [hostNotFoundAlert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
                         dispatch_async(dispatch_get_main_queue(), ^{
@@ -937,7 +937,12 @@ static NSMutableSet* hostList;
     // Set the side bar button action. When it's tapped, it'll show the sidebar.
     [_settingsButton setTarget:self.revealViewController];
     [_settingsButton setAction:@selector(revealToggle:)];
-    
+
+    // Exfil look (this screen is a collection view, so the background goes in its backgroundView)
+    UIView* exfilBackground = [[UIView alloc] initWithFrame:self.view.bounds];
+    [Utils applyExfilBackgroundToView:exfilBackground];
+    self.collectionView.backgroundView = exfilBackground;
+
     // Set the host name button action. When it's tapped, it'll show the host selection view.
     [_upButton setTarget:self];
     [_upButton setAction:@selector(showHostSelectionView)];
@@ -1116,6 +1121,9 @@ static NSMutableSet* hostList;
     UIImage* fakeImage = [[UIImage alloc] init];
     [self.navigationController.navigationBar setShadowImage:fakeImage];
     [self.navigationController.navigationBar setBackgroundImage:fakeImage forBarPosition:UIBarPositionAny barMetrics:UIBarMetricsDefault];
+#if !TARGET_OS_TV
+    [Utils styleExfilNavigationBar:self.navigationController.navigationBar];
+#endif
     
     // Check for a pending shortcut action when appearing
     [self handlePendingShortcutAction];
@@ -1446,5 +1454,12 @@ static NSMutableSet* hostList;
     [context.previouslyFocusedView setAlpha:1.0];
 #endif
 }
+
+#if !TARGET_OS_TV
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [Utils layoutExfilBackgroundInView:self.collectionView.backgroundView];
+}
+#endif
 
 @end

@@ -42,6 +42,19 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (void) setMatchScreenEnabled:(BOOL)enabled;
 + (CGSize) streamSizeForBounds:(CGSize)points scale:(CGFloat)scale;
 
+#if !TARGET_OS_TV
+// Exfil's look: dark olive-black, worn khaki, a green flare accent.
++ (UIColor*) exfilKhaki;
++ (UIColor*) exfilBone;
++ (UIColor*) exfilFlare;
++ (UIFont*) exfilFontOfSize:(CGFloat)size;
++ (void) applyExfilThemeToWindow:(UIWindow*)window;
++ (void) styleExfilNavigationBar:(UINavigationBar*)bar;
++ (void) applyExfilBackgroundToView:(UIView*)view;
++ (void) layoutExfilBackgroundInView:(UIView*)view;
++ (UIImage*) exfilTintedImage:(UIImage*)image;
+#endif
+
 @end
 
 @interface NSString (NSStringWithTrim)

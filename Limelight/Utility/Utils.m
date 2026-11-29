@@ -99,6 +99,126 @@ static NSString* const kMatchScreenKey = @"ExfilMatchScreen";
     return CGSizeMake(MAX(width, 2), MAX(height, 2));
 }
 
+#if !TARGET_OS_TV
++ (UIColor*) exfilKhaki { return [UIColor colorWithRed:0.77 green:0.71 blue:0.52 alpha:1]; }
++ (UIColor*) exfilBone  { return [UIColor colorWithRed:0.84 green:0.80 blue:0.67 alpha:1]; }
++ (UIColor*) exfilFlare { return [UIColor colorWithRed:0.47 green:1.00 blue:0.43 alpha:1]; }
++ (UIColor*) exfilBarColor { return [UIColor colorWithRed:0.075 green:0.08 blue:0.06 alpha:1]; }
+
++ (UIFont*) exfilFontOfSize:(CGFloat)size {
+    // DIN Condensed ships with iOS and gives the stencilled, military feel
+    UIFont* font = [UIFont fontWithName:@"DINCondensed-Bold" size:size];
+    return font ?: [UIFont systemFontOfSize:size weight:UIFontWeightHeavy width:UIFontWidthCondensed];
+}
+
++ (void) applyExfilThemeToWindow:(UIWindow*)window {
+    window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    window.tintColor = [self exfilKhaki];
+    [UINavigationBar appearance].tintColor = [self exfilKhaki];
+    [UISwitch appearance].onTintColor = [self exfilKhaki];
+    [UISegmentedControl appearance].selectedSegmentTintColor = [self exfilKhaki];
+    [[UISegmentedControl appearance] setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1]}
+                                                   forState:UIControlStateSelected];
+    [UISlider appearance].minimumTrackTintColor = [self exfilKhaki];
+    [UIActivityIndicatorView appearance].color = [self exfilKhaki];
+}
+
++ (void) styleExfilNavigationBar:(UINavigationBar*)bar {
+    UINavigationBarAppearance* look = [[UINavigationBarAppearance alloc] init];
+    [look configureWithOpaqueBackground];
+    look.backgroundColor = [self exfilBarColor];
+    look.shadowColor = [[self exfilKhaki] colorWithAlphaComponent:0.25];
+    look.titleTextAttributes = @{
+        NSForegroundColorAttributeName: [self exfilKhaki],
+        NSFontAttributeName: [self exfilFontOfSize:22],
+        NSKernAttributeName: @2,
+    };
+    UIBarButtonItemAppearance* buttons = [[UIBarButtonItemAppearance alloc] init];
+    buttons.normal.titleTextAttributes = @{
+        NSForegroundColorAttributeName: [self exfilKhaki],
+        NSFontAttributeName: [self exfilFontOfSize:19],
+    };
+    look.buttonAppearance = buttons;
+    look.backButtonAppearance = buttons;
+    bar.standardAppearance = look;
+    bar.scrollEdgeAppearance = look;
+    bar.compactAppearance = look;
+    bar.compactScrollEdgeAppearance = look;
+    bar.tintColor = [self exfilKhaki];
+    bar.barStyle = UIBarStyleBlack;
+}
+
+static NSString* const kExfilGradientName = @"ExfilGradient";
+
++ (UIImage*) exfilGrain {
+    static UIImage* grain;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CGSize size = CGSizeMake(96, 96);
+        UIGraphicsImageRenderer* r = [[UIGraphicsImageRenderer alloc] initWithSize:size];
+        grain = [r imageWithActions:^(UIGraphicsImageRendererContext* ctx) {
+            for (int y = 0; y < size.height; y++) {
+                for (int x = 0; x < size.width; x++) {
+                    CGFloat a = (arc4random_uniform(100) / 100.0) * 0.06;
+                    [[UIColor colorWithWhite:(arc4random_uniform(2) ? 1 : 0) alpha:a] setFill];
+                    UIRectFill(CGRectMake(x, y, 1, 1));
+                }
+            }
+        }];
+    });
+    return grain;
+}
+
++ (void) applyExfilBackgroundToView:(UIView*)view {
+    // Dark olive at the top fading to near-black, with fine grain over it.
+    // The grain sits on a pass-through view at the very back; the gradient goes behind it.
+    UIView* grainView = [[UIView alloc] initWithFrame:view.bounds];
+    grainView.backgroundColor = [UIColor colorWithPatternImage:[self exfilGrain]];
+    grainView.userInteractionEnabled = NO;
+    grainView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [view insertSubview:grainView atIndex:0];
+    view.backgroundColor = [UIColor blackColor];
+
+    CAGradientLayer* gradient = [CAGradientLayer layer];
+    gradient.name = kExfilGradientName;
+    gradient.colors = @[
+        (id)[UIColor colorWithRed:0.14 green:0.15 blue:0.11 alpha:1].CGColor,
+        (id)[UIColor colorWithRed:0.07 green:0.075 blue:0.055 alpha:1].CGColor,
+        (id)[UIColor colorWithRed:0.03 green:0.03 blue:0.025 alpha:1].CGColor,
+    ];
+    gradient.locations = @[@0, @0.55, @1];
+    gradient.frame = view.bounds;
+    [view.layer insertSublayer:gradient atIndex:0];
+}
+
++ (void) layoutExfilBackgroundInView:(UIView*)view {
+    for (CALayer* layer in view.layer.sublayers) {
+        if ([layer.name isEqualToString:kExfilGradientName]) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            layer.frame = view.bounds;
+            [CATransaction commit];
+        }
+    }
+}
+
++ (UIImage*) exfilTintedImage:(UIImage*)image {
+    // Multiply by khaki: white parts turn khaki, dark parts stay dark, alpha is kept
+    if (image == nil) {
+        return nil;
+    }
+    UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat formatForTraitCollection:[UITraitCollection traitCollectionWithDisplayScale:image.scale]];
+    UIGraphicsImageRenderer* r = [[UIGraphicsImageRenderer alloc] initWithSize:image.size format:format];
+    return [r imageWithActions:^(UIGraphicsImageRendererContext* ctx) {
+        CGRect rect = CGRectMake(0, 0, image.size.width, image.size.height);
+        [image drawInRect:rect];
+        [[self exfilKhaki] setFill];
+        UIRectFillUsingBlendMode(rect, kCGBlendModeMultiply);
+        [image drawInRect:rect blendMode:kCGBlendModeDestinationIn alpha:1];
+    }];
+}
+#endif
+
 + (void) addHelpOptionToDialog:(UIAlertController*)dialog {
 #if !TARGET_OS_TV
     // tvOS doesn't have a browser

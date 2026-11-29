@@ -7,6 +7,7 @@
 //
 
 #import "UIComputerView.h"
+#import "Utils.h"
 
 @implementation UIComputerView {
     TemporaryHost* _host;
@@ -41,7 +42,11 @@ static const int LABEL_DY = 20;
 #endif
     
     _hostIcon = [[UIImageView alloc] initWithFrame:self.frame];
+#if TARGET_OS_TV
     [_hostIcon setImage:[UIImage imageNamed:@"Computer"]];
+#else
+    [_hostIcon setImage:[Utils exfilTintedImage:[UIImage imageNamed:@"Computer"]]];
+#endif
     
     self.layer.shadowColor = [[UIColor blackColor] CGColor];
     self.layer.shadowOffset = CGSizeMake(5,8);
@@ -51,7 +56,12 @@ static const int LABEL_DY = 20;
     [self addTarget:self action:@selector(hostButtonDeselected:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
     
     _hostLabel = [[UILabel alloc] init];
+#if TARGET_OS_TV
     _hostLabel.textColor = [UIColor whiteColor];
+#else
+    _hostLabel.textColor = [Utils exfilBone];
+    _hostLabel.font = [Utils exfilFontOfSize:(UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPad ? 26 : 21)];
+#endif
     
     _hostOverlay = [[UIImageView alloc] initWithFrame:CGRectMake(self.frame.size.width / 3, _hostIcon.frame.size.height / 4, _hostIcon.frame.size.width / 3, self.frame.size.height / 3)];
     _hostSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhiteLarge];
@@ -104,7 +114,7 @@ static const int LABEL_DY = 20;
     
     [self addTarget:self action:@selector(addClicked) forControlEvents:UIControlEventPrimaryActionTriggered];
     
-    [_hostLabel setText:@"Add Host Manually"];
+    [_hostLabel setText:@"ADD PC MANUALLY"];
     [_hostLabel sizeToFit];
     
     [_hostOverlay setImage:[UIImage imageNamed:@"AddOverlayIcon"]];
