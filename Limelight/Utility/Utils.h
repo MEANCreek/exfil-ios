@@ -36,6 +36,12 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (void) launchUrl:(NSString*)urlString;
 #endif
 
+// Exfil: stream at the size of the screen in use (and follow it when
+// the iPhone Duo folds or unfolds, or the device rotates).
++ (BOOL) matchScreenEnabled;
++ (void) setMatchScreenEnabled:(BOOL)enabled;
++ (CGSize) streamSizeForBounds:(CGSize)points scale:(CGFloat)scale;
+
 @end
 
 @interface NSString (NSStringWithTrim)

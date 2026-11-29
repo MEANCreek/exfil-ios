@@ -12,6 +12,7 @@
 #import "StreamManager.h"
 #import "ControllerSupport.h"
 #import "DataManager.h"
+#import "Utils.h"
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -47,7 +48,11 @@
     UIScrollView *_scrollView;
     BOOL _userIsInteracting;
     CGSize _keyboardSize;
-    
+
+    // Exfil: restarting the stream to follow a screen size change
+    BOOL _restarting;
+    NSTimer *_resizeTimer;
+
 #if !TARGET_OS_TV
     UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;
 #endif
@@ -225,6 +230,8 @@
             [_inactivityTimer invalidate];
             _inactivityTimer = nil;
         }
+        [_resizeTimer invalidate];
+        _resizeTimer = nil;
         [[NSNotificationCenter defaultCenter] removeObserver:self];
     }
 }
@@ -389,9 +396,122 @@
     });
 }
 
+#if !TARGET_OS_TV
+#pragma mark - Exfil: follow the screen size
+
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    [coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        [self scheduleResizeCheck];
+    }];
+}
+
+- (void)scheduleResizeCheck {
+    if (![Utils matchScreenEnabled]) {
+        return;
+    }
+    // Wait for the fold or rotation to settle before reconnecting
+    [_resizeTimer invalidate];
+    _resizeTimer = [NSTimer scheduledTimerWithTimeInterval:0.8
+                                                    target:self
+                                                  selector:@selector(resizeTimerFired:)
+                                                  userInfo:nil
+                                                   repeats:NO];
+}
+
+- (void)resizeTimerFired:(NSTimer*)timer {
+    _resizeTimer = nil;
+    UIWindow* window = self.view.window;
+    if (window == nil) {
+        return;
+    }
+    if (_restarting) {
+        // Still reconnecting from the last change: look again once that's done
+        [self scheduleResizeCheck];
+        return;
+    }
+
+    CGSize want = [Utils streamSizeForBounds:window.bounds.size scale:window.screen.scale];
+    if ((int)want.width == self.streamConfig.width && (int)want.height == self.streamConfig.height) {
+        return;
+    }
+    [self restartStreamWithSize:want];
+}
+
+- (void)restartStreamWithSize:(CGSize)size {
+    Log(LOG_I, @"Screen changed: restarting stream at %dx%d (was %dx%d)",
+        (int)size.width, (int)size.height, self.streamConfig.width, self.streamConfig.height);
+    _restarting = YES;
+
+    [_statsUpdateTimer invalidate];
+    _statsUpdateTimer = nil;
+
+    [_streamMan stopStream];
+    _streamMan = nil;
+    [_streamView removeFromSuperview];
+    _streamView = nil;
+
+    self.streamConfig.width = (int)size.width;
+    self.streamConfig.height = (int)size.height;
+
+    CGRect bounds = self.view.bounds;
+    [_stageLabel setText:[NSString stringWithFormat:@"Resizing to %d×%d...", (int)size.width, (int)size.height]];
+    [_stageLabel sizeToFit];
+    _stageLabel.center = CGPointMake(bounds.size.width / 2, bounds.size.height / 2);
+    _stageLabel.hidden = NO;
+    _spinner.center = CGPointMake(bounds.size.width / 2, bounds.size.height / 2 - _stageLabel.frame.size.height - _spinner.frame.size.height);
+    _spinner.hidden = NO;
+    [_spinner startAnimating];
+    [self.view bringSubviewToFront:_stageLabel];
+    [self.view bringSubviewToFront:_spinner];
+
+    // Give the PC a moment to end the old session before resuming at the new size
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self startStreamAfterResize];
+    });
+}
+
+- (void)startStreamAfterResize {
+    if (self.navigationController == nil) {
+        // The person left the stream while we were waiting
+        _restarting = NO;
+        return;
+    }
+
+    CGRect bounds = self.view.bounds;
+    _streamView = [[StreamView alloc] initWithFrame:bounds];
+    [_streamView setupStreamView:_controllerSupport interactionDelegate:self config:self.streamConfig];
+
+    if (_scrollView != nil) {
+        [_scrollView setZoomScale:1.0f animated:NO];
+        _scrollView.frame = bounds;
+        [_scrollView addSubview:_streamView];
+    }
+    else {
+        [self.view insertSubview:_streamView atIndex:0];
+    }
+    [self.view bringSubviewToFront:_stageLabel];
+    [self.view bringSubviewToFront:_spinner];
+
+    // From here on, callbacks belong to the new session
+    _restarting = NO;
+
+    _streamMan = [[StreamManager alloc] initWithConfig:self.streamConfig
+                                            renderView:_streamView
+                                   connectionCallbacks:self];
+    NSOperationQueue* opQueue = [[NSOperationQueue alloc] init];
+    [opQueue addOperation:_streamMan];
+}
+#endif
+
 - (void)connectionTerminated:(int)errorCode {
     Log(LOG_I, @"Connection terminated: %d", errorCode);
-    
+
+    if (_restarting) {
+        // The old session ending because we're resizing: not an error
+        return;
+    }
+
     unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
     unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
     
@@ -486,7 +606,12 @@
 
 - (void) stageFailed:(const char*)stageName withError:(int)errorCode portTestFlags:(int)portTestFlags {
     Log(LOG_I, @"Stage %s failed: %d", stageName, errorCode);
-    
+
+    if (_restarting) {
+        // A leftover from the session we're replacing
+        return;
+    }
+
     unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portTestFlags);
 
     dispatch_async(dispatch_get_main_queue(), ^{

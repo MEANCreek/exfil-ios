@@ -623,6 +623,16 @@ static NSMutableSet* hostList;
     
     _streamConfig.height = [streamSettings.height intValue];
     _streamConfig.width = [streamSettings.width intValue];
+#if !TARGET_OS_TV
+    if ([Utils matchScreenEnabled]) {
+        // Ask the PC for a display exactly the size of the screen in use
+        UIWindow* window = self.view.window ?: UIApplication.sharedApplication.windows.firstObject;
+        CGSize size = [Utils streamSizeForBounds:window.bounds.size scale:window.screen.scale];
+        _streamConfig.width = (int)size.width;
+        _streamConfig.height = (int)size.height;
+        Log(LOG_I, @"Matching the screen: streaming at %dx%d", _streamConfig.width, _streamConfig.height);
+    }
+#endif
 #if TARGET_OS_TV
     // Don't allow streaming 4K on the Apple TV HD
     struct utsname systemInfo;

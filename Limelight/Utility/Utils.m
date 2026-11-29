@@ -70,6 +70,35 @@ NSString *const deviceName = @"roth";
 }
 #endif
 
+static NSString* const kMatchScreenKey = @"ExfilMatchScreen";
+
++ (BOOL) matchScreenEnabled {
+    NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
+    if ([defaults objectForKey:kMatchScreenKey] == nil) {
+        return YES; // on by default
+    }
+    return [defaults boolForKey:kMatchScreenKey];
+}
+
++ (void) setMatchScreenEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kMatchScreenKey];
+}
+
++ (CGSize) streamSizeForBounds:(CGSize)points scale:(CGFloat)scale {
+    // Encoders need even dimensions
+    int width = ((int)lround(points.width * scale)) & ~1;
+    int height = ((int)lround(points.height * scale)) & ~1;
+
+    // Most GPUs can't encode beyond 4096 on the long edge
+    int longEdge = MAX(width, height);
+    if (longEdge > 4096) {
+        double k = 4096.0 / longEdge;
+        width = ((int)(width * k)) & ~1;
+        height = ((int)(height * k)) & ~1;
+    }
+    return CGSizeMake(MAX(width, 2), MAX(height, 2));
+}
+
 + (void) addHelpOptionToDialog:(UIAlertController*)dialog {
 #if !TARGET_OS_TV
     // tvOS doesn't have a browser
