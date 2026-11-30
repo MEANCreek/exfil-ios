@@ -34,7 +34,7 @@ private enum Links {
     static let pcDownload = "https://tailscale.com/download/windows"
 }
 
-struct RemotePlayGuide: View {
+struct RemotePlayGuide: View, ExfilGuideBlocks {
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
     private let isPad = UIDevice.current.userInterfaceIdiom == .pad
@@ -136,10 +136,15 @@ struct RemotePlayGuide: View {
             tip("PC shows as offline? Check that Tailscale on the PC says Connected and both devices use the same account.")
         }
     }
+}
 
-    // MARK: - Building blocks
+// MARK: - Building blocks shared by the guides
 
-    private func part<Content: View>(_ title: String, symbol: String,
+protocol ExfilGuideBlocks {}
+
+extension ExfilGuideBlocks {
+
+    func part<Content: View>(_ title: String, symbol: String,
                                      @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Label(title, systemImage: symbol)
@@ -155,11 +160,11 @@ struct RemotePlayGuide: View {
         }
     }
 
-    private func step(_ number: Int, _ title: String, _ detail: String) -> some View {
+    func step(_ number: Int, _ title: String, _ detail: String) -> some View {
         step(number, title, detail) { EmptyView() }
     }
 
-    private func step<Extra: View>(_ number: Int, _ title: String, _ detail: String,
+    func step<Extra: View>(_ number: Int, _ title: String, _ detail: String,
                                    @ViewBuilder extra: () -> Extra) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Text("\(number)")
@@ -180,7 +185,7 @@ struct RemotePlayGuide: View {
         }
     }
 
-    private func tip(_ text: String) -> some View {
+    func tip(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Circle().fill(GS.khaki).frame(width: 5, height: 5).padding(.top, 7)
             Text(text)
@@ -190,7 +195,7 @@ struct RemotePlayGuide: View {
         }
     }
 
-    private func pillButton(_ title: String, symbol: String, filled: Bool = false,
+    func pillButton(_ title: String, symbol: String, filled: Bool = false,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: symbol)
@@ -203,5 +208,94 @@ struct RemotePlayGuide: View {
         }
         .buttonStyle(.plain)
         .padding(.top, 4)
+    }
+}
+
+// MARK: - Mouse & keyboard tips
+
+@objc(MouseKeyboardGuideLauncher)
+final class MouseKeyboardGuideLauncher: NSObject {
+    @objc static func makeViewController() -> UIViewController {
+        let host = UIHostingController(rootView: MouseKeyboardGuide())
+        host.modalPresentationStyle = .pageSheet
+        host.overrideUserInterfaceStyle = .dark
+        if let sheet = host.sheetPresentationController {
+            sheet.detents = [.large()]
+            sheet.prefersGrabberVisible = true
+        }
+        return host
+    }
+}
+
+struct MouseKeyboardGuide: View, ExfilGuideBlocks {
+    @Environment(\.dismiss) private var dismiss
+    private let isPad = UIDevice.current.userInterfaceIdiom == .pad
+
+    var body: some View {
+        ZStack {
+            GS.background
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("MOUSE &\nKEYBOARD")
+                            .font(GS.din(34)).kerning(3)
+                            .foregroundStyle(GS.bone)
+                            .padding(.trailing, 56)
+                        Text("A Bluetooth mouse and keyboard work with Exfil like they do on your PC. Pair them in Settings → Bluetooth, then start a stream.")
+                            .font(.subheadline)
+                            .foregroundStyle(GS.bone.opacity(0.75))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if isPad { padSection } else { phoneSection }
+                    part("KEYBOARD", symbol: "keyboard") {
+                        tip("A Bluetooth keyboard works straight away: every key goes to your PC, including Esc, Tab and the F keys.")
+                        tip("No keyboard? The keyboard button in the stream's dock opens the on-screen one.")
+                    }
+                    part("GOOD TO KNOW", symbol: "lightbulb") {
+                        tip("A Bluetooth controller works too: Settings → Bluetooth controller.")
+                        tip("Mouse and keyboard work alongside the on-screen and portrait buttons, so mix whatever suits you.")
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 28)
+                .padding(.bottom, 40)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
+            }
+            VStack {
+                HStack {
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(GS.bone)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(Color.black.opacity(0.45)))
+                            .overlay(Circle().stroke(GS.khaki.opacity(0.28), lineWidth: 0.75))
+                    }
+                    .accessibilityLabel("Close")
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+        }
+    }
+
+    private var padSection: some View {
+        part("MOUSE ON IPAD", symbol: "computermouse") {
+            tip("Your iPad's pointer is hidden over the stream and locked to the game, so moving the mouse works like on your PC, including aiming in a raid.")
+            tip("While the mouse is in use, tap Exfil's own buttons (dock, portrait buttons) with your finger.")
+        }
+    }
+
+    private var phoneSection: some View {
+        part("MOUSE ON IPHONE", symbol: "computermouse") {
+            tip("iPhone runs a mouse through AssistiveTouch, which draws its own round pointer over every app. Apps can't hide it, but you can make it fade away:")
+            step(1, "Open AssistiveTouch", "On your iPhone, go to Settings → Accessibility → Touch → AssistiveTouch and turn it on. Pair the mouse under Devices if it isn't already.")
+            step(2, "Auto-hide the pointer", "Tap Pointer Style, turn on Auto-Hide and set it to 1 or 2 seconds. The pointer disappears as soon as you stop moving the mouse.")
+            step(3, "Make it small and dim", "In Pointer Style, drag Size to the smallest and pick a dark colour, so it's barely there while you move.")
+            step(4, "Hide the menu button", "Back in AssistiveTouch, set Idle Opacity to the lowest so its floating button stays out of the way.")
+        }
     }
 }

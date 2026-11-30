@@ -876,6 +876,7 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPointerAcceleration] ? 1 : 0 action:@selector(exfilAccelerationChanged:)],
         [self exfilHeading:@"SCROLL STRIP SPEED"],
         [self exfilSegments:@[@"½×", @"1×", @"2×", @"3×"] selected:[Utils exfilScrollSpeedIndex] action:@selector(exfilScrollSpeedChanged:)],
+        [self exfilCardButton:@"USING A MOUSE & KEYBOARD" symbol:@"computermouse" action:@selector(exfilMouseKeyboardTapped)],
         [self exfilSection:@"COMBAT CONTROLS"],
         _exfilLookLabel, look,
         [self exfilEditCombatButton],
@@ -952,6 +953,11 @@ BOOL isCustomResolution(CGSize res) {
         [self updateExfilResolutionRow];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void) exfilMouseKeyboardTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [self presentViewController:[MouseKeyboardGuideLauncher makeViewController] animated:YES completion:nil];
 }
 
 - (UIButton*) exfilRemotePlayButton {
