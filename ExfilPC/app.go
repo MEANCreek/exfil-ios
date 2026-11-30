@@ -1,0 +1,671 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ---------------------------------------------------------------- what the UI receives
+
+type Action struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Primary bool   `json:"primary,omitempty"`
+	Confirm string `json:"confirm,omitempty"` // ask before running
+	Form    string `json:"form,omitempty"`    // open a form instead of running
+}
+
+// Check states: ok, todo (needed, not done), fail (broken), warn (recommended), wait (blocked by an earlier step)
+type Check struct {
+	ID      string   `json:"id"`
+	Group   string   `json:"group"`
+	Title   string   `json:"title"`
+	State   string   `json:"state"`
+	Summary string   `json:"summary"`
+	Detail  string   `json:"detail,omitempty"`
+	Actions []Action `json:"actions,omitempty"`
+}
+
+type Device struct {
+	Name        string `json:"name"`
+	UUID        string `json:"uuid"`
+	Connected   bool   `json:"connected"`
+	DisplayMode string `json:"displayMode,omitempty"`
+	ModeOK      bool   `json:"modeOK"`
+}
+
+type Stream struct {
+	Active         bool    `json:"active"`
+	Device         string  `json:"device,omitempty"`
+	App            string  `json:"app,omitempty"`
+	EncoderPercent float64 `json:"encoderPercent"`
+	Mbps           float64 `json:"mbps"`
+	Since          string  `json:"since,omitempty"`
+}
+
+type Job struct {
+	ID      string    `json:"id"`
+	Title   string    `json:"title"`
+	Running bool      `json:"running"`
+	Log     []string  `json:"log"`
+	Error   string    `json:"error,omitempty"`
+	Started time.Time `json:"started"`
+}
+
+type PCInfo struct {
+	Name           string   `json:"name"`
+	Windows        string   `json:"windows"`
+	LAN            []string `json:"lan"`
+	TailscaleIP    string   `json:"tailscaleIP,omitempty"`
+	TailscaleName  string   `json:"tailscaleName,omitempty"`
+	TailscaleState string   `json:"tailscaleState,omitempty"`
+	GPU            string   `json:"gpu,omitempty"`
+}
+
+type Status struct {
+	PC        PCInfo    `json:"pc"`
+	Ready     bool      `json:"ready"`
+	Headline  string    `json:"headline"`
+	Subline   string    `json:"subline"`
+	Checks    []Check   `json:"checks"`
+	Devices   []Device  `json:"devices"`
+	CanPair   bool      `json:"canPair"`
+	Stream    Stream    `json:"stream"`
+	Job       *Job      `json:"job,omitempty"`
+	Profiles  []Profile `json:"profiles"`
+	Profile   string    `json:"profile"`
+	Installed bool      `json:"installed"`
+	Mock      bool      `json:"mock"`
+	Version   string    `json:"version"`
+	Updated   time.Time `json:"updated"`
+}
+
+// ---------------------------------------------------------------- the app
+
+type App struct {
+	api *apolloAPI
+
+	mu     sync.Mutex
+	status Status
+	job    *Job
+
+	// Slow facts (PowerShell) are cached and refreshed less often.
+	slowMu      sync.Mutex
+	gpus        []GPU
+	gpuErr      error
+	firewall    []FirewallRule
+	firewallErr error
+	vdisplayPnP bool
+	sleepMin    int
+	sleepErr    error
+	regCount    int
+	slowAt      time.Time
+
+	// Stream sampling
+	lastSent   uint64
+	lastSentAt time.Time
+	streamFrom time.Time
+	counters   StreamCounters
+	mbps       float64
+
+	kick chan struct{}
+}
+
+func newApp() *App {
+	a := &App{api: newApolloAPI(), kick: make(chan struct{}, 1)}
+	if u, p := loadApolloCreds(); u != "" {
+		a.api.setCreds(u, p)
+	}
+	return a
+}
+
+func (a *App) run() {
+	a.refreshSlow()
+	a.refresh()
+	go a.sampler()
+	t := time.NewTicker(3 * time.Second)
+	for {
+		select {
+		case <-t.C:
+		case <-a.kick:
+		}
+		if time.Since(a.slowAt) > 30*time.Second {
+			a.refreshSlow()
+		}
+		a.refresh()
+	}
+}
+
+// poke asks for a refresh soon; slow=true also re-reads the slow facts.
+func (a *App) poke(slow bool) {
+	if slow {
+		a.slowMu.Lock()
+		a.slowAt = time.Time{}
+		a.slowMu.Unlock()
+	}
+	select {
+	case a.kick <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) refreshSlow() {
+	gpus, gerr := sysGPUs()
+	fw, ferr := sysFirewallRules("Apollo")
+	vd := sysDevicePresent("SudoVDA") || sysDevicePresent("SudoMaker")
+	sm, serr := sysSleepTimeoutAC()
+	rc := 0
+	for _, k := range displayCacheKeys {
+		n, _ := sysRegistrySubkeyCount(k)
+		rc += n
+	}
+	a.slowMu.Lock()
+	a.gpus, a.gpuErr, a.firewall, a.firewallErr = gpus, gerr, fw, ferr
+	a.vdisplayPnP, a.sleepMin, a.sleepErr, a.regCount = vd, sm, serr, rc
+	a.slowAt = time.Now()
+	a.slowMu.Unlock()
+}
+
+func (a *App) sampler() {
+	for {
+		time.Sleep(2 * time.Second)
+		a.mu.Lock()
+		active := a.status.Stream.Active
+		a.mu.Unlock()
+		if !active {
+			a.mu.Lock()
+			a.lastSent = 0
+			a.mu.Unlock()
+			continue
+		}
+		c := sysStreamCounters()
+		now := time.Now()
+		a.mu.Lock()
+		if a.lastSent > 0 && c.SentBytes >= a.lastSent {
+			if secs := now.Sub(a.lastSentAt).Seconds(); secs > 0 {
+				a.mbps = float64(c.SentBytes-a.lastSent) * 8 / secs / 1e6
+			}
+		}
+		a.mu.Unlock()
+		a.mu.Lock()
+		a.lastSent, a.lastSentAt, a.counters = c.SentBytes, now, c
+		a.mu.Unlock()
+	}
+}
+
+func (a *App) Status() Status {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := a.status
+	if a.job != nil {
+		j := *a.job
+		j.Log = append([]string(nil), a.job.Log...)
+		s.Job = &j
+	}
+	return s
+}
+
+// ---------------------------------------------------------------- building the status
+
+var displayCacheKeys = []string{
+	`SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Configuration`,
+	`SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Connectivity`,
+	`SYSTEM\CurrentControlSet\Control\GraphicsDrivers\ScaleFactors`,
+}
+
+func (a *App) refresh() {
+	a.slowMu.Lock()
+	gpus, gpuErr, fw, vdPnP, sleepMin, sleepErr, regCount := a.gpus, a.gpuErr, a.firewall, a.vdisplayPnP, a.sleepMin, a.sleepErr, a.regCount
+	a.slowMu.Unlock()
+
+	st := Status{Profiles: profiles, Profile: getSettings().Profile, Mock: isMock, Version: version, Updated: time.Now()}
+	st.PC = PCInfo{Name: sysComputerName(), Windows: sysWindowsVersion(), LAN: lanAddresses()}
+	installed := apolloInstalled()
+	svc := sysService(apolloServiceName)
+	sunshine := sysService(sunshineServiceName)
+	web := installed && svc.Running && a.api.webReachable()
+	hasLogin := installed && apolloHasLogin()
+
+	// Apollo login and the data behind it
+	var clients []ApolloClient
+	var clientsErr error
+	loginOK := false
+	if web && hasLogin && a.api.hasCreds() {
+		clients, clientsErr = a.api.clients()
+		loginOK = clientsErr == nil
+	}
+	var apps apolloApps
+	if loginOK {
+		apps, _ = a.api.apps()
+	}
+
+	add := func(c Check) { st.Checks = append(st.Checks, c) }
+
+	// 1. This PC
+	pc := Check{ID: "pc", Group: "PC", Title: "This PC", State: "ok", Summary: st.PC.Windows}
+	if !sysIsAdmin() {
+		pc.State, pc.Summary = "fail", "Exfil PC needs administrator rights"
+		pc.Detail = "Close Exfil PC, right-click it and choose Run as administrator."
+	}
+	add(pc)
+
+	// 2. Graphics
+	add(gpuCheck(gpus, gpuErr, &st.PC))
+
+	// 3. Apollo installed
+	ap := Check{ID: "apollo", Group: "Streaming host", Title: "Apollo streaming host"}
+	switch {
+	case installed && sunshine.Exists && sunshine.Running:
+		ap.State, ap.Summary = "fail", "Sunshine is also running and is using Apollo's ports"
+		ap.Detail = "Apollo and Sunshine can't both run. Turn Sunshine off; you can uninstall it later in Settings → Apps."
+		ap.Actions = []Action{{ID: "sunshine.stop", Label: "Turn off Sunshine", Primary: true}}
+	case installed:
+		ap.State, ap.Summary = "ok", "Installed in "+apolloDir()
+	case sunshine.Exists:
+		ap.State, ap.Summary = "todo", "Sunshine is installed, but not Apollo"
+		ap.Detail = "Exfil works with Sunshine, but Apollo makes a screen sized for your phone, which keeps the picture 16:9. Installing Apollo turns Sunshine off."
+		ap.Actions = []Action{{ID: "apollo.install", Label: "Install Apollo", Primary: true,
+			Confirm: "Install Apollo and turn off Sunshine? Sunshine's paired devices won't carry over; you'll pair your phone again."}}
+	default:
+		ap.State, ap.Summary = "todo", "Not installed"
+		ap.Detail = "Apollo is the free program that streams this PC to Exfil. Exfil PC downloads the latest version from Apollo's GitHub page and installs it, with its virtual display driver."
+		ap.Actions = []Action{{ID: "apollo.install", Label: "Install Apollo", Primary: true}}
+	}
+	add(ap)
+
+	// 4. Apollo running
+	sv := Check{ID: "service", Group: "Streaming host", Title: "Apollo service"}
+	switch {
+	case !installed:
+		sv.State, sv.Summary = "wait", "Install Apollo first"
+	case !svc.Exists:
+		sv.State, sv.Summary = "fail", "Apollo's service is missing"
+		sv.Detail = "Reinstalling Apollo puts it back."
+		sv.Actions = []Action{{ID: "apollo.install", Label: "Reinstall Apollo", Primary: true}}
+	case !svc.Running:
+		sv.State, sv.Summary = "fail", "Stopped"
+		sv.Actions = []Action{{ID: "apollo.start", Label: "Start Apollo", Primary: true}}
+	case !web:
+		sv.State, sv.Summary = "warn", "Running, but not answering yet"
+		sv.Detail = "It can take a few seconds after starting. If this stays, restart it."
+		sv.Actions = []Action{{ID: "apollo.restart", Label: "Restart Apollo"}}
+	default:
+		sv.State, sv.Summary = "ok", "Running"
+		sv.Actions = []Action{{ID: "apollo.restart", Label: "Restart"}, {ID: "open.apollo", Label: "Open Apollo's page"}}
+	}
+	add(sv)
+
+	// 5. Apollo login (lets Exfil PC pair phones)
+	lg := Check{ID: "login", Group: "Streaming host", Title: "Apollo login"}
+	switch {
+	case !web:
+		lg.State, lg.Summary = "wait", "Waiting for Apollo"
+	case !hasLogin:
+		lg.State, lg.Summary = "todo", "Not created yet"
+		lg.Detail = "Apollo's settings page needs a username and password. Exfil PC can create one and remember it for you, so you never have to type it."
+		lg.Actions = []Action{{ID: "login.create", Label: "Create login", Primary: true}}
+	case loginOK:
+		u, _ := loadApolloCreds()
+		lg.State, lg.Summary = "ok", "Signed in as "+u
+		lg.Actions = []Action{{ID: "login.show", Label: "Show password", Form: "show-password"}, {ID: "open.apollo", Label: "Open Apollo's page"}}
+	default:
+		lg.State, lg.Summary = "todo", "Exfil PC needs your Apollo login"
+		if errors.Is(clientsErr, errApolloAuth) {
+			lg.Summary = "The saved login no longer works"
+		}
+		lg.Detail = "Type the username and password you made for Apollo's web page. If you've forgotten them, Reset makes a new login (paired phones stay paired)."
+		lg.Actions = []Action{{ID: "login.form", Label: "Enter login", Primary: true, Form: "apollo-login"},
+			{ID: "login.reset", Label: "Reset login", Confirm: "Replace Apollo's username and password with a new one that Exfil PC remembers? Apollo restarts, which ends any stream."}}
+	}
+	add(lg)
+
+	// 6. Virtual display
+	vd := Check{ID: "vdisplay", Group: "Streaming host", Title: "Virtual display"}
+	vdStatus, vdKnown := 0, false
+	if loginOK {
+		vdStatus, vdKnown = a.api.vdisplayStatus()
+	}
+	switch {
+	case !installed:
+		vd.State, vd.Summary = "wait", "Comes with Apollo"
+	case vdKnown && vdStatus == 0, !vdKnown && vdPnP:
+		vd.State, vd.Summary = "ok", "SudoVDA driver ready"
+		vd.Detail = "Each stream gets its own screen at the size Exfil asks for (16:9 in landscape), so games aren't squashed onto your monitor's shape."
+	case vdKnown && vdStatus == -2:
+		vd.State, vd.Summary = "fail", "Driver version doesn't match Apollo"
+		vd.Detail = "Reinstall the driver that came with this Apollo."
+		vd.Actions = []Action{{ID: "vdisplay.install", Label: "Reinstall driver", Primary: true}}
+	default:
+		vd.State, vd.Summary = "warn", "Driver not found"
+		vd.Detail = "Without it, the stream uses your real monitor's shape and resolution."
+		vd.Actions = []Action{{ID: "vdisplay.install", Label: "Install driver", Primary: true}}
+	}
+	add(vd)
+
+	// 7. Exfil settings
+	tn := Check{ID: "tuning", Group: "Streaming host", Title: "Exfil stream settings"}
+	prof := profileByID(st.Profile)
+	if !installed {
+		tn.State, tn.Summary = "wait", "Install Apollo first"
+	} else if diff := tuningDiff(readApolloConf(), desiredConf(prof, gpus)); len(diff) > 0 {
+		tn.State, tn.Summary = "warn", fmt.Sprintf("%s profile not applied", prof.Title)
+		tn.Detail = profileDetail(prof, gpus) + " Changes: " + strings.Join(diff, ", ") + "."
+		tn.Actions = []Action{{ID: "tuning.apply", Label: "Apply", Primary: true}}
+	} else {
+		tn.State, tn.Summary = "ok", prof.Title+" profile"
+		tn.Detail = profileDetail(prof, gpus)
+	}
+	add(tn)
+
+	// 8. Firewall
+	fwc := Check{ID: "firewall", Group: "Network", Title: "Windows Firewall"}
+	if !installed {
+		fwc.State, fwc.Summary = "wait", "Install Apollo first"
+	} else if n := countRules(fw, apolloExe()); n >= 2 {
+		fwc.State, fwc.Summary = "ok", "Apollo is allowed in"
+	} else {
+		fwc.State, fwc.Summary = "todo", "Apollo isn't allowed through the firewall"
+		fwc.Detail = "Without this, the phone can find the PC but can't connect. Adds the same two rules Apollo's installer adds."
+		fwc.Actions = []Action{{ID: "firewall.add", Label: "Allow Apollo", Primary: true}}
+	}
+	add(fwc)
+
+	// 9. Tailscale
+	add(a.tailscaleCheck(&st.PC))
+
+	// 10. Sleep
+	sl := Check{ID: "sleep", Group: "Network", Title: "Stay awake"}
+	switch {
+	case sleepErr != nil:
+		sl.State, sl.Summary = "warn", "Couldn't read the sleep setting"
+	case sleepMin == 0:
+		sl.State, sl.Summary = "ok", "Never sleeps when plugged in"
+	default:
+		sl.State, sl.Summary = "warn", fmt.Sprintf("Sleeps after %d minutes", sleepMin)
+		sl.Detail = "A sleeping PC can't be reached from your phone. The screen can still turn off."
+		sl.Actions = []Action{{ID: "sleep.fix", Label: "Keep awake", Primary: true}}
+	}
+	add(sl)
+
+	// 11. Screen shape
+	add(displayCheck(clients, loginOK, regCount))
+
+	// 12. Phone pairing
+	ph := Check{ID: "phone", Group: "Phone", Title: "Paired phone"}
+	for _, c := range clients {
+		st.Devices = append(st.Devices, Device{Name: c.Name, UUID: c.UUID, Connected: c.Connected,
+			DisplayMode: c.DisplayMode, ModeOK: c.DisplayMode == "" || is16by9(c.DisplayMode)})
+	}
+	sort.SliceStable(st.Devices, func(i, j int) bool { return st.Devices[i].Connected && !st.Devices[j].Connected })
+	st.CanPair = loginOK
+	switch {
+	case !loginOK:
+		ph.State, ph.Summary = "wait", "Needs the Apollo login"
+	case len(clients) == 0:
+		ph.State, ph.Summary = "todo", "No phone paired yet"
+		ph.Detail = "In Exfil on your phone, tap this PC. It shows a 4-digit PIN; type it in Pair a phone."
+	default:
+		names := make([]string, 0, len(clients))
+		for _, c := range clients {
+			names = append(names, c.Name)
+		}
+		ph.State, ph.Summary = "ok", strings.Join(names, ", ")
+	}
+	add(ph)
+
+	// Live stream
+	for _, d := range st.Devices {
+		if d.Connected {
+			st.Stream.Active, st.Stream.Device = true, d.Name
+			break
+		}
+	}
+	if st.Stream.Active {
+		for _, ap := range apps.Apps {
+			if ap.UUID != "" && ap.UUID == apps.CurrentApp {
+				st.Stream.App = ap.Name
+			}
+		}
+		a.mu.Lock()
+		if a.streamFrom.IsZero() {
+			a.streamFrom = time.Now()
+		}
+		st.Stream.Since = a.streamFrom.Format(time.RFC3339)
+		st.Stream.EncoderPercent, st.Stream.Mbps = a.counters.EncoderPercent, a.mbps
+		a.mu.Unlock()
+	} else {
+		a.mu.Lock()
+		a.streamFrom, a.mbps = time.Time{}, 0
+		a.counters = StreamCounters{EncoderPercent: -1}
+		a.mu.Unlock()
+	}
+
+	// Headline
+	st.Ready = true
+	todo := 0
+	for _, c := range st.Checks {
+		if c.State == "fail" || c.State == "todo" || c.State == "wait" {
+			st.Ready = false
+		}
+		if c.State == "fail" || c.State == "todo" || c.State == "wait" {
+			todo++
+		}
+	}
+	switch {
+	case st.Stream.Active:
+		st.Headline = "STREAMING"
+		st.Subline = "To " + st.Stream.Device
+		if st.Stream.App != "" {
+			st.Subline += " · " + st.Stream.App
+		}
+	case st.Ready:
+		st.Headline = "READY TO STREAM"
+		st.Subline = "Open Exfil on your phone and tap " + st.PC.Name + "."
+		if st.PC.TailscaleIP == "" {
+			st.Subline += " Set up Tailscale to play away from home."
+		}
+	default:
+		st.Headline = "SETUP NEEDED"
+		st.Subline = fmt.Sprintf("%d step%s left. Press Set up this PC to do them in one go.", todo, plural(todo))
+	}
+
+	exe := strings.ToLower(filepath.Clean(sysExePath()))
+	st.Installed = strings.HasPrefix(exe, strings.ToLower(filepath.Join(sysProgramFiles(), "Exfil PC")))
+
+	a.mu.Lock()
+	a.status = st
+	a.mu.Unlock()
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+func profileDetail(p Profile, gpus []GPU) string {
+	enc := "the graphics card's video encoder"
+	for _, g := range gpus {
+		switch g.Vendor {
+		case "nvidia":
+			enc = "NVENC at its lowest-latency preset"
+		case "amd":
+			enc = "AMD's AMF encoder"
+		case "intel":
+			enc = "Intel Quick Sync"
+		}
+		if g.Vendor != "other" && g.Vendor != "microsoft" {
+			break
+		}
+	}
+	return p.Detail + " Encodes with " + enc + "; HEVC (H.265) is offered to the phone, which uses about a third less data than H.264."
+}
+
+func countRules(rules []FirewallRule, program string) int {
+	n := 0
+	for _, r := range rules {
+		if r.Enabled && r.Inbound && r.Allow && strings.EqualFold(filepath.Clean(r.Program), filepath.Clean(program)) {
+			n++
+		}
+	}
+	return n
+}
+
+func gpuVendor(name string) string {
+	n := strings.ToLower(name)
+	switch {
+	case strings.Contains(n, "nvidia") || strings.Contains(n, "geforce") || strings.Contains(n, "quadro") || strings.Contains(n, "rtx"):
+		return "nvidia"
+	case strings.Contains(n, "amd") || strings.Contains(n, "radeon"):
+		return "amd"
+	case strings.Contains(n, "intel") || strings.Contains(n, "arc "):
+		return "intel"
+	case strings.Contains(n, "microsoft basic") || strings.Contains(n, "remote"):
+		return "microsoft"
+	}
+	return "other"
+}
+
+var driverURLs = map[string]string{
+	"nvidia": "https://www.nvidia.com/en-us/software/nvidia-app/",
+	"amd":    "https://www.amd.com/en/support/download/drivers.html",
+	"intel":  "https://www.intel.com/content/www/us/en/support/detect.html",
+}
+
+func gpuCheck(gpus []GPU, err error, pc *PCInfo) Check {
+	c := Check{ID: "gpu", Group: "PC", Title: "Graphics card"}
+	var main *GPU
+	for i := range gpus {
+		if v := gpus[i].Vendor; v == "nvidia" || v == "amd" || v == "intel" {
+			if main == nil || (main.Vendor == "intel" && v != "intel") { // prefer the discrete card
+				main = &gpus[i]
+			}
+		}
+	}
+	switch {
+	case err != nil:
+		c.State, c.Summary = "warn", "Couldn't read the graphics card"
+		c.Detail = err.Error()
+		return c
+	case main == nil:
+		c.State, c.Summary = "fail", "No graphics driver found"
+		c.Detail = "Windows is using a basic display driver, which can't encode video. Install your graphics card's driver."
+		return c
+	}
+	pc.GPU = main.Name
+	c.Summary = main.Name
+	c.State = "ok"
+	if t, perr := time.Parse("2006-01-02", main.DriverDate); perr == nil {
+		age := time.Since(t)
+		c.Detail = fmt.Sprintf("Driver %s from %s.", main.DriverVersion, t.Format("2 Jan 2006"))
+		if age > 365*24*time.Hour {
+			c.State = "warn"
+			c.Summary = main.Name + " · driver over a year old"
+			c.Detail += " Newer drivers fix streaming and encoder bugs."
+			c.Actions = []Action{{ID: "gpu.driver", Label: "Get the latest driver"}}
+		}
+	}
+	return c
+}
+
+func (a *App) tailscaleCheck(pc *PCInfo) Check {
+	c := Check{ID: "tailscale", Group: "Network", Title: "Tailscale (play away from home)"}
+	if !tailscaleInstalled() {
+		c.State, c.Summary = "warn", "Not installed"
+		c.Detail = "Tailscale is a free private network: your phone reaches this PC over mobile data or other Wi-Fi, with no router changes. Install it on the phone too and sign in with the same account."
+		c.Actions = []Action{{ID: "ts.install", Label: "Install Tailscale", Primary: true}}
+		return c
+	}
+	st, err := tailscaleStatus()
+	if err != nil {
+		c.State, c.Summary = "warn", "Installed, but not answering"
+		c.Detail = err.Error()
+		c.Actions = []Action{{ID: "ts.login", Label: "Turn on"}}
+		return c
+	}
+	pc.TailscaleState = st.BackendState
+	switch st.BackendState {
+	case "Running":
+		pc.TailscaleIP, pc.TailscaleName = st.IPv4(), st.ShortName()
+		c.State, c.Summary = "ok", pc.TailscaleIP
+		if pc.TailscaleName != "" {
+			c.Summary += " · " + pc.TailscaleName
+		}
+		c.Detail = "Away from home, add this PC in Exfil by this address. Your phone needs Tailscale on and signed in to the same account."
+	case "NeedsLogin", "NeedsMachineAuth":
+		c.State, c.Summary = "warn", "Not signed in"
+		c.Actions = []Action{{ID: "ts.login", Label: "Sign in", Primary: true}}
+	default:
+		c.State, c.Summary = "warn", "Off ("+st.BackendState+")"
+		c.Actions = []Action{{ID: "ts.login", Label: "Turn on", Primary: true}}
+	}
+	return c
+}
+
+func displayCheck(clients []ApolloClient, loginOK bool, regCount int) Check {
+	c := Check{ID: "display", Group: "Phone", Title: "Screen shape (16:9)"}
+	repair := Action{ID: "display.repair", Label: "Repair stretched / 4:3 picture",
+		Confirm: "This stops Apollo (ending any stream), backs up and clears the screen layouts Windows has remembered, then starts Apollo again. Your monitors may blink and windows may move. Continue?"}
+	var bad []string
+	for _, cl := range clients {
+		if cl.DisplayMode != "" && !is16by9(cl.DisplayMode) {
+			bad = append(bad, fmt.Sprintf("%s is fixed at %s", cl.Name, cl.DisplayMode))
+			c.Actions = append(c.Actions, Action{ID: "display.clear:" + cl.UUID, Label: "Unfix " + cl.Name, Primary: true})
+		}
+	}
+	switch {
+	case len(bad) > 0:
+		c.State, c.Summary = "warn", strings.Join(bad, "; ")
+		c.Detail = "A fixed screen size on this PC overrides what Exfil asks for, which can squash the game to 4:3."
+	case !loginOK:
+		c.State, c.Summary = "ok", "Nothing to check yet"
+	default:
+		c.State, c.Summary = "ok", "Follows what Exfil asks for"
+	}
+	note := fmt.Sprintf(" Windows has %d remembered screen layout%s.", regCount, plural(regCount))
+	c.Detail = strings.TrimSpace(c.Detail + " If the game still looks stretched or boxed in at 4:3, Windows has remembered an old screen shape: use Repair." + note)
+	c.Actions = append(c.Actions, repair)
+	return c
+}
+
+func lanAddresses() []string {
+	var out []string
+	ifs, _ := net.Interfaces()
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		name := strings.ToLower(ifc.Name)
+		if strings.Contains(name, "tailscale") || strings.Contains(name, "vethernet") || strings.Contains(name, "virtualbox") || strings.Contains(name, "vmware") {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, ad := range addrs {
+			ipn, ok := ad.(*net.IPNet)
+			if !ok || ipn.IP.To4() == nil || ipn.IP.IsLinkLocalUnicast() {
+				continue
+			}
+			ip := ipn.IP.To4()
+			if ip[0] == 100 && ip[1] >= 64 && ip[1] < 128 { // Tailscale's range
+				continue
+			}
+			if ip.IsPrivate() {
+				out = append(out, ip.String())
+			}
+		}
+	}
+	return out
+}
+
+func documentsDir() string {
+	h, _ := os.UserHomeDir()
+	return filepath.Join(h, "Documents")
+}

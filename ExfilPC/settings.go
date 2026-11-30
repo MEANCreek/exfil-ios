@@ -1,0 +1,91 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+// Settings is Exfil PC's own small file in %ProgramData%\Exfil PC\settings.json.
+// The Apollo password is encrypted with Windows DPAPI before it's saved.
+type Settings struct {
+	Profile        string `json:"profile"`
+	ApolloUser     string `json:"apolloUser,omitempty"`
+	ApolloPassword string `json:"apolloPassword,omitempty"` // base64 of the DPAPI blob
+}
+
+var (
+	settingsMu sync.Mutex
+	settings   Settings
+)
+
+func settingsPath() string { return filepath.Join(sysDataDir(), "settings.json") }
+
+func loadSettings() {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	b, err := os.ReadFile(settingsPath())
+	if err == nil {
+		_ = json.Unmarshal(b, &settings)
+	}
+	if settings.Profile == "" {
+		settings.Profile = profiles[0].ID
+	}
+}
+
+func saveSettings() error {
+	settingsMu.Lock()
+	b, _ := json.MarshalIndent(settings, "", "  ")
+	settingsMu.Unlock()
+	if err := os.MkdirAll(sysDataDir(), 0o755); err != nil {
+		return err
+	}
+	tmp := settingsPath() + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, settingsPath())
+}
+
+func getSettings() Settings {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	return settings
+}
+
+func storeApolloCreds(user, pass string) error {
+	blob, err := sysProtect([]byte(pass))
+	if err != nil {
+		return err
+	}
+	settingsMu.Lock()
+	settings.ApolloUser = user
+	settings.ApolloPassword = base64.StdEncoding.EncodeToString(blob)
+	settingsMu.Unlock()
+	return saveSettings()
+}
+
+func loadApolloCreds() (user, pass string) {
+	s := getSettings()
+	if s.ApolloUser == "" {
+		return "", ""
+	}
+	blob, err := base64.StdEncoding.DecodeString(s.ApolloPassword)
+	if err != nil {
+		return "", ""
+	}
+	p, err := sysUnprotect(blob)
+	if err != nil {
+		return "", ""
+	}
+	return s.ApolloUser, string(p)
+}
+
+func randomPassword() string {
+	b := make([]byte, 18)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}

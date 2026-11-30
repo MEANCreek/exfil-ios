@@ -1,0 +1,327 @@
+"use strict";
+
+const TOKEN = location.hash.slice(1);
+const $ = (id) => document.getElementById(id);
+let status = null;
+const open = new Set(); // checklist rows the person expanded
+let modalResolve = null;
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null && v !== false) e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat()) if (k !== null && k !== undefined) e.append(k);
+  return e;
+}
+
+async function api(path, body) {
+  const opts = { headers: { "X-Exfil-Token": TOKEN } };
+  if (body !== undefined) {
+    opts.method = "POST";
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.hidden = true), 2600);
+}
+
+// ---------- modal
+
+function modal({ title, body, ok = "OK", cancel = "Cancel", danger = false }) {
+  $("modalTitle").textContent = title;
+  const b = $("modalBody");
+  b.replaceChildren(...(Array.isArray(body) ? body : [body]));
+  $("modalOK").textContent = ok;
+  $("modalOK").className = "btn " + (danger ? "danger" : "primary");
+  $("modalCancel").textContent = cancel;
+  $("modalCancel").hidden = cancel === null;
+  $("modal").hidden = false;
+  setTimeout(() => (b.querySelector("input") || $("modalOK")).focus(), 30);
+  return new Promise((res) => (modalResolve = res));
+}
+function closeModal(v) {
+  $("modal").hidden = true;
+  if (modalResolve) modalResolve(v);
+  modalResolve = null;
+}
+$("modalOK").onclick = () => closeModal(true);
+$("modalCancel").onclick = () => closeModal(false);
+$("modal").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeModal(false);
+  if (e.key === "Enter" && e.target.tagName === "INPUT") closeModal(true);
+});
+
+// ---------- actions
+
+async function runAction(a) {
+  if (a.form === "apollo-login") return loginForm();
+  if (a.form === "show-password") return showPassword();
+  if (a.confirm) {
+    const ok = await modal({ title: a.label, body: el("p", {}, a.confirm), ok: "Continue", danger: true });
+    if (!ok) return;
+  }
+  try {
+    await api("/api/action", { id: a.id });
+    refresh();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+async function loginForm() {
+  const user = el("input", { value: "", autocomplete: "username" });
+  const pass = el("input", { type: "password", autocomplete: "current-password" });
+  const err = el("div", { class: "msg err" });
+  for (;;) {
+    const ok = await modal({
+      title: "Apollo login",
+      body: [
+        el("p", {}, "The username and password you made for Apollo's web page. Exfil PC saves them, encrypted with your Windows account."),
+        el("label", { class: "field" }, "Username", user),
+        el("label", { class: "field" }, "Password", pass),
+        err,
+      ],
+      ok: "Sign in",
+    });
+    if (!ok) return;
+    try {
+      await api("/api/login", { user: user.value, pass: pass.value });
+      toast("Signed in to Apollo");
+      return refresh();
+    } catch (e) {
+      err.textContent = e.message;
+    }
+  }
+}
+
+async function showPassword() {
+  try {
+    const c = await api("/api/password");
+    await modal({
+      title: "Apollo login",
+      body: [
+        el("p", {}, "For Apollo's own web page (https://localhost:47990). Exfil PC signs in for you, so you rarely need this."),
+        el("label", { class: "field" }, "Username", el("div", { class: "secret" }, c.user)),
+        el("label", { class: "field" }, "Password", el("div", { class: "secret" }, c.pass)),
+      ],
+      ok: "Done",
+      cancel: null,
+    });
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+// ---------- rendering
+
+const MARK = { ok: "✓", todo: "•", warn: "!", fail: "×", wait: "–" };
+
+function renderChecks(checks) {
+  const box = $("checks");
+  const frag = document.createDocumentFragment();
+  let group = "";
+  for (const c of checks) {
+    if (c.group !== group) {
+      group = c.group;
+      frag.append(el("div", { class: "group-title" }, group.toUpperCase()));
+    }
+    const isOpen = open.has(c.id);
+    const primary = (c.actions || []).find((a) => a.primary);
+    const row = el("div", { class: `check s-${c.state}${isOpen ? " open" : ""}`, "data-id": c.id });
+    row.append(
+      el("div", { class: "mark", title: c.state }, MARK[c.state] || "?"),
+      el("div", {}, el("div", { class: "check-title" }, c.title), el("div", { class: "check-summary" }, c.summary)),
+      el("div", { class: "check-quick" },
+        !isOpen && primary && c.state !== "ok"
+          ? el("button", { class: "btn small primary", onclick: (e) => { e.stopPropagation(); runAction(primary); } }, primary.label)
+          : null),
+    );
+    const detail = el("div", { class: "check-detail" }, c.detail || "");
+    if (c.actions && c.actions.length) {
+      detail.append(el("div", { class: "check-actions" },
+        c.actions.map((a) => el("button", { class: "btn small " + (a.primary ? "primary" : "ghost"), onclick: (e) => { e.stopPropagation(); runAction(a); } }, a.label))));
+    }
+    row.append(detail);
+    row.addEventListener("click", () => {
+      open.has(c.id) ? open.delete(c.id) : open.add(c.id);
+      renderChecks(status.checks);
+    });
+    frag.append(row);
+  }
+  box.replaceChildren(frag);
+}
+
+function renderDevices(devices) {
+  const box = $("devices");
+  if (!devices || !devices.length) {
+    box.replaceChildren(el("div", { class: "empty" }, status.canPair ? "None yet" : "Shown once Apollo's login is set up"));
+    return;
+  }
+  box.replaceChildren(...devices.map((d) => el("div", { class: "device" },
+    el("span", { class: "dot" + (d.connected ? " on" : ""), title: d.connected ? "Streaming now" : "Not connected" }),
+    el("div", {},
+      el("div", { class: "device-name" }, d.name || "Unnamed"),
+      el("div", { class: "device-sub" + (d.modeOK ? "" : " bad") },
+        d.connected ? "Streaming now" : d.displayMode ? "Fixed at " + d.displayMode + (d.modeOK ? "" : " · not 16:9") : "Paired")),
+    el("div", {},
+      !d.modeOK ? el("button", { class: "btn small primary", onclick: () => runAction({ id: "display.clear:" + d.uuid }) }, "Unfix") : null,
+      " ",
+      el("button", { class: "btn small danger", onclick: () => runAction({ id: "device.unpair:" + d.uuid, label: "Remove " + d.name, confirm: `Remove ${d.name}? It will need the PIN again to connect.` }) }, "Remove"),
+    ),
+  )));
+}
+
+function fmtDuration(since) {
+  const s = Math.max(0, Math.floor((Date.now() - new Date(since)) / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(sec).padStart(2, "0");
+}
+
+function renderStream(st) {
+  const box = $("stream");
+  if (!st.active) {
+    box.replaceChildren(el("div", { class: "empty" }, "No phone is streaming. Stats appear here while you play."));
+    return;
+  }
+  const stat = (label, value, unit) => el("div", { class: "stat" }, el("div", { class: "stat-label" }, label), el("div", { class: "stat-value" }, value, unit ? el("small", {}, unit) : null));
+  box.replaceChildren(
+    el("div", { class: "stream-who" }, el("b", {}, st.device), st.app ? " · " + st.app : ""),
+    el("div", { class: "stats" },
+      stat("UPLOAD", st.mbps ? st.mbps.toFixed(1) : "…", "Mbps"),
+      stat("ENCODER", st.encoderPercent >= 0 ? Math.round(st.encoderPercent) : "—", st.encoderPercent >= 0 ? "%" : ""),
+      stat("TIME", st.since ? fmtDuration(st.since) : "—"),
+      stat("CAP", (status.profiles.find((p) => p.id === status.profile) || {}).maxBitrate ? Math.round(status.profiles.find((p) => p.id === status.profile).maxBitrate / 1000) : "None", (status.profiles.find((p) => p.id === status.profile) || {}).maxBitrate ? "Mbps" : ""),
+    ),
+  );
+}
+
+function renderProfiles(s) {
+  $("profiles").replaceChildren(...s.profiles.map((p) => el("label", { class: "profile" },
+    el("input", { type: "radio", name: "profile", value: p.id, checked: p.id === s.profile,
+      onchange: async (e) => {
+        if (status.stream.active && !(await modal({ title: p.title + " profile", body: el("p", {}, "Apollo restarts to apply this, which ends the stream on " + status.stream.device + ". Continue?"), ok: "Continue", danger: true }))) {
+          e.target.checked = false;
+          return renderProfiles(status);
+        }
+        try { await api("/api/profile", { id: p.id }); toast(p.title + " profile"); refresh(); } catch (e) { toast(e.message); }
+      } }),
+    el("div", {}, el("div", { class: "profile-title" }, p.title), el("div", { class: "profile-detail" }, p.detail)),
+  )));
+}
+
+function renderJob(job) {
+  const box = $("job");
+  if (!job) { box.hidden = true; return; }
+  box.hidden = false;
+  $("jobTitle").textContent = job.title;
+  $("jobSpin").className = "spinner" + (job.running ? "" : job.error ? " failed" : " stopped");
+  const log = $("jobLog");
+  const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+  const lines = job.log.map((l) => el("div", { class: l === "Done." ? "done" : "" }, l));
+  if (job.error) lines.push(el("div", { class: "err" }, "Failed: " + job.error));
+  log.replaceChildren(...lines);
+  if (atBottom) log.scrollTop = log.scrollHeight;
+  $("jobClose").hidden = job.running;
+}
+
+let lastProfileKey = "";
+function render(s) {
+  status = s;
+  $("version").textContent = "· v" + s.version;
+  $("mock").hidden = !s.mock;
+  $("pcName").textContent = s.pc.name;
+  $("pairPC").textContent = s.pc.name;
+  $("installSelf").hidden = s.installed;
+
+  const hero = $("hero");
+  hero.className = "hero " + (s.stream.active ? "streaming" : s.ready ? "ready" : "todo");
+  $("headline").textContent = s.headline;
+  $("subline").textContent = s.subline;
+  const busy = s.job && s.job.running;
+  $("setupAll").hidden = s.ready;
+  $("setupAll").disabled = busy;
+
+  $("lanIP").textContent = (s.pc.lan && s.pc.lan[0]) || "—";
+  $("tsIP").textContent = s.pc.tailscaleIP || "—";
+  $("copyTS").hidden = !s.pc.tailscaleIP;
+  $("tsName").textContent = s.pc.tailscaleIP ? (s.pc.tailscaleName ? s.pc.tailscaleName + " · phone needs Tailscale on" : "Phone needs Tailscale on") : s.pc.tailscaleState ? "Tailscale: " + s.pc.tailscaleState : "Not set up";
+
+  renderChecks(s.checks);
+  renderDevices(s.devices);
+  renderStream(s.stream);
+  $("pairForm").hidden = !s.canPair;
+  $("pairBlocked").hidden = s.canPair;
+  const pk = s.profile + s.profiles.length;
+  if (pk !== lastProfileKey || !document.activeElement || document.activeElement.name !== "profile") {
+    renderProfiles(s);
+    lastProfileKey = pk;
+  }
+  renderJob(s.job);
+  document.querySelectorAll("[data-action]").forEach((b) => (b.disabled = busy && b.dataset.action !== "open.apollo"));
+}
+
+async function refresh() {
+  try {
+    render(await api("/api/status"));
+  } catch (e) {
+    $("headline").textContent = "CONNECTION LOST";
+    $("subline").textContent = "Exfil PC's background part stopped. Close this window and open Exfil PC again.";
+  }
+}
+
+// ---------- wiring
+
+$("setupAll").onclick = () => runAction({ id: "setup" });
+$("installSelf").onclick = () => runAction({ id: "self.install" });
+$("jobClose").onclick = async () => { await api("/api/dismiss", {}); refresh(); };
+$("copyTS").onclick = async () => {
+  try { await navigator.clipboard.writeText(status.pc.tailscaleIP); toast("Copied " + status.pc.tailscaleIP); } catch { toast(status.pc.tailscaleIP); }
+};
+document.querySelectorAll("[data-action]").forEach((b) => {
+  b.onclick = () => {
+    const id = b.dataset.action;
+    const check = status && status.checks.find((c) => (c.actions || []).some((a) => a.id === id));
+    const a = check ? check.actions.find((a) => a.id === id) : { id, label: b.textContent };
+    runAction(a);
+  };
+});
+
+// PIN: digits only
+$("pin").addEventListener("input", () => { $("pin").value = $("pin").value.replace(/\D/g, "").slice(0, 4); });
+
+$("pairForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const pin = $("pin").value;
+  const msg = $("pairMsg");
+  msg.className = "msg";
+  msg.textContent = "Pairing…";
+  $("pairBtn").disabled = true;
+  try {
+    await api("/api/pair", { pin, name: $("pairName").value });
+    msg.className = "msg ok";
+    msg.textContent = "Paired. The phone connects in a moment.";
+    $("pin").value = "";
+    refresh();
+  } catch (err) {
+    msg.className = "msg err";
+    msg.textContent = err.message;
+  } finally {
+    $("pairBtn").disabled = false;
+  }
+});
+
+refresh();
+setInterval(refresh, 1500);

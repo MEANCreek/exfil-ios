@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exfil PC</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
+      <rect x="2" y="2" width="60" height="60" rx="12" fill="#23261b" stroke="#c4b585" stroke-opacity=".35"/>
+      <path d="M14 40 L32 24 L50 40" fill="none" stroke="#c4b585" stroke-width="6" stroke-linejoin="miter"/>
+      <path d="M14 52 L32 36 L50 52" fill="none" stroke="#c4b585" stroke-opacity=".55" stroke-width="6"/>
+      <circle cx="32" cy="12" r="4" fill="#78ff6e"/>
+    </svg>
+    <div>
+      <div class="wordmark">EXFIL PC</div>
+      <div class="tag">FIELD STATION <span id="version"></span></div>
+    </div>
+  </div>
+  <div class="top-right">
+    <span id="mock" class="chip warn" hidden>PRETEND PC</span>
+    <button id="installSelf" class="btn ghost small" hidden>Install Exfil PC on this PC</button>
+    <span class="chip" id="pcName">…</span>
+  </div>
+</header>
+
+<main>
+  <section class="hero" id="hero">
+    <div class="beacon">
+      <div class="lamp" id="lamp"></div>
+      <div>
+        <h1 id="headline">CHECKING…</h1>
+        <p id="subline">Looking over this PC.</p>
+      </div>
+      <button id="setupAll" class="btn primary big" hidden>SET UP THIS PC</button>
+    </div>
+    <div class="routes">
+      <div class="route">
+        <div class="route-label">AT HOME</div>
+        <div class="route-value" id="lanIP">—</div>
+        <div class="route-hint">Same Wi-Fi as the phone</div>
+      </div>
+      <div class="route">
+        <div class="route-label">AWAY · TAILSCALE</div>
+        <div class="route-value"><span id="tsIP">—</span><button class="copy" id="copyTS" title="Copy" hidden>COPY</button></div>
+        <div class="route-hint" id="tsName">Not set up</div>
+      </div>
+    </div>
+  </section>
+
+  <div class="grid">
+    <section class="panel checklist">
+      <h2>CHECKLIST</h2>
+      <div id="checks"></div>
+    </section>
+
+    <aside class="side">
+      <section class="panel" id="streamPanel">
+        <h2>LIVE STREAM</h2>
+        <div id="stream"></div>
+      </section>
+
+      <section class="panel" id="pairPanel">
+        <h2>PAIR A PHONE</h2>
+        <ol class="howto">
+          <li>Open <b>Exfil</b> on the phone and tap <b id="pairPC">this PC</b>.</li>
+          <li>Type the 4-digit PIN it shows here.</li>
+        </ol>
+        <form id="pairForm" autocomplete="off">
+          <input class="pin" id="pin" inputmode="numeric" placeholder="0000" aria-label="PIN from the phone" autocomplete="off">
+          <label class="field">Name this phone<input id="pairName" value="iPhone" maxlength="40"></label>
+          <button class="btn primary wide" id="pairBtn">PAIR</button>
+          <div class="msg" id="pairMsg"></div>
+        </form>
+        <div class="blocked" id="pairBlocked" hidden>Finish the Apollo steps on the left first.</div>
+        <h3>PAIRED DEVICES</h3>
+        <div id="devices"><div class="empty">None yet</div></div>
+      </section>
+
+      <section class="panel">
+        <h2>STREAM PROFILE</h2>
+        <div id="profiles"></div>
+      </section>
+
+      <section class="panel">
+        <h2>TOOLS</h2>
+        <div class="tools">
+          <button class="btn ghost wide" data-action="display.repair">Repair stretched / 4:3 picture</button>
+          <button class="btn ghost wide" data-action="open.apollo">Open Apollo's page</button>
+          <button class="btn ghost wide" data-action="open.backups">Open backups folder</button>
+        </div>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<div class="job" id="job" hidden>
+  <div class="job-head"><span class="spinner" id="jobSpin"></span><span id="jobTitle"></span></div>
+  <div class="job-log" id="jobLog"></div>
+  <div class="job-foot"><button class="btn ghost small" id="jobClose">Close</button></div>
+</div>
+
+<div class="modal" id="modal" hidden>
+  <div class="dialog">
+    <h2 id="modalTitle"></h2>
+    <div id="modalBody"></div>
+    <div class="dialog-buttons">
+      <button class="btn ghost" id="modalCancel">Cancel</button>
+      <button class="btn primary" id="modalOK">OK</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

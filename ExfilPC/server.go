@@ -1,0 +1,161 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"io/fs"
+	"net"
+	"net/http"
+	"regexp"
+	"strings"
+)
+
+//go:embed web
+var webFS embed.FS
+
+// The UI is a local web page shown in a WebView2 window. The server listens on
+// 127.0.0.1 only, and every API call must carry a random per-run token, so other
+// programs and websites can't drive it.
+type server struct {
+	app   *App
+	token string
+	addr  string
+}
+
+func newServer(app *App) (*server, net.Listener, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, nil, err
+	}
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	return &server{app: app, token: hex.EncodeToString(b), addr: ln.Addr().String()}, ln, nil
+}
+
+func (s *server) url() string { return "http://" + s.addr + "/#" + s.token }
+
+func (s *server) handler() http.Handler {
+	mux := http.NewServeMux()
+	static, _ := fs.Sub(webFS, "web")
+	mux.Handle("/", http.FileServer(http.FS(static)))
+	mux.HandleFunc("/api/status", s.api(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, s.app.Status())
+	}))
+	mux.HandleFunc("/api/action", s.api(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ ID string }
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if err := s.app.runAction(in.ID); err != nil {
+			writeErr(w, err.Error())
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("/api/dismiss", s.api(func(w http.ResponseWriter, r *http.Request) {
+		s.app.dismissJob()
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("/api/pair", s.api(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ PIN, Name string }
+		if !readJSON(w, r, &in) {
+			return
+		}
+		in.PIN = strings.TrimSpace(in.PIN)
+		if !regexp.MustCompile(`^\d{4}$`).MatchString(in.PIN) {
+			writeErr(w, "The PIN is the 4 digits Exfil shows on your phone.")
+			return
+		}
+		name := strings.TrimSpace(in.Name)
+		if name == "" {
+			name = "Exfil phone"
+		}
+		if err := s.app.api.pin(in.PIN, name); err != nil {
+			writeErr(w, err.Error())
+			return
+		}
+		logLine("Paired " + name)
+		s.app.poke(false)
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("/api/login", s.api(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ User, Pass string }
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if err := s.app.saveLogin(strings.TrimSpace(in.User), in.Pass); err != nil {
+			writeErr(w, err.Error())
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("/api/password", s.api(func(w http.ResponseWriter, r *http.Request) {
+		u, p := loadApolloCreds()
+		writeJSON(w, map[string]string{"user": u, "pass": p})
+	}))
+	mux.HandleFunc("/api/profile", s.api(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ ID string }
+		if !readJSON(w, r, &in) {
+			return
+		}
+		p := profileByID(in.ID)
+		settingsMu.Lock()
+		settings.Profile = p.ID
+		settingsMu.Unlock()
+		if err := saveSettings(); err != nil {
+			writeErr(w, err.Error())
+			return
+		}
+		if apolloInstalled() {
+			if err := s.app.runAction("tuning.apply"); err != nil {
+				writeErr(w, err.Error())
+				return
+			}
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
+	return mux
+}
+
+// api wraps an API handler with the host and token checks.
+func (s *server) api(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != s.addr { // blocks DNS-rebinding pages
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		tok := r.Header.Get("X-Exfil-Token")
+		if subtle.ConstantTimeCompare([]byte(tok), []byte(s.token)) != 1 {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if r.URL.Path != "/api/status" && r.URL.Path != "/api/password" && r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		h(w, r)
+	}
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(v); err != nil {
+		writeErr(w, "bad request")
+		return false
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}

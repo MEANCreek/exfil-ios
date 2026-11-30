@@ -1,0 +1,358 @@
+//go:build !windows
+
+package main
+
+// A pretend Windows PC, so the UI and setup flow can be developed and previewed
+// on a Mac: `go run . -browser`. It starts as a fresh PC with nothing installed;
+// every action changes the pretend state the way the real one would.
+// Set EXFIL_MOCK=ready to start fully set up with a phone streaming.
+
+import (
+	"bytes"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+const isMock = true
+
+var mock = struct {
+	sync.Mutex
+	root            string
+	services        map[string]*ServiceInfo
+	firewall        bool
+	sleepMin        int
+	tsInstalled     bool
+	tsState         string
+	regCount        int
+	vdisplay        bool
+	clients         []ApolloClient
+	sent            uint64
+	secretsReversed bool
+}{services: map[string]*ServiceInfo{}, sleepMin: 30, tsState: "NeedsLogin", regCount: 7}
+
+func init() {
+	mock.root = filepath.Join(os.TempDir(), "exfilpc-mock")
+	if os.Getenv("EXFIL_MOCK_KEEP") == "" {
+		_ = os.RemoveAll(mock.root)
+	}
+	_ = os.MkdirAll(filepath.Join(mock.root, "Program Files"), 0o755)
+	if os.Getenv("EXFIL_MOCK") == "ready" {
+		mockInstallApollo()
+		mock.services[apolloServiceName].Running = true
+		mock.firewall, mock.sleepMin, mock.tsInstalled, mock.tsState = true, 0, true, "Running"
+		_ = os.MkdirAll(filepath.Dir(tailscaleExe()), 0o755)
+		_ = os.WriteFile(tailscaleExe(), []byte("pretend"), 0o755)
+		_ = os.WriteFile(apolloStatePath(), []byte(`{"username":"exfil","password":"demo-password"}`), 0o644)
+		_ = os.WriteFile(apolloConfPath(), []byte("max_bitrate = 50000\nnvenc_preset = 1\n"), 0o644)
+		settings.ApolloUser = "exfil"
+		blob, _ := sysProtect([]byte("demo-password"))
+		settings.ApolloPassword = base64.StdEncoding.EncodeToString(blob)
+		_ = os.MkdirAll(sysDataDir(), 0o755)
+		b, _ := json.Marshal(settings)
+		_ = os.WriteFile(settingsPath(), b, 0o600)
+		mock.clients = []ApolloClient{{Name: "iPhone Duo", UUID: "c1", Connected: true}}
+	}
+}
+
+func mockDelay(d time.Duration) { time.Sleep(d) }
+
+func mockInstallApollo() {
+	_ = os.MkdirAll(apolloConfDir(), 0o755)
+	_ = os.MkdirAll(filepath.Join(apolloDir(), "drivers", "sudovda"), 0o755)
+	_ = os.WriteFile(apolloExe(), []byte("pretend"), 0o755)
+	_ = os.WriteFile(filepath.Join(apolloDir(), "drivers", "sudovda", "install.bat"), []byte("rem"), 0o644)
+	if _, err := os.Stat(apolloConfPath()); err != nil {
+		_ = os.WriteFile(apolloConfPath(), []byte("# Apollo config\nsunshine_name = GAMING-PC\n"), 0o644)
+	}
+	mock.services[apolloServiceName] = &ServiceInfo{Exists: true}
+	mock.vdisplay = true
+}
+
+func sysComputerName() string   { return "GAMING-PC" }
+func sysWindowsVersion() string { return "Windows 11 Pro 24H2 (pretend)" }
+func sysIsAdmin() bool          { return true }
+func sysExePath() string        { p, _ := os.Executable(); return p }
+func sysProgramFiles() string   { return filepath.Join(mock.root, "Program Files") }
+func sysDataDir() string        { return filepath.Join(mock.root, "ProgramData", "Exfil PC") }
+
+func sysGPUs() ([]GPU, error) {
+	mockDelay(300 * time.Millisecond)
+	return []GPU{
+		{Name: "NVIDIA GeForce RTX 4070", DriverVersion: "32.0.15.6614", DriverDate: time.Now().AddDate(0, -3, 0).Format("2006-01-02"), Vendor: "nvidia"},
+		{Name: "SudoMaker Virtual Display Adapter", DriverVersion: "1.0", Vendor: "other"},
+	}, nil
+}
+
+func sysService(name string) ServiceInfo {
+	mock.Lock()
+	defer mock.Unlock()
+	if s := mock.services[name]; s != nil {
+		return *s
+	}
+	return ServiceInfo{}
+}
+
+func sysStartService(name string) error {
+	mockDelay(800 * time.Millisecond)
+	mock.Lock()
+	defer mock.Unlock()
+	s := mock.services[name]
+	if s == nil {
+		return errors.New("The specified service does not exist as an installed service.")
+	}
+	s.Running = true
+	return nil
+}
+
+func sysStopService(name string) error {
+	mockDelay(500 * time.Millisecond)
+	mock.Lock()
+	defer mock.Unlock()
+	if s := mock.services[name]; s != nil {
+		s.Running = false
+	}
+	return nil
+}
+
+func sysFileExists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+func sysRun(exe string, args ...string) (string, error) {
+	base := strings.ToLower(filepath.Base(exe))
+	switch {
+	case strings.HasSuffix(base, "tailscale.exe"):
+		mock.Lock()
+		defer mock.Unlock()
+		st := map[string]any{"BackendState": mock.tsState, "Self": map[string]any{
+			"HostName": "GAMING-PC", "DNSName": "gaming-pc.tail1234.ts.net.", "TailscaleIPs": []string{"100.101.42.7", "fd7a:115c:a1e0::1"}}}
+		b, _ := json.Marshal(st)
+		return string(b), nil
+	case base == "sunshine.exe":
+		return "", nil
+	case base == "sc":
+		return "[SC] ChangeServiceConfig SUCCESS", nil
+	case base == "cmd.exe":
+		mockDelay(time.Second)
+		mock.Lock()
+		mock.vdisplay = true
+		mock.Unlock()
+		return "Driver installed", nil
+	}
+	return "", nil
+}
+
+func sysPowerShell(script string) (string, error) { return "", nil }
+
+func sysFirewallRules(string) ([]FirewallRule, error) {
+	mockDelay(200 * time.Millisecond)
+	mock.Lock()
+	defer mock.Unlock()
+	if !mock.firewall {
+		return nil, nil
+	}
+	return []FirewallRule{{"Apollo", true, true, true, apolloExe()}, {"Apollo", true, true, true, apolloExe()}}, nil
+}
+
+func sysAddFirewallRules(name, program string) error {
+	mockDelay(600 * time.Millisecond)
+	mock.Lock()
+	mock.firewall = true
+	mock.Unlock()
+	return nil
+}
+
+func sysRegistrySubkeyCount(string) (int, error) {
+	mock.Lock()
+	defer mock.Unlock()
+	return mock.regCount / 3, nil
+}
+func sysRegistryExport(_, file string) error {
+	return os.WriteFile(file, []byte("Windows Registry Editor Version 5.00\n"), 0o644)
+}
+func sysRegistryClearSubkeys(string) error {
+	mockDelay(400 * time.Millisecond)
+	mock.Lock()
+	mock.regCount = 0
+	mock.Unlock()
+	return nil
+}
+func sysKillProcess(string) {}
+
+func sysOpenURL(url string) {
+	if strings.HasPrefix(url, "http://127.0.0.1") && os.Getenv("EXFIL_NO_OPEN") == "" {
+		_ = exec.Command("open", url).Start()
+		return
+	}
+	logLine("(pretend) open " + url)
+}
+
+func sysDevicePresent(string) bool {
+	mock.Lock()
+	defer mock.Unlock()
+	return mock.vdisplay
+}
+
+func sysSleepTimeoutAC() (int, error) {
+	mock.Lock()
+	defer mock.Unlock()
+	return mock.sleepMin, nil
+}
+
+func sysSetSleepTimeoutAC(m int) error {
+	mock.Lock()
+	mock.sleepMin = m
+	mock.Unlock()
+	return nil
+}
+
+// Not encryption: the pretend PC just reverses the bytes so the round trip is exercised.
+func sysProtect(b []byte) ([]byte, error)   { return reverse(b), nil }
+func sysUnprotect(b []byte) ([]byte, error) { return reverse(b), nil }
+func reverse(b []byte) []byte {
+	out := make([]byte, len(b))
+	for i := range b {
+		out[len(b)-1-i] = b[i]
+	}
+	return out
+}
+
+func sysStreamCounters() StreamCounters {
+	mock.Lock()
+	defer mock.Unlock()
+	mock.sent += uint64(4_200_000 + time.Now().UnixNano()%900_000) // ~17-20 Mbps over 2 s
+	return StreamCounters{EncoderPercent: 18 + float64(time.Now().Unix()%7), SentBytes: mock.sent}
+}
+
+func sysInstallSelf() (string, error) {
+	mockDelay(500 * time.Millisecond)
+	return filepath.Join(sysProgramFiles(), "Exfil PC", "ExfilPC.exe"), nil
+}
+
+func sysRunInstaller(path string, args ...string) error {
+	mockDelay(2 * time.Second)
+	mock.Lock()
+	defer mock.Unlock()
+	if strings.HasSuffix(path, ".msi") {
+		mock.tsInstalled = true
+		_ = os.MkdirAll(filepath.Dir(tailscaleExe()), 0o755)
+		_ = os.WriteFile(tailscaleExe(), []byte("pretend"), 0o755)
+		return nil
+	}
+	mockInstallApollo()
+	mock.services[apolloServiceName].Running = true
+	mock.firewall = true // Apollo's installer adds the rules
+	return nil
+}
+
+func sysStartDetached(exe string, args ...string) error {
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		mock.Lock()
+		mock.tsState = "Running"
+		mock.Unlock()
+	}()
+	return nil
+}
+
+func showWindow(string) bool { return false }
+
+func fatal(msg string) {
+	fmt.Fprintln(os.Stderr, msg)
+	os.Exit(1)
+}
+
+// ---------------------------------------------------------------- pretend Apollo web API
+
+func apolloTransport(*tls.Config) http.RoundTripper { return mockApollo{} }
+
+type mockApollo struct{}
+
+func (mockApollo) RoundTrip(r *http.Request) (*http.Response, error) {
+	mock.Lock()
+	running := mock.services[apolloServiceName] != nil && mock.services[apolloServiceName].Running
+	mock.Unlock()
+	if !running {
+		return nil, errors.New("connection refused")
+	}
+	var body map[string]any
+	if r.Body != nil {
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &body)
+	}
+	str := func(k string) string { s, _ := body[k].(string); return s }
+	reply := func(code int, v any) (*http.Response, error) {
+		b, _ := json.Marshal(v)
+		h := http.Header{"Content-Type": {"application/json"}}
+		return &http.Response{StatusCode: code, Status: fmt.Sprint(code), Header: h, Body: io.NopCloser(bytes.NewReader(b)), Request: r}, nil
+	}
+	state := func() map[string]string {
+		m := map[string]string{}
+		b, _ := os.ReadFile(apolloStatePath())
+		_ = json.Unmarshal(b, &m)
+		return m
+	}
+	switch r.URL.Path {
+	case "/":
+		return reply(200, map[string]any{})
+	case "/api/password":
+		if state()["username"] != "" {
+			return reply(401, map[string]any{"error": "Unauthorized"})
+		}
+		b, _ := json.Marshal(map[string]string{"username": str("newUsername"), "password": str("newPassword")})
+		_ = os.WriteFile(apolloStatePath(), b, 0o644)
+		return reply(200, map[string]any{"status": true})
+	case "/api/login":
+		st := state()
+		if st["username"] == "" || str("username") != st["username"] || str("password") != st["password"] {
+			return reply(401, nil)
+		}
+		return reply(200, nil)
+	case "/api/clients/list":
+		mock.Lock()
+		defer mock.Unlock()
+		return reply(200, map[string]any{"named_certs": mock.clients, "status": true})
+	case "/api/apps":
+		return reply(200, map[string]any{"current_app": "a1", "apps": []map[string]string{{"name": "Desktop", "uuid": "a1"}}})
+	case "/api/config":
+		return reply(200, map[string]any{"vdisplayStatus": 0})
+	case "/api/pin":
+		if str("pin") == "0000" {
+			return reply(200, map[string]any{"status": false})
+		}
+		mock.Lock()
+		mock.clients = append(mock.clients, ApolloClient{Name: str("name"), UUID: fmt.Sprint("c", len(mock.clients)+1), DisplayMode: "2853x2007x60"})
+		mock.Unlock()
+		return reply(200, map[string]any{"status": true})
+	case "/api/clients/update":
+		mock.Lock()
+		for i := range mock.clients {
+			if mock.clients[i].UUID == str("uuid") {
+				mock.clients[i].DisplayMode = ""
+			}
+		}
+		mock.Unlock()
+		return reply(200, map[string]any{"status": true})
+	case "/api/clients/unpair":
+		mock.Lock()
+		var keep []ApolloClient
+		for _, c := range mock.clients {
+			if c.UUID != str("uuid") {
+				keep = append(keep, c)
+			}
+		}
+		mock.clients = keep
+		mock.Unlock()
+		return reply(200, map[string]any{"status": true})
+	}
+	return reply(404, map[string]any{"error": "Not Found"})
+}

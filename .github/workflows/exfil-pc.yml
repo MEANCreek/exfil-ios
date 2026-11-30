@@ -1,0 +1,33 @@
+name: Exfil PC
+
+on:
+  push:
+    paths: ["ExfilPC/**", ".github/workflows/exfil-pc.yml"]
+  pull_request:
+    paths: ["ExfilPC/**", ".github/workflows/exfil-pc.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: ExfilPC
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ExfilPC/go.mod
+          cache-dependency-path: ExfilPC/go.sum
+      - run: go vet ./...
+      - run: go test ./...
+      - name: Build
+        shell: bash
+        run: |
+          ver="0.1.0-${GITHUB_SHA::7}"
+          GOARCH=amd64 go build -trimpath -ldflags "-H windowsgui -s -w -X main.version=$ver" -o dist/ExfilPC.exe .
+          GOARCH=arm64 go build -trimpath -ldflags "-H windowsgui -s -w -X main.version=$ver" -o dist/ExfilPC-arm64.exe .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ExfilPC
+          path: ExfilPC/dist/*.exe
