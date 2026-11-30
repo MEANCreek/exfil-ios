@@ -1215,6 +1215,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 @implementation ExfilCombatEditorViewController {
     ExfilCombatOverlay* _overlay;
     UILabel* _note;
+    UIView* _turnPrompt; // iPad in portrait: the layout is for landscape, so ask to turn it
 }
 
 - (void) viewDidLoad {
@@ -1223,7 +1224,9 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
     [Utils applyExfilBackgroundToView:self.view];
 
     _note = [[UILabel alloc] init];
-    _note.text = @"COMBAT CONTROLS · USED UNFOLDED, IN LANDSCAPE · HOLD A BUTTON IN A RAID TO REBIND IT TOO";
+    _note.text = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
+        ? @"COMBAT CONTROLS · USED IN LANDSCAPE · HOLD A BUTTON IN A RAID TO REBIND IT TOO"
+        : @"COMBAT CONTROLS · USED UNFOLDED, IN LANDSCAPE · HOLD A BUTTON IN A RAID TO REBIND IT TOO";
     _note.font = [Utils exfilFontOfSize:15];
     _note.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.45];
     _note.textAlignment = NSTextAlignmentCenter;
@@ -1249,11 +1252,63 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
     _overlay.onEditDone = ^{
         [weakSelf dismissViewControllerAnimated:YES completion:nil];
     };
+
+    // iPads don't lock this screen to landscape (they rotate freely), so in
+    // portrait show a prompt instead of a layout that wouldn't match a raid
+    _turnPrompt = [[UIView alloc] init];
+    _turnPrompt.translatesAutoresizingMaskIntoConstraints = NO;
+    _turnPrompt.hidden = YES;
+    [self.view addSubview:_turnPrompt];
+    UIImageView* icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"rotate.right"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:54 weight:UIImageSymbolWeightLight]]];
+    icon.tintColor = [Utils exfilKhaki];
+    UILabel* title = [[UILabel alloc] init];
+    title.attributedText = [[NSAttributedString alloc] initWithString:@"TURN SIDEWAYS TO EDIT" attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:30], NSForegroundColorAttributeName: [Utils exfilBone], NSKernAttributeName: @2.5 }];
+    UILabel* detail = [[UILabel alloc] init];
+    detail.text = @"Combat controls are used in landscape, so the layout is edited that way too.";
+    detail.font = [UIFont systemFontOfSize:16];
+    detail.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.65];
+    detail.numberOfLines = 0;
+    detail.textAlignment = NSTextAlignmentCenter;
+    UIButtonConfiguration* closeConfig = [UIButtonConfiguration filledButtonConfiguration];
+    closeConfig.baseBackgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.14];
+    closeConfig.baseForegroundColor = [Utils exfilKhaki];
+    closeConfig.background.strokeColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35];
+    closeConfig.background.strokeWidth = 0.75;
+    closeConfig.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    closeConfig.contentInsets = NSDirectionalEdgeInsetsMake(10, 22, 10, 22);
+    closeConfig.attributedTitle = [[NSAttributedString alloc] initWithString:@"CLOSE" attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:18], NSKernAttributeName: @1.2 }];
+    UIButton* close = [UIButton buttonWithConfiguration:closeConfig primaryAction:[UIAction actionWithHandler:^(UIAction* a) {
+        [weakSelf dismissViewControllerAnimated:YES completion:nil];
+    }]];
+    UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:@[icon, title, detail, close]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 14;
+    [stack setCustomSpacing:26 afterView:detail];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [_turnPrompt addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [_turnPrompt.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [_turnPrompt.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [_turnPrompt.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [_turnPrompt.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [stack.centerXAnchor constraintEqualToAnchor:_turnPrompt.centerXAnchor],
+        [stack.centerYAnchor constraintEqualToAnchor:_turnPrompt.centerYAnchor],
+        [stack.widthAnchor constraintLessThanOrEqualToConstant:420],
+        [detail.widthAnchor constraintLessThanOrEqualToConstant:420],
+    ]];
 }
 
 - (void) viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     [Utils layoutExfilBackgroundInView:self.view];
+    BOOL portrait = self.view.bounds.size.height > self.view.bounds.size.width;
+    _turnPrompt.hidden = !portrait;
+    _overlay.hidden = portrait;
+    _note.hidden = portrait;
 }
 
 - (void) viewDidAppear:(BOOL)animated {
@@ -1499,6 +1554,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 
 - (void)viewDidLoad
 {
+
 
 
 

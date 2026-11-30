@@ -37,6 +37,8 @@ private enum Links {
 struct RemotePlayGuide: View {
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
+    private let isPad = UIDevice.current.userInterfaceIdiom == .pad
+    private var device: String { isPad ? "iPad" : "iPhone" }
 
     var body: some View {
         ZStack {
@@ -54,13 +56,13 @@ struct RemotePlayGuide: View {
                             }
                         }
                         step(2, "Sign in",
-                             "Open Tailscale from the tray at the bottom-right of the taskbar (near the clock) and sign in. Pick an account you can also use on your phone: Google, Microsoft, Apple or GitHub.")
+                             "Open Tailscale from the tray at the bottom-right of the taskbar (near the clock) and sign in. Pick an account you can also use on your \(device): Google, Microsoft, Apple or GitHub.")
                         step(3, "Keep it running",
                              "Click the Tailscale tray icon → Preferences and turn on \"Run unattended\", so Tailscale stays connected after a restart.")
                         step(4, "Note your PC's address",
                              "Click the tray icon again. Under \"This device\" you'll see your PC's name and an address starting with 100. You'll type one of these into Exfil.")
                     }
-                    part("ON YOUR IPHONE", symbol: "iphone") {
+                    part("ON YOUR \(device.uppercased())", symbol: isPad ? "ipad" : "iphone") {
                         step(5, "Get the Tailscale app",
                              "Install Tailscale from the App Store.") {
                             pillButton("OPEN THE APP STORE", symbol: "arrow.down.app") {
@@ -90,6 +92,8 @@ struct RemotePlayGuide: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 28)
                 .padding(.bottom, 40)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
             }
             VStack {
                 HStack {
@@ -117,7 +121,7 @@ struct RemotePlayGuide: View {
                 .font(GS.din(34)).kerning(3)
                 .foregroundStyle(GS.bone)
                 .padding(.trailing, 56)
-            Text("Tailscale links your phone and PC privately, so Exfil can reach your PC from anywhere: on cellular, at a friend's or on hotel Wi-Fi. It's free for personal use and takes about 5 minutes.")
+            Text("Tailscale links your \(device) and PC privately, so Exfil can reach your PC from anywhere: on cellular, at a friend's or on hotel Wi-Fi. It's free for personal use and takes about 5 minutes.")
                 .font(.subheadline)
                 .foregroundStyle(GS.bone.opacity(0.75))
                 .fixedSize(horizontal: false, vertical: true)
@@ -126,7 +130,7 @@ struct RemotePlayGuide: View {
 
     private var tips: some View {
         part("GOOD TO KNOW", symbol: "lightbulb") {
-            tip("Leave Tailscale switched on on your phone. It's fine at home too.")
+            tip("Leave Tailscale switched on on your \(device). It's fine at home too.")
             tip("Your PC has to be on and awake, with Apollo running.")
             tip("On cellular, if the stream stutters, set Settings → Connection → On cellular to Light.")
             tip("PC shows as offline? Check that Tailscale on the PC says Connected and both devices use the same account.")
