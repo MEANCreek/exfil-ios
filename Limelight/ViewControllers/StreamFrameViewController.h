@@ -24,3 +24,9 @@
 -(void)updatePreferredDisplayMode:(BOOL)streamActive;
 
 @end
+
+#if !TARGET_OS_TV
+// Exfil: edit combat buttons, keys and layout without a stream (from Settings)
+@interface ExfilCombatEditorViewController : UIViewController
+@end
+#endif

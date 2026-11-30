@@ -11,6 +11,7 @@
 #import "VideoDecoderRenderer.h"
 #import "StreamManager.h"
 #import "ControllerSupport.h"
+#import "ExfilGamepad.h"
 #import "DataManager.h"
 #import "Utils.h"
 
@@ -22,6 +23,14 @@
 // and interact. Every held key and button is released when it goes away.
 @interface ExfilCombatOverlay : UIView
 @property (nonatomic, copy) void (^onInventory)(void);   // TAB tapped
+@property (nonatomic, copy) void (^onBind)(NSInteger role, NSString* name, CGRect frame); // hold a small button
+- (void) reloadBindingLabels;
+@property (nonatomic, copy) void (^onEditDone)(void);      // layout editing finished
+@property (nonatomic, copy) void (^onAddButton)(void);     // "+ ADD" in the editor
+- (void) reloadCustomButtons;
+- (void) selectRoleForEditing:(NSInteger)role;
+- (CGRect) viewFrameForRole:(NSInteger)role;
+- (void) setEditingLayout:(BOOL)editing;
 - (void) releaseAll;
 - (CGRect) tabButtonFrame;                                // in the overlay's coordinates
 @end
@@ -54,8 +63,37 @@
 #pragma mark - Exfil glass and scroll strip
 
 static UIImageSymbolConfiguration* ExfilSymbolConfig(CGFloat size) {
-    return [UIImageSymbolConfiguration configurationWithPointSize:size weight:UIImageSymbolWeightSemibold];
+    return [UIImageSymbolConfiguration configurationWithPointSize:size weight:UIImageSymbolWeightMedium];
 }
+
+/// A soft light falling on the top edge of the glass
+@interface ExfilSheenView : UIView
+@end
+@implementation ExfilSheenView
++ (Class) layerClass { return [CAGradientLayer class]; }
+- (instancetype) initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        CAGradientLayer* g = (CAGradientLayer*)self.layer;
+        g.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.10].CGColor,
+                     (id)[UIColor colorWithWhite:1 alpha:0.02].CGColor,
+                     (id)[UIColor colorWithWhite:0 alpha:0.10].CGColor];
+        g.locations = @[@0, @0.45, @1];
+        self.userInteractionEnabled = NO;
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    }
+    return self;
+}
+@end
+
+/// A label with room around its text (for the toast capsule)
+@interface ExfilPaddedLabel : UILabel
+@end
+@implementation ExfilPaddedLabel
+- (CGSize) intrinsicContentSize {
+    CGSize size = [super intrinsicContentSize];
+    return CGSizeMake(size.width + 44, size.height);
+}
+@end
 
 // Liquid Glass where available, frosted blur otherwise, tinted olive
 static UIVisualEffectView* ExfilGlassView(CGFloat cornerRadius) {
@@ -71,10 +109,11 @@ static UIVisualEffectView* ExfilGlassView(CGFloat cornerRadius) {
     UIVisualEffectView* view = [[UIVisualEffectView alloc] initWithEffect:effect];
     view.layer.cornerRadius = cornerRadius;
     view.layer.cornerCurve = kCACornerCurveContinuous;
-    view.layer.borderWidth = 0.5;
-    view.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35].CGColor;
+    view.layer.borderWidth = 0.75;
+    view.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.28].CGColor;
     view.clipsToBounds = YES;
     view.translatesAutoresizingMaskIntoConstraints = NO;
+    [view.contentView addSubview:[[ExfilSheenView alloc] initWithFrame:view.contentView.bounds]];
     return view;
 }
 
@@ -88,17 +127,136 @@ static NSString* const kExfilScrollSpeedNames[] = { @"½×", @"1×", @"2×", @"3
 #pragma mark - Exfil combat overlay
 
 static const short kVK_W = 0x57, kVK_A = 0x41, kVK_S = 0x53, kVK_D = 0x44;
-static const short kVK_SHIFT = 0xA0, kVK_SPACE = 0x20, kVK_C = 0x43, kVK_R = 0x52, kVK_F = 0x46;
+static const short kVK_SHIFT = 0xA0;
 
 typedef NS_ENUM(NSInteger, ExfilCombatRole) {
     ExfilRoleNone, ExfilRoleStick, ExfilRoleLook, ExfilRoleFire, ExfilRoleFireLeft, ExfilRoleAds,
     ExfilRoleJump, ExfilRoleCrouch, ExfilRoleReload, ExfilRoleInteract, ExfilRoleTab,
+    ExfilRoleScope, ExfilRoleMode,
 };
+
+#pragma mark - Exfil combat key bindings
+//
+// The small combat buttons can be bound to a key (optionally with Alt, Ctrl
+// or Shift), the mouse wheel or the middle mouse button. Stored as
+// {"type": "key"|"wheelUp"|"wheelDown"|"mmb", "vk": int, "mods": int}.
+
+// Custom buttons you add yourself: [{"id", "label", "binding"}], roles from 100 up
+static const NSInteger kExfilCustomRoleBase = 100;
+static NSString* const kExfilCustomKey = @"ExfilCustomButtons";
+
+static NSArray<NSDictionary*>* ExfilCustomButtons(void) {
+    return [[NSUserDefaults standardUserDefaults] arrayForKey:kExfilCustomKey] ?: @[];
+}
+
+static void ExfilSaveCustomButtons(NSArray<NSDictionary*>* list) {
+    [[NSUserDefaults standardUserDefaults] setObject:list forKey:kExfilCustomKey];
+}
+
+static NSDictionary* ExfilCustomForRole(NSInteger role) {
+    NSArray* list = ExfilCustomButtons();
+    NSInteger i = role - kExfilCustomRoleBase;
+    return (role >= kExfilCustomRoleBase && i < (NSInteger)list.count) ? list[i] : nil;
+}
+
+static BOOL ExfilRoleIsBindable(NSInteger role) {
+    return role == ExfilRoleJump || role == ExfilRoleCrouch || role == ExfilRoleReload ||
+           role == ExfilRoleInteract || role == ExfilRoleScope || role == ExfilRoleMode ||
+           role >= kExfilCustomRoleBase;
+}
+
+static NSString* ExfilRoleName(NSInteger role) {
+    if (role >= kExfilCustomRoleBase) return [ExfilCustomForRole(role)[@"label"] uppercaseString] ?: @"BUTTON";
+    switch (role) {
+        case ExfilRoleJump: return @"JUMP";
+        case ExfilRoleCrouch: return @"CROUCH";
+        case ExfilRoleReload: return @"RELOAD";
+        case ExfilRoleInteract: return @"INTERACT";
+        case ExfilRoleScope: return @"SCOPE";
+        case ExfilRoleMode: return @"FIRE MODE";
+        default: return @"";
+    }
+}
+
+static NSDictionary* ExfilDefaultBinding(NSInteger role) {
+    switch (role) {
+        case ExfilRoleJump: return @{ @"type": @"key", @"vk": @0x20, @"mods": @0 };
+        case ExfilRoleCrouch: return @{ @"type": @"key", @"vk": @0x43, @"mods": @0 };
+        case ExfilRoleReload: return @{ @"type": @"key", @"vk": @0x52, @"mods": @0 };
+        case ExfilRoleInteract: return @{ @"type": @"key", @"vk": @0x46, @"mods": @0 };
+        case ExfilRoleMode: return @{ @"type": @"key", @"vk": @0x42, @"mods": @0 };
+        default: return nil; // SCOPE starts unassigned: Tarkov setups differ
+    }
+}
+
+static NSString* ExfilLayoutName(NSInteger role) {
+    if (role >= kExfilCustomRoleBase) return [@"CUSTOM-" stringByAppendingString:ExfilCustomForRole(role)[@"id"] ?: @"?"];
+    switch (role) {
+        case ExfilRoleStick: return @"STICK";
+        case ExfilRoleFire: return @"FIRE";
+        case ExfilRoleFireLeft: return @"FIRE_LEFT";
+        case ExfilRoleAds: return @"ADS";
+        case ExfilRoleTab: return @"TAB";
+        default: return ExfilRoleName(role);
+    }
+}
+
+static NSString* const kExfilLayoutKey = @"ExfilCombatLayout";
+
+static NSString* ExfilBindingKey(NSInteger role) { return [NSString stringWithFormat:@"ExfilBind-%@", ExfilRoleName(role)]; }
+
+static NSDictionary* ExfilBinding(NSInteger role) {
+    if (role >= kExfilCustomRoleBase) return ExfilCustomForRole(role)[@"binding"];
+    NSDictionary* saved = [[NSUserDefaults standardUserDefaults] dictionaryForKey:ExfilBindingKey(role)];
+    return saved ?: ExfilDefaultBinding(role);
+}
+
+static void ExfilSetBinding(NSInteger role, NSDictionary* binding) {
+    if (role >= kExfilCustomRoleBase) {
+        NSMutableArray* list = [ExfilCustomButtons() mutableCopy];
+        NSInteger i = role - kExfilCustomRoleBase;
+        if (i >= (NSInteger)list.count) return;
+        NSMutableDictionary* item = [list[i] mutableCopy];
+        if (binding) item[@"binding"] = binding; else [item removeObjectForKey:@"binding"];
+        list[i] = item;
+        ExfilSaveCustomButtons(list);
+        return;
+    }
+    if (binding) [[NSUserDefaults standardUserDefaults] setObject:binding forKey:ExfilBindingKey(role)];
+    else [[NSUserDefaults standardUserDefaults] removeObjectForKey:ExfilBindingKey(role)];
+}
+
+static void ExfilPerformBinding(NSDictionary* b) {
+    if (b == nil) return;
+    NSString* type = b[@"type"];
+    if ([type isEqualToString:@"wheelUp"]) { LiSendHighResScrollEvent(120); return; }
+    if ([type isEqualToString:@"wheelDown"]) { LiSendHighResScrollEvent(-120); return; }
+    if ([type isEqualToString:@"mmb"]) {
+        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_MIDDLE);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_MIDDLE);
+        });
+        return;
+    }
+    short vk = [b[@"vk"] shortValue];
+    char mods = (char)[b[@"mods"] intValue];
+    // Hold the modifiers around the key, like a real key combination
+    if (mods & MODIFIER_ALT) LiSendKeyboardEvent(0xA4, KEY_ACTION_DOWN, 0);
+    if (mods & MODIFIER_CTRL) LiSendKeyboardEvent(0xA2, KEY_ACTION_DOWN, 0);
+    if (mods & MODIFIER_SHIFT) LiSendKeyboardEvent(0xA0, KEY_ACTION_DOWN, 0);
+    LiSendKeyboardEvent(vk, KEY_ACTION_DOWN, mods);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        LiSendKeyboardEvent(vk, KEY_ACTION_UP, mods);
+        if (mods & MODIFIER_SHIFT) LiSendKeyboardEvent(0xA0, KEY_ACTION_UP, 0);
+        if (mods & MODIFIER_CTRL) LiSendKeyboardEvent(0xA2, KEY_ACTION_UP, 0);
+        if (mods & MODIFIER_ALT) LiSendKeyboardEvent(0xA4, KEY_ACTION_UP, 0);
+    });
+}
 
 @implementation ExfilCombatOverlay {
     UIView* _stickBase;
     UIView* _stickKnob;
-    NSDictionary<NSNumber*, UIView*>* _buttons;   // role -> button view
+    NSMutableDictionary<NSNumber*, UIView*>* _buttons;   // role -> button view
     NSMapTable<UITouch*, NSNumber*>* _roles;       // live touch -> role
     NSMapTable<UITouch*, NSValue*>* _lastPoint;    // for look deltas
     CGPoint _stickCenter;
@@ -110,9 +268,25 @@ typedef NS_ENUM(NSInteger, ExfilCombatRole) {
     NSMapTable<UITouch*, NSNumber*>* _startTime;
     NSMapTable<UITouch*, NSValue*>* _startPoint;
     UIImageView* _adsLock;
+    NSMapTable<UITouch*, NSTimer*>* _holdTimers;   // hold a small button to rebind it
+    NSHashTable<UITouch*>* _consumed;              // touches that opened the rebind picker
+
+    // Custom layout: role name -> {x, y (fractions of the screen), s (size scale)}
+    NSMutableDictionary<NSString*, NSDictionary*>* _layout;
+    NSMutableDictionary<NSNumber*, NSNumber*>* _baseRadius;
+    UIButton* _keyButton;
+    UIButton* _deleteButton;
+    CGFloat _stickRadius;
+    BOOL _editing;
+    NSInteger _selected;                           // control being edited (ExfilRoleNone if none)
+    UITouch* _editTouch;
+    CGPoint _dragOffset;
+    UIView* _editBar;
+    UISlider* _sizeSlider;
+    UILabel* _editHint;
 }
 
-static const CGFloat kStickRadius = 72;
+static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by the layout)
 
 - (instancetype) initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
@@ -123,6 +297,11 @@ static const CGFloat kStickRadius = 72;
     _keysDown = [NSMutableSet set];
     _startTime = [NSMapTable strongToStrongObjectsMapTable];
     _startPoint = [NSMapTable strongToStrongObjectsMapTable];
+    _holdTimers = [NSMapTable strongToStrongObjectsMapTable];
+    _consumed = [NSHashTable hashTableWithOptions:NSPointerFunctionsStrongMemory];
+    _layout = [([[NSUserDefaults standardUserDefaults] dictionaryForKey:kExfilLayoutKey] ?: @{}) mutableCopy];
+    _stickRadius = kStickRadius;
+    _selected = ExfilRoleNone;
 
     _stickBase = ExfilGlassView(kStickRadius);
     _stickBase.translatesAutoresizingMaskIntoConstraints = YES;
@@ -133,9 +312,15 @@ static const CGFloat kStickRadius = 72;
     _stickKnob.backgroundColor = [Utils exfilKhaki];
     _stickKnob.layer.cornerRadius = 31;
     _stickKnob.userInteractionEnabled = NO;
+    _stickKnob.layer.shadowColor = UIColor.blackColor.CGColor;
+    _stickKnob.layer.shadowOpacity = 0.45;
+    _stickKnob.layer.shadowRadius = 10;
+    _stickKnob.layer.shadowOffset = CGSizeMake(0, 4);
+    _stickKnob.layer.borderWidth = 1;
+    _stickKnob.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.35].CGColor;
     [self addSubview:_stickKnob];
 
-    _buttons = @{
+    _buttons = [@{
         @(ExfilRoleFire):     [self buttonWithTitle:@"FIRE" symbol:nil radius:52],
         @(ExfilRoleFireLeft): [self buttonWithTitle:@"FIRE" symbol:nil radius:38],
         @(ExfilRoleAds):      [self buttonWithTitle:@"ADS" symbol:nil radius:38],
@@ -144,10 +329,17 @@ static const CGFloat kStickRadius = 72;
         @(ExfilRoleReload):   [self buttonWithTitle:nil symbol:@"arrow.triangle.2.circlepath" radius:30],
         @(ExfilRoleInteract): [self buttonWithTitle:nil symbol:@"hand.raised.fill" radius:28],
         @(ExfilRoleTab):      [self buttonWithTitle:@"TAB" symbol:nil radius:28],
-    };
+        @(ExfilRoleScope):    [self buttonWithTitle:nil symbol:@"plus.magnifyingglass" radius:26],
+        @(ExfilRoleMode):     [self buttonWithTitle:@"MODE" symbol:nil radius:26],
+    } mutableCopy];
     for (UIView* b in _buttons.allValues) {
         [self addSubview:b];
     }
+    NSMutableDictionary* radii = [NSMutableDictionary dictionary];
+    for (NSNumber* role in _buttons) radii[role] = @(_buttons[role].bounds.size.width / 2);
+    _baseRadius = radii;
+    [self buildEditBar];
+    [self reloadCustomButtons];
     // Lock badge shown while ADS is locked on
     UIView* ads = _buttons[@(ExfilRoleAds)];
     _adsLock = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"lock.fill" withConfiguration:ExfilSymbolConfig(11)]];
@@ -160,7 +352,54 @@ static const CGFloat kStickRadius = 72;
     _adsLock.hidden = YES;
     [self addSubview:_adsLock];
     (void)ads;
+    // A small key label under every bindable button
+    for (NSNumber* role in _buttons) {
+        if (ExfilRoleIsBindable(role.integerValue) && role.integerValue < kExfilCustomRoleBase) [self addKeyLabelForRole:role.integerValue];
+    }
+    [self reloadBindingLabels];
     return self;
+}
+
+- (void) addKeyLabelForRole:(NSInteger)role {
+    UILabel* label = [[UILabel alloc] init];
+    label.font = [UIFont systemFontOfSize:10 weight:UIFontWeightBold];
+    label.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.85];
+    label.textAlignment = NSTextAlignmentCenter;
+    label.tag = 7000 + role;
+    label.userInteractionEnabled = NO;
+    [self addSubview:label];
+}
+
+/// Rebuild the buttons you added (after adding, renaming or deleting one)
+- (void) reloadCustomButtons {
+    for (NSNumber* role in [_buttons.allKeys copy]) {
+        if (role.integerValue < kExfilCustomRoleBase) continue;
+        [_buttons[role] removeFromSuperview];
+        [[self viewWithTag:7000 + role.integerValue] removeFromSuperview];
+        [_buttons removeObjectForKey:role];
+        [_baseRadius removeObjectForKey:role];
+    }
+    NSArray* list = ExfilCustomButtons();
+    for (NSUInteger i = 0; i < list.count; i++) {
+        NSInteger role = kExfilCustomRoleBase + i;
+        NSString* label = [list[i][@"label"] uppercaseString];
+        UIView* b = [self buttonWithTitle:label symbol:nil radius:28];
+        UILabel* ink = [b viewWithTag:2];
+        if ([ink isKindOfClass:[UILabel class]]) {
+            ink.adjustsFontSizeToFitWidth = YES;
+            ink.minimumScaleFactor = 0.5;
+        }
+        [self addSubview:b];
+        _buttons[@(role)] = b;
+        _baseRadius[@(role)] = @28;
+        [self addKeyLabelForRole:role];
+        if (_editing) {
+            b.layer.borderWidth = 1;
+            b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.8].CGColor;
+        }
+    }
+    if (_editBar) [self bringSubviewToFront:_editBar];
+    [self reloadBindingLabels];
 }
 
 - (UIView*) buttonWithTitle:(NSString*)title symbol:(NSString*)symbol radius:(CGFloat)r {
@@ -175,7 +414,7 @@ static const CGFloat kStickRadius = 72;
     [b.contentView addSubview:fill];
     if (title != nil) {
         UILabel* label = [[UILabel alloc] initWithFrame:b.bounds];
-        label.text = title;
+        label.attributedText = [[NSAttributedString alloc] initWithString:title attributes:@{ NSKernAttributeName: @1.2 }];
         label.font = [Utils exfilFontOfSize:r > 45 ? 24 : 19];
         label.textColor = [Utils exfilBone];
         label.textAlignment = NSTextAlignmentCenter;
@@ -204,10 +443,38 @@ static const CGFloat kStickRadius = 72;
     _buttons[@(ExfilRoleReload)].center   = CGPointMake(right - 210, bottom - 220);
     _buttons[@(ExfilRoleInteract)].center = CGPointMake(right - 130, bottom - 290);
     _buttons[@(ExfilRoleTab)].center      = CGPointMake(right - 40,  bottom - 370);
+    _buttons[@(ExfilRoleScope)].center    = CGPointMake(right - 310, bottom - 150);
+    _buttons[@(ExfilRoleMode)].center     = CGPointMake(right - 130, bottom - 375);
     // Left FIRE sits above the joystick so the right thumb is free to look
     _buttons[@(ExfilRoleFireLeft)].center = CGPointMake(MAX(safe.left, 12) + 70, bottom - 330);
+
+    // Buttons you added start in a row across the upper middle
+    for (NSNumber* role in _buttons) {
+        NSInteger i = role.integerValue - kExfilCustomRoleBase;
+        if (i < 0) continue;
+        _buttons[role].center = CGPointMake(W * 0.5 - 105 + (i % 4) * 70, H * 0.3 + (i / 4) * 72);
+    }
+
+    // Your layout: saved positions and sizes override the defaults
+    for (NSNumber* role in _buttons) {
+        [self applySizeForRole:role.integerValue];
+        NSDictionary* saved = _layout[ExfilLayoutName(role.integerValue)];
+        if (saved[@"x"] != nil) {
+            _buttons[role].center = CGPointMake([saved[@"x"] doubleValue] * W, [saved[@"y"] doubleValue] * H);
+        }
+    }
+    [self applySizeForRole:ExfilRoleStick];
+
+    for (NSNumber* role in _buttons) {
+        UILabel* label = [self viewWithTag:7000 + role.integerValue];
+        if (![label isKindOfClass:[UILabel class]]) continue;
+        UIView* b = _buttons[role];
+        [label sizeToFit];
+        label.center = CGPointMake(b.center.x, b.center.y + b.bounds.size.height / 2 + 9);
+    }
     UIView* ads = _buttons[@(ExfilRoleAds)];
-    _adsLock.center = CGPointMake(ads.center.x + 28, ads.center.y - 28);
+    _adsLock.center = CGPointMake(ads.center.x + ads.bounds.size.width * 0.37, ads.center.y - ads.bounds.size.height * 0.37);
+    [self layoutEditBar];
     if (![_roles.objectEnumerator.allObjects containsObject:@(ExfilRoleStick)]) {
         [self restStick];
     }
@@ -216,11 +483,16 @@ static const CGFloat kStickRadius = 72;
 // Where the joystick waits when nobody is touching it
 - (void) restStick {
     UIEdgeInsets safe = self.safeAreaInsets;
-    _stickCenter = CGPointMake(MAX(safe.left, 12) + 150, self.bounds.size.height - MAX(safe.bottom, 12) - 150);
+    NSDictionary* saved = _layout[ExfilLayoutName(ExfilRoleStick)];
+    if (saved[@"x"] != nil) {
+        _stickCenter = CGPointMake([saved[@"x"] doubleValue] * self.bounds.size.width, [saved[@"y"] doubleValue] * self.bounds.size.height);
+    } else {
+        _stickCenter = CGPointMake(MAX(safe.left, 12) + 150, self.bounds.size.height - MAX(safe.bottom, 12) - 150);
+    }
     _stickBase.center = _stickCenter;
     _stickKnob.center = _stickCenter;
-    _stickBase.alpha = 0.55;
-    _stickKnob.alpha = 0.55;
+    _stickBase.alpha = _editing ? 1 : 0.55;
+    _stickKnob.alpha = _editing ? 1 : 0.72;
 }
 
 - (ExfilCombatRole) roleForPoint:(CGPoint)p {
@@ -246,13 +518,6 @@ static const CGFloat kStickRadius = 72;
     if (down == [_keysDown containsObject:k]) return;
     LiSendKeyboardEvent(vk, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, 0);
     if (down) [_keysDown addObject:k]; else [_keysDown removeObject:k];
-}
-
-- (void) tapKey:(short)vk {
-    LiSendKeyboardEvent(vk, KEY_ACTION_DOWN, 0);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        LiSendKeyboardEvent(vk, KEY_ACTION_UP, 0);
-    });
 }
 
 - (void) setButton:(ExfilCombatRole)role pressed:(BOOL)pressed {
@@ -294,18 +559,18 @@ static const CGFloat kStickRadius = 72;
 - (void) updateStickWithPoint:(CGPoint)p {
     CGFloat dx = p.x - _stickCenter.x, dy = p.y - _stickCenter.y;
     CGFloat dist = hypot(dx, dy);
-    CGFloat clamped = MIN(dist, kStickRadius);
+    CGFloat clamped = MIN(dist, _stickRadius);
     CGFloat ux = dist > 0 ? dx / dist : 0, uy = dist > 0 ? dy / dist : 0;
     _stickKnob.center = CGPointMake(_stickCenter.x + ux * clamped, _stickCenter.y + uy * clamped);
 
-    BOOL active = clamped > kStickRadius * 0.22;
+    BOOL active = clamped > _stickRadius * 0.22;
     [self key:kVK_W down:active && uy < -0.38];
     [self key:kVK_S down:active && uy > 0.38];
     [self key:kVK_A down:active && ux < -0.38];
     [self key:kVK_D down:active && ux > 0.38];
 
     // Push the stick fully forward to sprint
-    BOOL sprint = dist > kStickRadius * 1.05 && uy < -0.85;
+    BOOL sprint = dist > _stickRadius * 1.05 && uy < -0.85;
     if (sprint != _sprinting) {
         _sprinting = sprint;
         [self key:kVK_SHIFT down:sprint];
@@ -340,6 +605,10 @@ static const CGFloat kStickRadius = 72;
 }
 
 - (void) touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (_editing) {
+        [self editTouchBegan:touches.anyObject];
+        return;
+    }
     for (UITouch* t in touches) {
         CGPoint p = [t locationInView:self];
         ExfilCombatRole role = [self roleForPoint:p];
@@ -351,6 +620,14 @@ static const CGFloat kStickRadius = 72;
         [_lastPoint setObject:[NSValue valueWithCGPoint:p] forKey:t];
         [_startPoint setObject:[NSValue valueWithCGPoint:p] forKey:t];
         [_startTime setObject:@(CACurrentMediaTime()) forKey:t];
+        if (role >= kExfilCustomRoleBase) {
+            // Your buttons: fire on release, hold to rebind
+            [Utils exfilImpact:UIImpactFeedbackStyleLight];
+            [self setButton:role pressed:YES];
+            NSTimer* hold = [NSTimer scheduledTimerWithTimeInterval:0.7 target:self selector:@selector(holdFired:) userInfo:t repeats:NO];
+            [_holdTimers setObject:hold forKey:t];
+            continue;
+        }
         switch (role) {
             case ExfilRoleStick:
                 _stickCenter = p;  // the stick appears under your thumb
@@ -379,19 +656,20 @@ static const CGFloat kStickRadius = 72;
                 }
                 break;
             case ExfilRoleCrouch:
-                [self key:kVK_C down:YES];
-                [Utils exfilImpact:UIImpactFeedbackStyleLight];
-                [self setButton:role pressed:YES];
-                break;
-            case ExfilRoleTab:
-                [Utils exfilImpact:UIImpactFeedbackStyleMedium];
-                [self setButton:role pressed:YES];
-                break;
             case ExfilRoleJump:
             case ExfilRoleReload:
             case ExfilRoleInteract:
-                [self tapKey:role == ExfilRoleJump ? kVK_SPACE : role == ExfilRoleReload ? kVK_R : kVK_F];
+            case ExfilRoleScope:
+            case ExfilRoleMode: {
+                // Fires on release; holding opens the rebind picker instead
                 [Utils exfilImpact:UIImpactFeedbackStyleLight];
+                [self setButton:role pressed:YES];
+                NSTimer* hold = [NSTimer scheduledTimerWithTimeInterval:0.7 target:self selector:@selector(holdFired:) userInfo:t repeats:NO];
+                [_holdTimers setObject:hold forKey:t];
+                break;
+            }
+            case ExfilRoleTab:
+                [Utils exfilImpact:UIImpactFeedbackStyleMedium];
                 [self setButton:role pressed:YES];
                 break;
             default:
@@ -401,6 +679,10 @@ static const CGFloat kStickRadius = 72;
 }
 
 - (void) touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (_editing) {
+        if ([touches containsObject:_editTouch]) [self editTouchMoved:_editTouch];
+        return;
+    }
     for (UITouch* t in touches) {
         ExfilCombatRole role = [[_roles objectForKey:t] integerValue];
         if (role == ExfilRoleStick) {
@@ -423,6 +705,22 @@ static const CGFloat kStickRadius = 72;
         [_lastPoint removeObjectForKey:t];
         [_startTime removeObjectForKey:t];
         [_startPoint removeObjectForKey:t];
+        [[_holdTimers objectForKey:t] invalidate];
+        [_holdTimers removeObjectForKey:t];
+        BOOL consumed = [_consumed containsObject:t];
+        [_consumed removeObject:t];
+        if (role >= kExfilCustomRoleBase) {
+            [self setButton:role pressed:NO];
+            if (!consumed && t.phase != UITouchPhaseCancelled) {
+                NSDictionary* b = ExfilBinding(role);
+                if (b == nil && self.onBind) {
+                    self.onBind(role, ExfilRoleName(role), _buttons[@(role)].frame);
+                } else {
+                    ExfilPerformBinding(b);
+                }
+            }
+            continue;
+        }
         switch (role) {
             case ExfilRoleStick:
                 [self releaseStick];
@@ -444,13 +742,22 @@ static const CGFloat kStickRadius = 72;
                 }
                 break;
             case ExfilRoleCrouch:
-                [self key:kVK_C down:NO];
-                [self setButton:role pressed:NO];
-                break;
             case ExfilRoleJump:
             case ExfilRoleReload:
             case ExfilRoleInteract:
+            case ExfilRoleScope:
+            case ExfilRoleMode:
                 [self setButton:role pressed:NO];
+                if (!consumed && t.phase != UITouchPhaseCancelled) {
+                    NSDictionary* b = ExfilBinding(role);
+                    if (b == nil && self.onBind) {
+                        // Not set up yet (SCOPE): ask what it should press
+                        UIView* button = _buttons[@(role)];
+                        self.onBind(role, ExfilRoleName(role), button.frame);
+                    } else {
+                        ExfilPerformBinding(b);
+                    }
+                }
                 break;
             case ExfilRoleTab:
                 [self setButton:role pressed:NO];
@@ -464,8 +771,315 @@ static const CGFloat kStickRadius = 72;
     }
 }
 
-- (void) touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { [self endTouches:touches]; }
-- (void) touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { [self endTouches:touches]; }
+- (void) touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (_editing) { if ([touches containsObject:_editTouch]) { _editTouch = nil; [self saveLayout]; } return; }
+    [self endTouches:touches];
+}
+- (void) touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (_editing) { _editTouch = nil; [self saveLayout]; return; }
+    [self endTouches:touches];
+}
+
+#pragma mark Layout editing
+
+- (CGFloat) scaleForRole:(NSInteger)role {
+    NSNumber* scale = _layout[ExfilLayoutName(role)][@"s"];
+    return scale ? MIN(MAX(scale.doubleValue, 0.6), 1.8) : 1.0;
+}
+
+- (UIView*) viewForRole:(NSInteger)role {
+    return role == ExfilRoleStick ? _stickBase : _buttons[@(role)];
+}
+
+/// Resize a control to its base size x its layout scale
+- (void) applySizeForRole:(NSInteger)role {
+    CGFloat scale = [self scaleForRole:role];
+    if (role == ExfilRoleStick) {
+        _stickRadius = kStickRadius * scale;
+        _stickBase.bounds = CGRectMake(0, 0, _stickRadius * 2, _stickRadius * 2);
+        _stickBase.layer.cornerRadius = _stickRadius;
+        CGFloat knob = 62 * scale;
+        _stickKnob.bounds = CGRectMake(0, 0, knob, knob);
+        _stickKnob.layer.cornerRadius = knob / 2;
+        return;
+    }
+    UIVisualEffectView* b = (UIVisualEffectView*)_buttons[@(role)];
+    CGFloat r = [_baseRadius[@(role)] doubleValue] * scale;
+    if (fabs(b.bounds.size.width - r * 2) < 0.5) return;
+    CGAffineTransform t = b.transform;
+    b.transform = CGAffineTransformIdentity;
+    b.bounds = CGRectMake(0, 0, r * 2, r * 2);
+    b.layer.cornerRadius = r;
+    UIView* fill = [b viewWithTag:1];
+    UIView* ink = [b viewWithTag:2];
+    fill.frame = b.bounds;
+    ink.frame = b.bounds;
+    if ([ink isKindOfClass:[UILabel class]]) {
+        CGFloat base = [_baseRadius[@(role)] doubleValue] > 45 ? 24 : 19;
+        ((UILabel*)ink).font = [Utils exfilFontOfSize:base * scale];
+    } else if ([ink isKindOfClass:[UIImageView class]]) {
+        UIImageView* icon = (UIImageView*)ink;
+        icon.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:17 * scale weight:UIImageSymbolWeightSemibold];
+    }
+    b.transform = t;
+}
+
+- (void) buildEditBar {
+    UIVisualEffectView* bar = ExfilGlassView(24);
+    bar.translatesAutoresizingMaskIntoConstraints = YES;
+    bar.hidden = YES;
+
+    _editHint = [[UILabel alloc] init];
+    _editHint.font = [Utils exfilFontOfSize:17];
+    _editHint.textColor = [Utils exfilKhaki];
+    _editHint.text = @"DRAG TO MOVE · TAP ONE TO RESIZE";
+
+    _sizeSlider = [[UISlider alloc] init];
+    _sizeSlider.minimumValue = 0.6;
+    _sizeSlider.maximumValue = 1.8;
+    _sizeSlider.value = 1;
+    _sizeSlider.enabled = NO;
+    _sizeSlider.minimumValueImage = [UIImage systemImageNamed:@"circle.fill" withConfiguration:ExfilSymbolConfig(7)];
+    _sizeSlider.maximumValueImage = [UIImage systemImageNamed:@"circle.fill" withConfiguration:ExfilSymbolConfig(15)];
+    _sizeSlider.tintColor = [Utils exfilKhaki];
+    [_sizeSlider addTarget:self action:@selector(sizeChanged:) forControlEvents:UIControlEventValueChanged];
+    [_sizeSlider.widthAnchor constraintEqualToConstant:170].active = YES;
+
+    UIButton* (^pill)(NSString*, SEL, BOOL) = ^UIButton* (NSString* title, SEL action, BOOL primary) {
+        UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+        [button setTitle:title forState:UIControlStateNormal];
+        button.titleLabel.font = [Utils exfilFontOfSize:18];
+        [button setTitleColor:primary ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] : [Utils exfilBone] forState:UIControlStateNormal];
+        button.backgroundColor = primary ? [Utils exfilKhaki] : [UIColor colorWithWhite:1 alpha:0.08];
+        button.layer.cornerRadius = 16;
+        button.contentEdgeInsets = UIEdgeInsetsMake(6, 14, 6, 14);
+        [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+        return button;
+    };
+    _keyButton = pill(@"KEY", @selector(rebindSelected), NO);
+    _deleteButton = pill(@"DELETE", @selector(deleteSelected), NO);
+    [_deleteButton setTitleColor:[UIColor colorWithRed:0.95 green:0.45 blue:0.4 alpha:1] forState:UIControlStateNormal];
+    _keyButton.hidden = YES;
+    _deleteButton.hidden = YES;
+    UIStackView* top = [[UIStackView alloc] initWithArrangedSubviews:@[_editHint, _sizeSlider]];
+    top.spacing = 14;
+    top.alignment = UIStackViewAlignmentCenter;
+    UIStackView* bottom = [[UIStackView alloc] initWithArrangedSubviews:@[
+        _keyButton, _deleteButton, pill(@"+ ADD BUTTON", @selector(addTapped), NO),
+        pill(@"RESET", @selector(resetLayout), NO), pill(@"DONE", @selector(doneEditing), YES),
+    ]];
+    bottom.spacing = 10;
+    bottom.alignment = UIStackViewAlignmentCenter;
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[top, bottom]];
+    row.axis = UILayoutConstraintAxisVertical;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 8;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [bar.contentView addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.topAnchor constraintEqualToAnchor:bar.contentView.topAnchor constant:8],
+        [row.bottomAnchor constraintEqualToAnchor:bar.contentView.bottomAnchor constant:-8],
+        [row.leadingAnchor constraintEqualToAnchor:bar.contentView.leadingAnchor constant:18],
+        [row.trailingAnchor constraintEqualToAnchor:bar.contentView.trailingAnchor constant:-10],
+    ]];
+    _editBar = bar;
+    [self addSubview:bar];
+}
+
+- (void) layoutEditBar {
+    if (_editBar.hidden) return;
+    CGSize size = [_editBar systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
+    _editBar.bounds = CGRectMake(0, 0, size.width, size.height);
+    _editBar.center = CGPointMake(self.bounds.size.width / 2, self.safeAreaInsets.top + 16 + size.height / 2);
+    [self bringSubviewToFront:_editBar];
+}
+
+- (void) setEditingLayout:(BOOL)editing {
+    if (editing == _editing) return;
+    if (editing) [self releaseAll];
+    _editing = editing;
+    _editBar.hidden = !editing;
+    [self selectRole:ExfilRoleNone];
+    for (NSNumber* role in _buttons) {
+        _buttons[role].layer.borderWidth = editing ? 1 : 0.5;
+        _buttons[role].layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:editing ? 0.8 : 0.35].CGColor;
+    }
+    _stickBase.layer.borderWidth = editing ? 1 : 0.5;
+    _stickBase.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:editing ? 0.8 : 0.35].CGColor;
+    [self restStick];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+}
+
+- (void) selectRoleForEditing:(NSInteger)role { [self selectRole:role]; }
+
+- (CGRect) viewFrameForRole:(NSInteger)role {
+    UIView* v = [self viewForRole:role];
+    return v ? v.frame : CGRectMake(self.bounds.size.width / 2, self.bounds.size.height / 3, 1, 1);
+}
+
+- (void) addTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    if (self.onAddButton) self.onAddButton();
+}
+
+- (void) rebindSelected {
+    if (_selected == ExfilRoleNone || !ExfilRoleIsBindable(_selected) || !self.onBind) return;
+    self.onBind(_selected, ExfilRoleName(_selected), [self viewForRole:_selected].frame);
+}
+
+- (void) deleteSelected {
+    if (_selected < kExfilCustomRoleBase) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    NSMutableArray* list = [ExfilCustomButtons() mutableCopy];
+    NSInteger i = _selected - kExfilCustomRoleBase;
+    if (i < (NSInteger)list.count) {
+        [_layout removeObjectForKey:ExfilLayoutName(_selected)];
+        [list removeObjectAtIndex:i];
+        ExfilSaveCustomButtons(list);
+        [self saveLayout];
+    }
+    _selected = ExfilRoleNone;
+    [self reloadCustomButtons];
+    [self selectRole:ExfilRoleNone];
+    [self setNeedsLayout];
+}
+
+- (void) selectRole:(NSInteger)role {
+    if (_selected != ExfilRoleNone && [self viewForRole:_selected] != nil) {
+        UIView* old = [self viewForRole:_selected];
+        old.layer.borderWidth = 1;
+        old.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.8].CGColor;
+    }
+    _selected = role;
+    _keyButton.hidden = !(role != ExfilRoleNone && ExfilRoleIsBindable(role));
+    _deleteButton.hidden = role < kExfilCustomRoleBase;
+    if (role == ExfilRoleNone) {
+        _sizeSlider.enabled = NO;
+        _editHint.text = @"DRAG TO MOVE · TAP ONE TO RESIZE";
+        [self setNeedsLayout];
+        return;
+    }
+    UIView* view = [self viewForRole:role];
+    [self bringSubviewToFront:view];
+    if (role == ExfilRoleStick) [self bringSubviewToFront:_stickKnob];
+    UIView* keyLabel = [self viewWithTag:7000 + role];
+    if (keyLabel != nil) [self bringSubviewToFront:keyLabel];
+    [self bringSubviewToFront:_editBar];
+    view.layer.borderWidth = 2.5;
+    view.layer.borderColor = [Utils exfilFlare].CGColor;
+    _sizeSlider.enabled = YES;
+    _sizeSlider.value = [self scaleForRole:role];
+    NSString* name = role == ExfilRoleStick ? @"JOYSTICK"
+        : role >= kExfilCustomRoleBase ? ExfilRoleName(role)
+        : [ExfilLayoutName(role) stringByReplacingOccurrencesOfString:@"_" withString:@" "];
+    _editHint.text = [NSString stringWithFormat:@"%@ · SIZE", name];
+    [self setNeedsLayout];
+}
+
+- (NSInteger) editRoleAtPoint:(CGPoint)p {
+    NSInteger best = ExfilRoleNone;
+    CGFloat bestDistance = CGFLOAT_MAX;
+    for (NSNumber* role in _buttons) {
+        UIView* b = _buttons[role];
+        CGFloat d = hypot(p.x - b.center.x, p.y - b.center.y);
+        if (d <= b.bounds.size.width / 2 + 8 && d < bestDistance) { best = role.integerValue; bestDistance = d; }
+    }
+    if (best == ExfilRoleNone && hypot(p.x - _stickBase.center.x, p.y - _stickBase.center.y) <= _stickRadius + 8) {
+        best = ExfilRoleStick;
+    }
+    return best;
+}
+
+- (void) editTouchBegan:(UITouch*)t {
+    CGPoint p = [t locationInView:self];
+    NSInteger role = [self editRoleAtPoint:p];
+    [self selectRole:role];
+    if (role == ExfilRoleNone) return;
+    [Utils exfilSelectionTick];
+    _editTouch = t;
+    UIView* view = [self viewForRole:role];
+    _dragOffset = CGPointMake(view.center.x - p.x, view.center.y - p.y);
+}
+
+- (void) editTouchMoved:(UITouch*)t {
+    if (_selected == ExfilRoleNone) return;
+    CGPoint p = [t locationInView:self];
+    UIView* view = [self viewForRole:_selected];
+    CGFloat r = view.bounds.size.width / 2;
+    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+    CGPoint c = CGPointMake(MIN(MAX(p.x + _dragOffset.x, r), W - r), MIN(MAX(p.y + _dragOffset.y, r), H - r));
+    NSMutableDictionary* entry = [(_layout[ExfilLayoutName(_selected)] ?: @{}) mutableCopy];
+    entry[@"x"] = @(c.x / W);
+    entry[@"y"] = @(c.y / H);
+    _layout[ExfilLayoutName(_selected)] = entry;
+    if (_selected == ExfilRoleStick) [self restStick];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+}
+
+- (void) sizeChanged:(UISlider*)slider {
+    if (_selected == ExfilRoleNone) return;
+    NSMutableDictionary* entry = [(_layout[ExfilLayoutName(_selected)] ?: @{}) mutableCopy];
+    entry[@"s"] = @(round(slider.value * 20) / 20.0);
+    _layout[ExfilLayoutName(_selected)] = entry;
+    [self applySizeForRole:_selected];
+    if (_selected == ExfilRoleStick) [self restStick];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+    [self saveLayout];
+}
+
+- (void) saveLayout {
+    [[NSUserDefaults standardUserDefaults] setObject:_layout forKey:kExfilLayoutKey];
+}
+
+- (void) resetLayout {
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [_layout removeAllObjects];
+    [self saveLayout];
+    [self selectRole:ExfilRoleNone];
+    [UIView animateWithDuration:0.3 animations:^{
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+        [self restStick];
+    }];
+}
+
+- (void) doneEditing {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [self saveLayout];
+    [self setEditingLayout:NO];
+    if (self.onEditDone) self.onEditDone();
+}
+
+- (void) reloadBindingLabels {
+    for (NSNumber* role in _buttons) {
+        UILabel* label = [self viewWithTag:7000 + role.integerValue];
+        if (![label isKindOfClass:[UILabel class]]) continue;
+        NSDictionary* b = ExfilBinding(role.integerValue);
+        label.text = ExfilBindingLabel(b);
+        label.textColor = b ? [[Utils exfilBone] colorWithAlphaComponent:0.85] : [Utils exfilFlare];
+    }
+    [self setNeedsLayout];
+}
+
+- (void) holdFired:(NSTimer*)timer {
+    UITouch* t = timer.userInfo;
+    NSNumber* role = [_roles objectForKey:t];
+    [_holdTimers removeObjectForKey:t];
+    if (role == nil || !ExfilRoleIsBindable(role.integerValue)) return;
+    CGPoint start = [[_startPoint objectForKey:t] CGPointValue];
+    CGPoint now = [t locationInView:self];
+    if (hypot(now.x - start.x, now.y - start.y) > 14) return;
+    [_consumed addObject:t];
+    [self setButton:role.integerValue pressed:NO];
+    [Utils exfilImpact:UIImpactFeedbackStyleHeavy];
+    if (self.onBind) {
+        UIView* b = _buttons[role];
+        self.onBind(role.integerValue, ExfilRoleName(role.integerValue), b.frame);
+    }
+}
 
 - (CGRect) tabButtonFrame {
     [self layoutIfNeeded];
@@ -490,6 +1104,166 @@ static const CGFloat kStickRadius = 72;
         [self key:k.shortValue down:NO];
     }
 }
+
+@end
+
+#pragma mark - Exfil shared editor helpers (stream and Settings)
+
+/// Present once any alert that's still closing has gone, from the top-most screen
+static void ExfilPresent(UIViewController* host, UIViewController* vc, int attempt) {
+    UIViewController* top = host;
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
+    if ((top.presentedViewController || top.isBeingPresented || top.isBeingDismissed) && attempt < 20) {
+        __weak UIViewController* weakHost = host;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (weakHost) ExfilPresent(weakHost, vc, attempt + 1);
+        });
+        return;
+    }
+    [top presentViewController:vc animated:YES completion:nil];
+}
+
+static void ExfilAskKey(UIViewController* host, int mods, NSString* name, void (^done)(NSDictionary*), void (^toast)(NSString*)) {
+    NSString* prefix = (mods & MODIFIER_ALT) ? @"Alt + " : (mods & MODIFIER_CTRL) ? @"Ctrl + " : (mods & MODIFIER_SHIFT) ? @"Shift + " : @"";
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"%@%@", prefix, name]
+                                                                   message:@"Type a letter or number, or a key name: SPACE, TAB, ESC, ENTER, CAPS, F1–F12."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
+        field.placeholder = @"e.g. B, 4, F5, SPACE";
+        field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        int vk = ExfilParseKeyName(alert.textFields.firstObject.text ?: @"");
+        if (vk == 0) {
+            if (toast) toast(@"UNKNOWN KEY · TRY AGAIN");
+            return;
+        }
+        done(@{ @"type": @"key", @"vk": @(vk), @"mods": @(mods) });
+    }]];
+    ExfilPresent(host, alert, 0);
+}
+
+static void ExfilPresentBindPicker(UIViewController* host, ExfilCombatOverlay* overlay, NSInteger role, CGRect frame, void (^toast)(NSString*)) {
+    NSString* name = ExfilRoleName(role);
+    NSString* message = role == ExfilRoleScope
+        ? @"Pick what this button presses. Use the key you set for scope magnification in Tarkov's Settings → Controls."
+        : @"Pick what this button presses in Tarkov.";
+    UIAlertController* sheet = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"BIND %@", name]
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak UIViewController* weakHost = host;
+    void (^save)(NSDictionary*) = ^(NSDictionary* binding) {
+        ExfilSetBinding(role, binding);
+        [overlay reloadBindingLabels];
+        if (toast) toast([NSString stringWithFormat:@"%@ → %@", name, ExfilBindingLabel(ExfilBinding(role))]);
+    };
+    void (^askKey)(int) = ^(int mods) {
+        if (weakHost) ExfilAskKey(weakHost, mods, name, save, toast);
+    };
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(0); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Alt + key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(MODIFIER_ALT); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Ctrl + key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(MODIFIER_CTRL); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Shift + key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(MODIFIER_SHIFT); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Mouse wheel up" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"wheelUp" }); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Mouse wheel down" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"wheelDown" }); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Middle mouse button" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"mmb" }); }]];
+    if (role < kExfilCustomRoleBase) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Reset to default" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* a) { save(nil); }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = overlay;
+    sheet.popoverPresentationController.sourceRect = frame;
+    ExfilPresent(host, sheet, 0);
+}
+
+/// "+ ADD BUTTON": name it, then pick what it presses
+static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* overlay, void (^toast)(NSString*)) {
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"NEW BUTTON"
+                                                                   message:@"A short name for the button (up to 6 letters), e.g. HEAL, NADE, LEAN."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
+        field.placeholder = @"NAME";
+        field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    __weak UIViewController* weakHost = host;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Next" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        NSString* label = [[alert.textFields.firstObject.text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] uppercaseString];
+        if (label.length == 0) label = @"BTN";
+        if (label.length > 6) label = [label substringToIndex:6];
+        NSMutableArray* list = [ExfilCustomButtons() mutableCopy];
+        [list addObject:@{ @"id": NSUUID.UUID.UUIDString, @"label": label }];
+        ExfilSaveCustomButtons(list);
+        [overlay reloadCustomButtons];
+        NSInteger role = kExfilCustomRoleBase + list.count - 1;
+        [overlay selectRoleForEditing:role];
+        [overlay setNeedsLayout];
+        [overlay layoutIfNeeded];
+        if (weakHost) {
+            // Straight on to choosing its key, once the name alert has closed
+            ExfilPresentBindPicker(weakHost, overlay, role, [overlay viewFrameForRole:role], toast);
+        }
+    }]];
+    [host presentViewController:alert animated:YES completion:nil];
+}
+
+#pragma mark - Combat Controls editor (Settings)
+
+@implementation ExfilCombatEditorViewController {
+    ExfilCombatOverlay* _overlay;
+    UILabel* _note;
+}
+
+- (void) viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.blackColor;
+    [Utils applyExfilBackgroundToView:self.view];
+
+    _note = [[UILabel alloc] init];
+    _note.text = @"COMBAT CONTROLS · USED UNFOLDED, IN LANDSCAPE · HOLD A BUTTON IN A RAID TO REBIND IT TOO";
+    _note.font = [Utils exfilFontOfSize:15];
+    _note.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.45];
+    _note.textAlignment = NSTextAlignmentCenter;
+    _note.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_note];
+    [NSLayoutConstraint activateConstraints:@[
+        [_note.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [_note.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-6],
+    ]];
+
+    _overlay = [[ExfilCombatOverlay alloc] initWithFrame:self.view.bounds];
+    _overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_overlay];
+
+    __weak typeof(self) weakSelf = self;
+    __weak ExfilCombatOverlay* weakOverlay = _overlay;
+    _overlay.onBind = ^(NSInteger role, NSString* name, CGRect frame) {
+        if (weakSelf) ExfilPresentBindPicker(weakSelf, weakOverlay, role, frame, nil);
+    };
+    _overlay.onAddButton = ^{
+        if (weakSelf) ExfilPresentAddButton(weakSelf, weakOverlay, nil);
+    };
+    _overlay.onEditDone = ^{
+        [weakSelf dismissViewControllerAnimated:YES completion:nil];
+    };
+}
+
+- (void) viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [Utils layoutExfilBackgroundInView:self.view];
+}
+
+- (void) viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [_overlay setEditingLayout:YES];
+}
+
+- (UIInterfaceOrientationMask) supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+- (UIInterfaceOrientation) preferredInterfaceOrientationForPresentation { return UIInterfaceOrientationLandscapeRight; }
+- (BOOL) prefersStatusBarHidden { return YES; }
 
 @end
 
@@ -689,6 +1463,7 @@ static const CGFloat kStickRadius = 72;
     BOOL _exfilKeyboardUp;
     ExfilCombatOverlay *_exfilCombat;
     UIButton *_exfilCombatButton;
+    UIButton *_exfilLayoutButton;
     BOOL _exfilInventory;          // combat controls set aside while the inventory is open
     UIView *_exfilBackToCombat;     // the TAB button kept on screen while the inventory is open
     NSLayoutConstraint *_exfilStripCenterY;
@@ -730,6 +1505,9 @@ static const CGFloat kStickRadius = 72;
 
 
 
+
+
+
     [super viewDidLoad];
     
     [self.navigationController setNavigationBarHidden:YES animated:YES];
@@ -757,6 +1535,10 @@ static const CGFloat kStickRadius = 72;
     [_spinner startAnimating];
     _spinner.center = CGPointMake(self.view.frame.size.width / 2, self.view.frame.size.height / 2 - _stageLabel.frame.size.height - _spinner.frame.size.height);
     
+#if !TARGET_OS_TV
+    __weak typeof(self) weakPadSelf = self;
+    [ExfilGamepad shared].onStatus = ^(NSString* text) { [weakPadSelf showExfilToast:text]; };
+#endif
     _controllerSupport = [[ControllerSupport alloc] initWithConfig:self.streamConfig delegate:self];
     _inactivityTimer = nil;
     
@@ -1034,23 +1816,66 @@ static const CGFloat kStickRadius = 72;
 #pragma mark - Exfil controls
 
 - (UIButton*) exfilButtonWithSymbol:(NSString*)symbol label:(NSString*)label action:(SEL)action {
-    UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
-    [button setImage:[UIImage systemImageNamed:symbol withConfiguration:ExfilSymbolConfig(18)] forState:UIControlStateNormal];
+    UIButton* button = [UIButton buttonWithType:UIButtonTypeCustom];
+    UIImage* image = [[UIImage systemImageNamed:symbol withConfiguration:ExfilSymbolConfig(19)] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    [button setImage:image forState:UIControlStateNormal];
+    button.adjustsImageWhenHighlighted = NO;
     button.tintColor = [Utils exfilBone];
     button.accessibilityLabel = label;
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [button addTarget:self action:@selector(exfilDockButtonDown:) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+    [button addTarget:self action:@selector(exfilDockButtonUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
     button.translatesAutoresizingMaskIntoConstraints = NO;
     [button.widthAnchor constraintEqualToConstant:46].active = YES;
     [button.heightAnchor constraintEqualToConstant:46].active = YES;
     return button;
 }
 
+/// Disconnect: a small red-tinted disc so it never reads like the others
+- (UIButton*) exfilExitButton {
+    UIButton* exit = [self exfilButtonWithSymbol:@"xmark" label:@"Disconnect" action:@selector(exfilExitTapped)];
+    [exit setImage:[[UIImage systemImageNamed:@"xmark" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightBold]] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+    UIColor* red = [UIColor colorWithRed:0.96 green:0.42 blue:0.36 alpha:1];
+    exit.tintColor = red;
+    UIView* disc = [[UIView alloc] init];
+    disc.backgroundColor = [red colorWithAlphaComponent:0.16];
+    disc.layer.cornerRadius = 17;
+    disc.layer.borderWidth = 0.75;
+    disc.layer.borderColor = [red colorWithAlphaComponent:0.35].CGColor;
+    disc.userInteractionEnabled = NO;
+    disc.translatesAutoresizingMaskIntoConstraints = NO;
+    [exit insertSubview:disc atIndex:0];
+    [NSLayoutConstraint activateConstraints:@[
+        [disc.centerXAnchor constraintEqualToAnchor:exit.centerXAnchor],
+        [disc.centerYAnchor constraintEqualToAnchor:exit.centerYAnchor],
+        [disc.widthAnchor constraintEqualToConstant:34],
+        [disc.heightAnchor constraintEqualToConstant:34],
+    ]];
+    return exit;
+}
+
+- (void) exfilDockButtonDown:(UIButton*)button {
+    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        button.transform = CGAffineTransformMakeScale(0.86, 0.86);
+        button.alpha = 0.75;
+    } completion:nil];
+}
+
+- (void) exfilDockButtonUp:(UIButton*)button {
+    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.8
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        button.transform = CGAffineTransformIdentity;
+        button.alpha = 1;
+    } completion:nil];
+}
+
 - (UIView*) exfilDivider {
     UIView* line = [[UIView alloc] init];
-    line.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.25];
+    line.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.18];
+    line.layer.cornerRadius = 0.5;
     line.translatesAutoresizingMaskIntoConstraints = NO;
     [line.widthAnchor constraintEqualToConstant:1].active = YES;
-    [line.heightAnchor constraintEqualToConstant:22].active = YES;
+    [line.heightAnchor constraintEqualToConstant:26].active = YES;
     return line;
 }
 
@@ -1058,15 +1883,20 @@ static const CGFloat kStickRadius = 72;
     UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
 
     // Dock along the bottom: keyboard | touch / trackpad | hide, disconnect
-    UIVisualEffectView* dock = ExfilGlassView(27);
-    _exfilTouchButton = [self exfilButtonWithSymbol:@"hand.tap.fill" label:@"Touchscreen mode" action:@selector(exfilTouchTapped)];
-    _exfilTrackpadButton = [self exfilButtonWithSymbol:@"rectangle.and.hand.point.up.left.fill" label:@"Trackpad mode" action:@selector(exfilTrackpadTapped)];
+    UIVisualEffectView* dock = ExfilGlassView(28);
+    _exfilTouchButton = [self exfilButtonWithSymbol:@"hand.point.up.left" label:@"Touchscreen mode" action:@selector(exfilTouchTapped)];
+    _exfilTrackpadButton = [self exfilButtonWithSymbol:@"rectangle.and.hand.point.up.left" label:@"Trackpad mode" action:@selector(exfilTrackpadTapped)];
 
     UIStackView* modes = [[UIStackView alloc] initWithArrangedSubviews:@[_exfilTouchButton, _exfilTrackpadButton]];
     modes.spacing = 0;
     _exfilModeHighlight = [[UIView alloc] init];
     _exfilModeHighlight.backgroundColor = [Utils exfilKhaki];
     _exfilModeHighlight.layer.cornerRadius = 19;
+    _exfilModeHighlight.layer.cornerCurve = kCACornerCurveContinuous;
+    _exfilModeHighlight.layer.shadowColor = [Utils exfilKhaki].CGColor;
+    _exfilModeHighlight.layer.shadowOpacity = 0.35;
+    _exfilModeHighlight.layer.shadowRadius = 8;
+    _exfilModeHighlight.layer.shadowOffset = CGSizeZero;
     _exfilModeHighlight.userInteractionEnabled = NO;
     [modes insertSubview:_exfilModeHighlight atIndex:0];
 
@@ -1079,20 +1909,21 @@ static const CGFloat kStickRadius = 72;
         modes,
         [self exfilDivider],
         _exfilCombatButton,
-        [self exfilButtonWithSymbol:@"chevron.down.circle" label:@"Hide controls" action:@selector(exfilHideTapped)],
-        [self exfilButtonWithSymbol:@"xmark" label:@"Disconnect" action:@selector(exfilExitTapped)],
+        (_exfilLayoutButton = [self exfilButtonWithSymbol:@"rectangle.3.group" label:@"Edit combat layout" action:@selector(exfilEditLayoutTapped)]),
+        [self exfilButtonWithSymbol:@"chevron.down" label:@"Hide controls" action:@selector(exfilHideTapped)],
+        [self exfilExitButton],
     ]];
     row.axis = UILayoutConstraintAxisHorizontal;
     row.alignment = UIStackViewAlignmentCenter;
-    row.spacing = 6;
+    row.spacing = 4;
     row.translatesAutoresizingMaskIntoConstraints = NO;
     [dock.contentView addSubview:row];
     [self.view addSubview:dock];
     [NSLayoutConstraint activateConstraints:@[
-        [row.topAnchor constraintEqualToAnchor:dock.contentView.topAnchor constant:4],
-        [row.bottomAnchor constraintEqualToAnchor:dock.contentView.bottomAnchor constant:-4],
-        [row.leadingAnchor constraintEqualToAnchor:dock.contentView.leadingAnchor constant:8],
-        [row.trailingAnchor constraintEqualToAnchor:dock.contentView.trailingAnchor constant:-8],
+        [row.topAnchor constraintEqualToAnchor:dock.contentView.topAnchor constant:5],
+        [row.bottomAnchor constraintEqualToAnchor:dock.contentView.bottomAnchor constant:-5],
+        [row.leadingAnchor constraintEqualToAnchor:dock.contentView.leadingAnchor constant:10],
+        [row.trailingAnchor constraintEqualToAnchor:dock.contentView.trailingAnchor constant:-10],
         [dock.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [dock.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-10],
     ]];
@@ -1142,14 +1973,15 @@ static const CGFloat kStickRadius = 72;
     _exfilGrabber = grabber;
 
     // Toast for mode changes
-    _exfilToast = [[UILabel alloc] init];
-    _exfilToast.font = [Utils exfilFontOfSize:19];
-    _exfilToast.textColor = [Utils exfilKhaki];
-    _exfilToast.backgroundColor = [UIColor colorWithRed:0.05 green:0.055 blue:0.04 alpha:0.85];
+    _exfilToast = [[ExfilPaddedLabel alloc] init];
+    _exfilToast.font = [Utils exfilFontOfSize:18];
+    _exfilToast.textColor = [Utils exfilBone];
+    _exfilToast.backgroundColor = [UIColor colorWithRed:0.06 green:0.065 blue:0.05 alpha:0.88];
     _exfilToast.textAlignment = NSTextAlignmentCenter;
     _exfilToast.layer.cornerRadius = 17;
-    _exfilToast.layer.borderWidth = 1;
-    _exfilToast.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.3].CGColor;
+    _exfilToast.layer.cornerCurve = kCACornerCurveContinuous;
+    _exfilToast.layer.borderWidth = 0.75;
+    _exfilToast.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35].CGColor;
     _exfilToast.clipsToBounds = YES;
     _exfilToast.alpha = 0;
     _exfilToast.userInteractionEnabled = NO;
@@ -1255,6 +2087,10 @@ static const CGFloat kStickRadius = 72;
     add([NSString stringWithFormat:@"%.0f", fps], @" FPS   ");
     add([NSString stringWithFormat:@"%.1f", [stats[@"mbps"] doubleValue]], @" MBPS   ");
     add([NSString stringWithFormat:@"%.1f%%", loss], @" LOSS");
+    if ([Utils exfilOnCellular]) {
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:
+            [Utils exfilCellularActive] ? @"   CELL" : @"   CELL · FULL" attributes:@{ NSFontAttributeName: big, NSForegroundColorAttributeName: [Utils exfilKhaki] }]];
+    }
 
     if ([Utils exfilConnectionMonitor] == 2) {
         NSMutableArray* parts = [NSMutableArray array];
@@ -1328,12 +2164,15 @@ static const CGFloat kStickRadius = 72;
 }
 
 - (void) showExfilToast:(NSString*)text {
-    _exfilToast.text = [NSString stringWithFormat:@"    %@    ", text];
+    _exfilToast.attributedText = [[NSAttributedString alloc] initWithString:text
+                                                                 attributes:@{ NSKernAttributeName: @1.5,
+                                                                               NSFontAttributeName: [Utils exfilFontOfSize:18],
+                                                                               NSForegroundColorAttributeName: [Utils exfilBone] }];
     [self.view bringSubviewToFront:_exfilToast];
     [_exfilToast.layer removeAllAnimations];
     _exfilToast.alpha = 0;
-    _exfilToast.transform = CGAffineTransformMakeTranslation(0, -8);
-    [UIView animateWithDuration:0.25 animations:^{
+    _exfilToast.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, -10), 0.92, 0.92);
+    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0.5 options:0 animations:^{
         self->_exfilToast.alpha = 1;
         self->_exfilToast.transform = CGAffineTransformIdentity;
     } completion:^(BOOL finished) {
@@ -1381,6 +2220,15 @@ static const CGFloat kStickRadius = 72;
         [self applyExfilTouchMode:[_streamView isAbsoluteTouchMode] animated:NO];
         [self updateExfilCombatAvailability];
     }
+}
+
+#pragma mark - Exfil key binding picker
+
+- (void) showExfilBindPickerForRole:(NSInteger)role name:(NSString*)name frame:(CGRect)frame {
+    if (self.presentedViewController != nil) return;
+    [_exfilCombat releaseAll];
+    __weak typeof(self) weakSelf = self;
+    ExfilPresentBindPicker(self, _exfilCombat, role, frame, ^(NSString* text) { [weakSelf showExfilToast:text]; });
 }
 
 #pragma mark - Exfil combat controls
@@ -1431,6 +2279,7 @@ static const CGFloat kStickRadius = 72;
         tab.alpha = 0;
         [UIView animateWithDuration:0.2 animations:^{ tab.alpha = 1; }];
         _exfilBackToCombat = tab;
+        _exfilLayoutButton.hidden = YES;
 
         // Scroll strip for the stash, always shown here, moved down clear of TAB
         CGFloat stripTop = CGRectGetMaxY(tabFrame) + 14;
@@ -1455,6 +2304,7 @@ static const CGFloat kStickRadius = 72;
 - (void) exfilBackToCombatTapped {
     [Utils exfilImpact:UIImpactFeedbackStyleMedium];
     [self setExfilInventory:NO];
+    [self updateExfilCombatAvailability];
 }
 
 // Only on the big inner screen, in landscape
@@ -1466,9 +2316,30 @@ static const CGFloat kStickRadius = 72;
 - (void) updateExfilCombatAvailability {
     BOOL available = [self exfilCombatAvailable];
     _exfilCombatButton.hidden = !available;
+    _exfilLayoutButton.hidden = (_exfilCombat == nil || _exfilInventory);
     if (!available && _exfilCombat != nil) {
         [self setExfilCombat:NO];
     }
+}
+
+- (void) exfilEditLayoutTapped {
+    if (_exfilCombat == nil) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [_exfilFadeTimer invalidate];
+    [UIView animateWithDuration:0.2 animations:^{
+        self->_exfilDock.alpha = 0;
+        self->_exfilHud.alpha = 0;
+    } completion:^(BOOL f) { self->_exfilDock.hidden = YES; }];
+    [self.view bringSubviewToFront:_exfilCombat];
+    [_exfilCombat setEditingLayout:YES];
+}
+
+- (void) exfilLayoutEditingEnded {
+    _exfilDock.hidden = _exfilHidden;
+    [self exfilBringControlsToFront];
+    [UIView animateWithDuration:0.2 animations:^{ self->_exfilHud.alpha = 1; }];
+    [self wakeExfilControls];
+    [self showExfilToast:@"LAYOUT SAVED"];
 }
 
 - (void) exfilCombatTapped {
@@ -1483,6 +2354,14 @@ static const CGFloat kStickRadius = 72;
         _exfilCombat.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         __weak typeof(self) weakSelf = self;
         _exfilCombat.onInventory = ^{ [weakSelf setExfilInventory:YES]; };
+        _exfilCombat.onBind = ^(NSInteger role, NSString* name, CGRect frame) {
+            [weakSelf showExfilBindPickerForRole:role name:name frame:frame];
+        };
+        _exfilCombat.onEditDone = ^{ [weakSelf exfilLayoutEditingEnded]; };
+        __weak ExfilCombatOverlay* weakOverlay = _exfilCombat;
+        _exfilCombat.onAddButton = ^{
+            if (weakSelf) ExfilPresentAddButton(weakSelf, weakOverlay, ^(NSString* text) { [weakSelf showExfilToast:text]; });
+        };
         _exfilCombat.alpha = 0;
         [self.view addSubview:_exfilCombat];
         [self exfilBringControlsToFront];
@@ -1492,8 +2371,12 @@ static const CGFloat kStickRadius = 72;
         _exfilCombatButton.backgroundColor = [Utils exfilKhaki];
         _exfilCombatButton.tintColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1];
         [self showExfilToast:@"COMBAT CONTROLS ON"];
+        [self updateExfilCombatAvailability];
     }
     else if (!on && _exfilCombat != nil) {
+        [_exfilCombat setEditingLayout:NO];
+        _exfilDock.hidden = _exfilHidden;
+        _exfilHud.alpha = 1;
         [self setExfilInventory:NO sendTab:NO];
         [_exfilCombat releaseAll];
         ExfilCombatOverlay* overlay = _exfilCombat;
@@ -1504,6 +2387,7 @@ static const CGFloat kStickRadius = 72;
         _exfilCombatButton.backgroundColor = [UIColor clearColor];
         _exfilCombatButton.tintColor = [Utils exfilBone];
         [self showExfilToast:@"COMBAT CONTROLS OFF"];
+        [self updateExfilCombatAvailability];
     }
 }
 
@@ -1721,6 +2605,7 @@ static const CGFloat kStickRadius = 72;
     _streamMan = [[StreamManager alloc] initWithConfig:self.streamConfig
                                             renderView:_streamView
                                    connectionCallbacks:self];
+    _streamMan.freshSession = YES; // rebuild the PC's screen at the new size
     NSOperationQueue* opQueue = [[NSOperationQueue alloc] init];
     [opQueue addOperation:_streamMan];
 }
@@ -1746,7 +2631,7 @@ static const CGFloat kStickRadius = 72;
         
         if (portTestResults != ML_TEST_RESULT_INCONCLUSIVE && portTestResults != 0) {
             title = @"Connection Error";
-            message = @"Your device's network connection is blocking Moonlight. Streaming may not work while connected to this network.";
+            message = @"Your device's network connection is blocking Exfil. Streaming may not work while connected to this network.";
         }
         else {
             switch (errorCode) {
@@ -1847,7 +2732,7 @@ static const CGFloat kStickRadius = 72;
             message = [message stringByAppendingString:[NSString stringWithFormat:@"\n\nCheck your firewall and port forwarding rules for port(s):\n%s", failingPorts]];
         }
         if (portTestResults != ML_TEST_RESULT_INCONCLUSIVE && portTestResults != 0) {
-            message = [message stringByAppendingString:@"\n\nYour device's network connection is blocking Moonlight. Streaming may not work while connected to this network."];
+            message = [message stringByAppendingString:@"\n\nYour device's network connection is blocking Exfil. Streaming may not work while connected to this network."];
         }
         
         UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Connection Failed"

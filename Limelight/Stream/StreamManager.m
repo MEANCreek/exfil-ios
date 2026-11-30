@@ -82,6 +82,27 @@
     
     // resumeApp and launchApp handle calling launchFailed
     NSString* sessionUrl;
+    // Exfil: also start fresh if the running session was opened at another size
+    NSString* sizeKey = [NSString stringWithFormat:@"ExfilSessionSize-%@", _config.host ?: @""];
+    NSString* wantSize = [NSString stringWithFormat:@"%dx%d", _config.width, _config.height];
+    NSString* lastSize = [[NSUserDefaults standardUserDefaults] stringForKey:sizeKey];
+    if (lastSize != nil && ![lastSize isEqualToString:wantSize]) {
+        self.freshSession = YES;
+    }
+    if (self.freshSession && [serverState hasSuffix:@"_SERVER_BUSY"]) {
+        // Exfil: end the old session first. Resuming keeps the PC's screen
+        // at the old size and shape; a new launch rebuilds it at ours.
+        Log(LOG_I, @"Quitting the running session to start fresh at %dx%d", _config.width, _config.height);
+        HttpResponse* quitResp = [[HttpResponse alloc] init];
+        [hMan executeRequestSynchronously:[HttpRequest requestForResponse:quitResp withUrlRequest:[hMan newQuitAppRequest]]];
+        if ([quitResp isStatusOk]) {
+            serverState = @"";
+            // Give the host a moment to tear down its virtual display
+            [NSThread sleepForTimeInterval:1.0];
+        } else {
+            Log(LOG_W, @"Quit failed (%@); resuming instead", quitResp.statusMessage);
+        }
+    }
     if ([serverState hasSuffix:@"_SERVER_BUSY"]) {
         // App already running, resume it
         if (![self resumeApp:hMan receiveSessionUrl:&sessionUrl]) {
@@ -96,6 +117,7 @@
     
     // Populate RTSP session URL from launch/resume response
     _config.rtspSessionUrl = sessionUrl;
+    [[NSUserDefaults standardUserDefaults] setObject:wantSize forKey:sizeKey];
     
     // Initializing the renderer must be done on the main thread
     dispatch_async(dispatch_get_main_queue(), ^{

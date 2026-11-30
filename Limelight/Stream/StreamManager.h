@@ -15,6 +15,10 @@
 
 - (void) stopStream;
 
+// Exfil: quit the session running on the PC and launch a new one instead of
+// resuming it, so the PC's (virtual) screen is rebuilt at the new size.
+@property (nonatomic) BOOL freshSession;
+
 - (NSString*) getStatsOverlayText;
 
 // Exfil: live numbers for the connection monitor (nil until the first second of video).

@@ -119,12 +119,14 @@ static NSMutableSet* hostList;
 - (void)disableUpButton {
 #if !TARGET_OS_TV
     [self->_upButton setTitle:nil];
+    self->_upButton.hidden = YES; // Exfil: no empty pill in the top bar
 #endif
 }
 
 - (void)enableUpButton {
 #if !TARGET_OS_TV
     [self->_upButton setTitle:@"Select New Host"];
+    self->_upButton.hidden = NO;
 #endif
 }
 
@@ -511,15 +513,15 @@ static NSMutableSet* hostList;
                         NSString* message;
                         
                         if (portTestResult == 0) {
-                            message = @"This network does not appear to be blocking Moonlight. If you still have trouble connecting, check your PC's firewall settings.\n\nVisit the Moonlight Setup Guide on GitHub for additional setup help and troubleshooting steps.";
+                            message = @"This network does not appear to be blocking Exfil. If you still have trouble connecting, check your PC's firewall settings.\n\nVisit the Moonlight Setup Guide on GitHub for additional setup help and troubleshooting steps.";
                         }
                         else if (portTestResult == ML_TEST_RESULT_INCONCLUSIVE) {
-                            message = @"The network test could not be performed because none of Moonlight's connection testing servers were reachable. Check your Internet connection or try again later.";
+                            message = @"The network test could not be performed because none of the connection testing servers were reachable. Check your Internet connection or try again later.";
                         }
                         else {
                             char blockedPorts[512];
                             LiStringifyPortFlags(portTestResult, "\n", blockedPorts, sizeof(blockedPorts));
-                            message = [NSString stringWithFormat:@"Your current network connection seems to be blocking Moonlight. Streaming may not work while connected to this network.\n\nThe following network ports were blocked:\n%s", blockedPorts];
+                            message = [NSString stringWithFormat:@"Your current network connection seems to be blocking Exfil. Streaming may not work while connected to this network.\n\nThe following network ports were blocked:\n%s", blockedPorts];
                         }
                         
                         UIAlertController* netTestAlert = [UIAlertController alertControllerWithTitle:@"Network Test Complete" message:message preferredStyle:UIAlertControllerStyleAlert];
@@ -559,10 +561,46 @@ static NSMutableSet* hostList;
     [[self activeViewController] presentViewController:longClickAlert animated:YES completion:nil];
 }
 
+#if !TARGET_OS_TV
+- (void) exfilShowAddPC {
+    SWRevealViewController* reveal = self.revealViewController;
+    if (reveal != nil && reveal.frontViewPosition != FrontViewPositionLeft) {
+        // Settings is open: close it first (this also saves the settings)
+        [reveal setFrontViewPosition:FrontViewPositionLeft animated:YES];
+    }
+    [self exfilShowAddPCWhenFree:0];
+}
+
+// Wait until nothing is on screen or still sliding away (the guide sheet,
+// the Settings panel), otherwise the Add PC prompt silently fails to appear.
+- (void) exfilShowAddPCWhenFree:(int)attempt {
+    UIViewController* top = [self activeViewController];
+    UIViewController* presented = top.presentedViewController;
+    BOOL busy = presented != nil || top.isBeingDismissed || top.isBeingPresented
+        || (self.revealViewController != nil && self.revealViewController.frontViewPosition != FrontViewPositionLeft);
+    if (busy && attempt < 30) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self exfilShowAddPCWhenFree:attempt + 1];
+        });
+        return;
+    }
+    [self addHostClicked];
+}
+
+- (void) exfilShowRemotePlayGuide {
+    [[self activeViewController] presentViewController:[RemotePlayGuideLauncher makeViewController] animated:YES completion:nil];
+}
+#endif
+
 - (void) addHostClicked {
     Log(LOG_D, @"Clicked add host");
     UIAlertController* alertController = [UIAlertController alertControllerWithTitle:@"Add PC" message:@"Enter your PC's Tailscale name or IP address (or its local IP if you're at home)" preferredStyle:UIAlertControllerStyleAlert];
     [alertController addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+#if !TARGET_OS_TV
+    [alertController addAction:[UIAlertAction actionWithTitle:@"How do I set up Tailscale?" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
+        [self exfilShowRemotePlayGuide];
+    }]];
+#endif
     [alertController addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
         NSString* hostAddress = [((UITextField*)[[alertController textFields] objectAtIndex:0]).text trim];
         [self showLoadingFrame:^{
@@ -581,7 +619,7 @@ static NSMutableSet* hostList;
                         unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443,
                                                                                 ML_PORT_FLAG_TCP_47984 | ML_PORT_FLAG_TCP_47989);
                         if (portTestResults != ML_TEST_RESULT_INCONCLUSIVE && portTestResults != 0) {
-                            error = [error stringByAppendingString:@"\n\nYour device's network connection is blocking Moonlight. Streaming may not work while connected to this network."];
+                            error = [error stringByAppendingString:@"\n\nYour device's network connection is blocking Exfil. Streaming may not work while connected to this network."];
                         }
                         
                         UIAlertController* hostNotFoundAlert = [UIAlertController alertControllerWithTitle:@"Add PC" message:error preferredStyle:UIAlertControllerStyleAlert];
@@ -645,6 +683,16 @@ static NSMutableSet* hostList;
 #endif
     
     _streamConfig.bitRate = [streamSettings.bitrate intValue];
+#if !TARGET_OS_TV
+    if ([Utils exfilCellularActive]) {
+        // Cellular: stay well under what the link carries so packets don't queue
+        // up (queueing is what makes input feel laggy), and 60 FPS halves the frames
+        _streamConfig.bitRate = MIN(_streamConfig.bitRate, [Utils exfilCellularBitrateKbps]);
+        _streamConfig.frameRate = MIN(_streamConfig.frameRate, 60);
+        Log(LOG_I, @"Cellular: %dx%d at %d FPS, %d kbps", _streamConfig.width, _streamConfig.height,
+            _streamConfig.frameRate, _streamConfig.bitRate);
+    }
+#endif
     _streamConfig.optimizeGameSettings = streamSettings.optimizeGames;
     _streamConfig.playAudioOnPC = streamSettings.playAudioOnPC;
     _streamConfig.useFramePacing = streamSettings.useFramePacing;
@@ -948,12 +996,19 @@ static NSMutableSet* hostList;
     [rightItems addObject:gunsmith];
     self.navigationItem.rightBarButtonItems = rightItems;
 
+    // Exfil: the Tailscale guide's "Add my PC" button opens the Add PC prompt here
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(exfilShowAddPC)
+                                                 name:RemotePlayGuideLauncher.showAddPCNotificationName
+                                               object:nil];
+
     // Exfil look (this screen is a collection view, so the background goes in its backgroundView)
     UIView* exfilBackground = [[UIView alloc] initWithFrame:self.view.bounds];
     [Utils applyExfilBackgroundToView:exfilBackground];
     self.collectionView.backgroundView = exfilBackground;
 
     // Set the host name button action. When it's tapped, it'll show the host selection view.
+    _upButton.hidden = _upButton.title.length == 0;
     [_upButton setTarget:self];
     [_upButton setAction:@selector(showHostSelectionView)];
     [self disableUpButton];
@@ -1469,6 +1524,13 @@ static NSMutableSet* hostList;
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     [Utils layoutExfilBackgroundInView:self.collectionView.backgroundView];
+    // Exfil: on narrow screens (the folded Duo) keep a strip of this screen
+    // visible beside Settings, instead of the panel covering everything
+    SWRevealViewController* reveal = self.revealViewController;
+    CGFloat screenWidth = self.view.window ? self.view.window.bounds.size.width : self.view.bounds.size.width;
+    if (reveal != nil && screenWidth > 0) {
+        reveal.rearViewRevealWidth = MIN(510, screenWidth - 64);
+    }
 }
 #endif
 

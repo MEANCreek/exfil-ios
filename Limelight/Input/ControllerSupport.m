@@ -10,6 +10,7 @@
 #import "Controller.h"
 
 #import "OnScreenControls.h"
+#import "ExfilGamepad.h"
 
 #import "DataManager.h"
 #include "Limelight.h"
@@ -333,8 +334,19 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
             exitRequested = YES;
         }
         
+        // Exfil controller mode: turn it into mouse and keyboard; the PC never sees a gamepad
+        if ([ExfilGamepad enabled]) {
+            Controller* m = controller.mergedWithController;
+            [[ExfilGamepad shared] updateButtons:(uint32_t)(controller.lastButtonFlags | (m ? m.lastButtonFlags : 0))
+                                     leftTrigger:MAX(controller.lastLeftTrigger, m ? m.lastLeftTrigger : 0)
+                                    rightTrigger:MAX(controller.lastRightTrigger, m ? m.lastRightTrigger : 0)
+                                           leftX:m ? MAX_MAGNITUDE(controller.lastLeftStickX, m.lastLeftStickX) : controller.lastLeftStickX
+                                           leftY:m ? MAX_MAGNITUDE(controller.lastLeftStickY, m.lastLeftStickY) : controller.lastLeftStickY
+                                          rightX:m ? MAX_MAGNITUDE(controller.lastRightStickX, m.lastRightStickX) : controller.lastRightStickX
+                                          rightY:m ? MAX_MAGNITUDE(controller.lastRightStickY, m.lastRightStickY) : controller.lastRightStickY];
+        }
         // Only send controller events if we successfully reported controller arrival
-        if ([self reportControllerArrival:controller]) {
+        else if ([self reportControllerArrival:controller]) {
             uint32_t buttonFlags = controller.lastButtonFlags;
             uint8_t leftTrigger = controller.lastLeftTrigger;
             uint8_t rightTrigger = controller.lastRightTrigger;
@@ -1125,7 +1137,14 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
             [self registerControllerCallbacks:controller];
             
             // Report the controller arrival to the host if we're connected
-            [self reportControllerArrival:limeController];
+            // (not in Exfil controller mode: the PC gets mouse and keyboard instead)
+            if (![ExfilGamepad enabled]) {
+                [self reportControllerArrival:limeController];
+            } else {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if ([ExfilGamepad shared].onStatus) [ExfilGamepad shared].onStatus(@"CONTROLLER · MOUSE & KEYBOARD");
+                });
+            }
             
             // Re-evaluate the on-screen control mode
             [self updateAutoOnScreenControlMode];
@@ -1145,6 +1164,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
         }
         
         [self unregisterControllerCallbacks:controller];
+        [[ExfilGamepad shared] releaseAll];
         self->_controllerNumbers &= ~(1 << controller.playerIndex);
         Log(LOG_I, @"Unassigning controller index: %ld", (long)controller.playerIndex);
         
@@ -1233,6 +1253,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 -(void) cleanup
 {
+    [[ExfilGamepad shared] releaseAll];
     [[NSNotificationCenter defaultCenter] removeObserver:_controllerConnectObserver];
     [[NSNotificationCenter defaultCenter] removeObserver:_controllerDisconnectObserver];
     [[NSNotificationCenter defaultCenter] removeObserver:_mouseConnectObserver];

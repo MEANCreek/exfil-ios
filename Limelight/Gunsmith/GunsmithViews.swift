@@ -365,7 +365,7 @@ struct GunsmithHome: View {
                 } header: { header(group.key.uppercased()) }
             }
             Section {
-                Text("Weapon and part data from tarkov.dev, updated \(catalog.fetched.formatted(.relative(presentation: .named))).")
+                Text("Weapon and part data from tarkov.dev, updated \(catalog.fetched.formatted(.relative(presentation: .named))). Exfil is a fan-made tool and is not affiliated with or endorsed by Battlestate Games. Escape from Tarkov and its game images belong to Battlestate Games.")
                     .font(.caption2).foregroundStyle(GS.bone.opacity(0.4))
                     .listRowBackground(Color.clear)
             }

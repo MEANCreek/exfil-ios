@@ -6,22 +6,30 @@
 //  Copyright (c) 2014 Moonlight Stream. All rights reserved.
 //
 
+#import "ExfilGamepad.h"
 #import "SettingsViewController.h"
 #import "TemporarySettings.h"
 #import "DataManager.h"
 #import "Utils.h"
 #import "SWRevealViewController.h"
+#import "StreamFrameViewController.h"
 
 #import <VideoToolbox/VideoToolbox.h>
 #import <AVFoundation/AVFoundation.h>
+
+static const NSInteger kExfilPageTitleTag = 7700;   // "SETTINGS"
+static const NSInteger kExfilSectionTag = 7701;     // a card's title
 
 @implementation SettingsViewController {
     NSInteger _bitrate;
     NSInteger _lastSelectedResolutionIndex;
     NSArray<UIView*>* _exfilRows; // the settings rows, top to bottom
+    NSMutableArray<UIView*>* _exfilCards; // card backgrounds behind each section
     UILabel* _exfilResolutionLabel;
     UILabel* _exfilPointerLabel;
     UILabel* _exfilLookLabel;
+    UILabel* _exfilPadLookLabel;
+    UIButton* _exfilCloseButton; // pinned top-right; the only way back when the panel fills a narrow screen
 }
 
 @dynamic overrideUserInterfaceStyle;
@@ -94,26 +102,81 @@ CGSize resolutionTable[RESOLUTION_TABLE_SIZE];
     }
 #endif
     UIEdgeInsets safe = self.view.safeAreaInsets;
-    CGFloat left = MAX(20, safe.left + 12);
-    CGFloat width = MAX(120, visibleWidth - left - 20);
-    CGFloat y = MAX(20, safe.top + 8);
+    CGFloat left = MAX(16, safe.left + 10);
+    CGFloat width = MAX(120, visibleWidth - left - 16);
+    __block CGFloat y = MAX(18, safe.top + 6);
+    const CGFloat pad = 16;
+
+    if (_exfilCards == nil) _exfilCards = [NSMutableArray array];
+    __block NSUInteger cardIndex = 0;
+    __block CGFloat cardTop = -1;
+    __block CGFloat lastGap = 0;
+    void (^closeCard)(void) = ^{
+        if (cardTop < 0) return;
+        y = y - lastGap + pad;
+        UIView* card;
+        if (cardIndex < self->_exfilCards.count) {
+            card = self->_exfilCards[cardIndex];
+        } else {
+            card = [[UIView alloc] init];
+            card.backgroundColor = [UIColor colorWithRed:0.84 green:0.80 blue:0.67 alpha:0.045];
+            card.layer.cornerRadius = 18;
+            card.layer.cornerCurve = kCACornerCurveContinuous;
+            card.layer.borderWidth = 0.75;
+            card.layer.borderColor = [UIColor colorWithRed:0.77 green:0.71 blue:0.52 alpha:0.16].CGColor;
+            card.userInteractionEnabled = NO;
+            [self->_exfilCards addObject:card];
+        }
+        if (card.superview != self.scrollView) {
+            UIView* grain = [self.scrollView viewWithTag:7799];
+            if (grain.superview == self.scrollView) [self.scrollView insertSubview:card aboveSubview:grain];
+            else [self.scrollView insertSubview:card atIndex:0];
+        }
+        card.hidden = NO;
+        card.frame = CGRectMake(left, cardTop, width, y - cardTop);
+        cardIndex++;
+        cardTop = -1;
+        y += 26;
+    };
 
     for (UIView* row in _exfilRows) {
         if (row.hidden) {
             continue;
         }
-        CGFloat height = row.frame.size.height;
-        if ([row isKindOfClass:[UILabel class]]) {
-            height = MAX(height, 24);
+        if (row.tag == kExfilPageTitleTag) {
+            row.frame = CGRectMake(left + 4, y, width - 8, 40);
+            y += 40 + 18;
+            continue;
         }
-        row.frame = CGRectMake(left, y, width, height);
-        y += height + ([row isKindOfClass:[UILabel class]] ? 8 : 22);
+        if (row.tag == kExfilSectionTag) {
+            closeCard();
+            row.frame = CGRectMake(left + 6, y, width - 12, 18);
+            y += 18 + 8;
+            cardTop = y;
+            y += pad;
+            continue;
+        }
+        CGFloat height = row.frame.size.height;
+        BOOL isLabel = [row isKindOfClass:[UILabel class]];
+        if (isLabel) {
+            height = MAX(height, 22);
+        }
+        CGFloat inset = cardTop >= 0 ? pad : 0;
+        row.frame = CGRectMake(left + inset, y, width - inset * 2, height);
+        lastGap = isLabel ? 8 : 20;
+        y += height + lastGap;
     }
+    closeCard();
+    for (NSUInteger i = cardIndex; i < _exfilCards.count; i++) _exfilCards[i].hidden = YES;
 }
 
 -(void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+#if !TARGET_OS_TV
+    [Utils layoutExfilBackgroundInView:self.view];
+#endif
     [self layoutExfilRows];
+    [self layoutExfilCloseButton];
     if (!self.resolutionDisplayView.hidden) {
         [self updateResolutionDisplayViewText];
     }
@@ -129,7 +192,8 @@ CGSize resolutionTable[RESOLUTION_TABLE_SIZE];
         // indicators. Ignore any views we don't recognize.
         if (![view isKindOfClass:[UILabel class]] &&
             ![view isKindOfClass:[UISegmentedControl class]] &&
-            ![view isKindOfClass:[UISlider class]]) {
+            ![view isKindOfClass:[UISlider class]] &&
+            ![view isKindOfClass:[UIButton class]]) {
             continue;
         }
         
@@ -175,6 +239,10 @@ BOOL isCustomResolution(CGSize res) {
     if (@available(iOS 13.0, tvOS 13.0, *)) {
         self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     }
+#if !TARGET_OS_TV
+    [Utils applyExfilBackgroundToView:self.view];
+    self.scrollView.backgroundColor = UIColor.clearColor;
+#endif
 
     // Exfil: remember the rows in their storyboard order and restyle the headings
     NSMutableArray<UIView*>* rows = [NSMutableArray array];
@@ -196,8 +264,8 @@ BOOL isCustomResolution(CGSize res) {
         if ([row isKindOfClass:[UILabel class]]) {
             UILabel* label = (UILabel*)row;
             label.text = label.text.uppercaseString;
-            label.font = [Utils exfilFontOfSize:21];
-            label.textColor = [Utils exfilKhaki];
+            label.font = [Utils exfilFontOfSize:18];
+            label.textColor = [Utils exfilBone];
             label.adjustsFontSizeToFitWidth = YES;
             label.minimumScaleFactor = 0.7;
             if ([label.text isEqualToString:@"RESOLUTION"]) {
@@ -218,6 +286,17 @@ BOOL isCustomResolution(CGSize res) {
                 label.hidden = YES;
                 self.statsOverlaySelector.hidden = YES;
                 [self.statsOverlaySelector setSelectedSegmentIndex:0];
+            }
+            if ([label.text isEqualToString:@"CITRIX X1 MOUSE SUPPORT"]) {
+                // Only for an old Citrix-branded mouse; ordinary Bluetooth mice work without it
+                label.hidden = YES;
+                self.btMouseSelector.hidden = YES;
+                [self.btMouseSelector setSelectedSegmentIndex:0];
+            }
+            if ([label.text isEqualToString:@"OPTIMIZE GAME SETTINGS"]) {
+                // A GeForce Experience flag that Apollo decides for itself; kept as it was, just hidden
+                label.hidden = YES;
+                self.optimizeSettingsSelector.hidden = YES;
             }
         }
     }
@@ -334,7 +413,7 @@ BOOL isCustomResolution(CGSize res) {
     [self.touchModeSelector setSelectedSegmentIndex:currentSettings.absoluteTouchMode ? 1 : 0];
     [self.touchModeSelector addTarget:self action:@selector(touchModeChanged) forControlEvents:UIControlEventValueChanged];
     [self.statsOverlaySelector setSelectedSegmentIndex:currentSettings.statsOverlay ? 1 : 0];
-    [self.btMouseSelector setSelectedSegmentIndex:currentSettings.btMouseSupport ? 1 : 0];
+    [self.btMouseSelector setSelectedSegmentIndex:0]; // Exfil: Citrix X1 support is hidden and always off
     [self.optimizeSettingsSelector setSelectedSegmentIndex:currentSettings.optimizeGames ? 1 : 0];
     [self.framePacingSelector setSelectedSegmentIndex:currentSettings.useFramePacing ? 1 : 0];
     [self.multiControllerSelector setSelectedSegmentIndex:currentSettings.multiController ? 1 : 0];
@@ -677,11 +756,31 @@ BOOL isCustomResolution(CGSize res) {
 #if !TARGET_OS_TV
 #pragma mark - Exfil settings
 
+/// A card's title, small and tracked out, above the card
+- (UILabel*) exfilSection:(NSString*)text {
+    UILabel* label = [self exfilHeading:@""];
+    label.attributedText = [[NSAttributedString alloc] initWithString:text attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:15],
+        NSForegroundColorAttributeName: [Utils exfilKhaki],
+        NSKernAttributeName: @2.4 }];
+    label.tag = kExfilSectionTag;
+    return label;
+}
+
+/// "NAME   VALUE" for the slider rows
+- (NSAttributedString*) exfilName:(NSString*)name value:(NSString*)value {
+    NSMutableAttributedString* text = [[NSMutableAttributedString alloc] initWithString:name attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:18], NSForegroundColorAttributeName: [Utils exfilBone] }];
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:[@"   " stringByAppendingString:value] attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:18], NSForegroundColorAttributeName: [Utils exfilKhaki] }]];
+    return text;
+}
+
 - (UILabel*) exfilHeading:(NSString*)text {
     UILabel* label = [[UILabel alloc] init];
     label.text = text;
-    label.font = [Utils exfilFontOfSize:21];
-    label.textColor = [Utils exfilKhaki];
+    label.font = [Utils exfilFontOfSize:18];
+    label.textColor = [Utils exfilBone];
     label.adjustsFontSizeToFitWidth = YES;
     label.minimumScaleFactor = 0.7;
     label.frame = CGRectMake(0, 0, 200, 24);
@@ -698,11 +797,49 @@ BOOL isCustomResolution(CGSize res) {
     return control;
 }
 
+// A round close button in the top-right corner of the visible panel, matching
+// the stream dock's glass buttons. It stays put while the settings scroll.
+- (void) layoutExfilCloseButton {
+#if !TARGET_OS_TV
+    SWRevealViewController* reveal = self.revealViewController;
+    if (reveal == nil) return;
+    if (_exfilCloseButton == nil) {
+        UIButton* button = [UIButton buttonWithType:UIButtonTypeCustom];
+        UIImageSymbolConfiguration* config = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
+        [button setImage:[[UIImage systemImageNamed:@"xmark" withConfiguration:config] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+        button.tintColor = [Utils exfilBone];
+        button.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
+        button.layer.cornerRadius = 20;
+        button.layer.borderWidth = 0.75;
+        button.layer.borderColor = [UIColor colorWithRed:0.77 green:0.71 blue:0.52 alpha:0.28].CGColor;
+        button.accessibilityLabel = @"Close settings";
+        [button addTarget:self action:@selector(exfilCloseTapped) forControlEvents:UIControlEventTouchUpInside];
+        _exfilCloseButton = button;
+        [self.view addSubview:button];
+    }
+    CGFloat visibleWidth = self.view.bounds.size.width;
+    if (self.view.window != nil) visibleWidth = MIN(visibleWidth, self.view.window.bounds.size.width);
+    if (reveal.rearViewRevealWidth > 0) visibleWidth = MIN(visibleWidth, reveal.rearViewRevealWidth);
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    _exfilCloseButton.frame = CGRectMake(visibleWidth - 16 - 40, MAX(18, safe.top + 6), 40, 40);
+    [self.view bringSubviewToFront:_exfilCloseButton];
+#endif
+}
+
+- (void) exfilCloseTapped {
+#if !TARGET_OS_TV
+    // Closing the panel saves the settings (MainFrameViewController's reveal delegate)
+    [self.revealViewController revealToggleAnimated:YES];
+#endif
+}
+
 - (NSArray<UIView*>*) exfilRows {
-    UILabel* section = [self exfilHeading:@"EXFIL"];
-    section.font = [Utils exfilFontOfSize:28];
-    section.textColor = [Utils exfilBone];
-    section.frame = CGRectMake(0, 0, 200, 32);
+    UILabel* section = [self exfilHeading:@""];
+    section.attributedText = [[NSAttributedString alloc] initWithString:@"SETTINGS" attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:34],
+        NSForegroundColorAttributeName: [Utils exfilBone],
+        NSKernAttributeName: @3 }];
+    section.tag = kExfilPageTitleTag;
 
     _exfilPointerLabel = [self exfilHeading:@""];
     [self updateExfilPointerLabel];
@@ -722,28 +859,125 @@ BOOL isCustomResolution(CGSize res) {
     [look addTarget:self action:@selector(exfilLookChanged:) forControlEvents:UIControlEventValueChanged];
     [self.scrollView addSubview:look];
 
+    _exfilPadLookLabel = [self exfilHeading:@""];
+    [self updateExfilPadLookLabel];
+    UISlider* padLook = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 200, 34)];
+    padLook.minimumValue = 0.3;
+    padLook.maximumValue = 3.0;
+    padLook.value = [ExfilGamepad lookSensitivity];
+    [padLook addTarget:self action:@selector(exfilPadLookChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:padLook];
+
     return @[
         section,
+        [self exfilSection:@"TRACKPAD"],
         _exfilPointerLabel, pointer,
         [self exfilHeading:@"POINTER ACCELERATION"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPointerAcceleration] ? 1 : 0 action:@selector(exfilAccelerationChanged:)],
         [self exfilHeading:@"SCROLL STRIP SPEED"],
         [self exfilSegments:@[@"½×", @"1×", @"2×", @"3×"] selected:[Utils exfilScrollSpeedIndex] action:@selector(exfilScrollSpeedChanged:)],
+        [self exfilSection:@"COMBAT CONTROLS"],
         _exfilLookLabel, look,
+        [self exfilEditCombatButton],
+        [self exfilSection:@"BLUETOOTH CONTROLLER"],
+        [self exfilHeading:@"CONTROLLER PLAYS AS"],
+        [self exfilSegments:@[@"Mouse & keyboard", @"Gamepad"] selected:[ExfilGamepad enabled] ? 0 : 1 action:@selector(exfilPadModeChanged:)],
+        _exfilPadLookLabel, padLook,
+        [self exfilHeading:@"AIM (LT)"],
+        [self exfilSegments:@[@"Hold", @"Toggle"] selected:[ExfilGamepad adsToggle] ? 1 : 0 action:@selector(exfilPadAdsChanged:)],
+        [self exfilHeading:@"LOOK"],
+        [self exfilSegments:@[@"Normal", @"Inverted"] selected:[ExfilGamepad invertLook] ? 1 : 0 action:@selector(exfilPadInvertChanged:)],
+        [self exfilHeading:@"STICK DEADZONE"],
+        [self exfilSegments:@[@"Small", @"Medium", @"Large"] selected:[ExfilGamepad deadzoneIndex] action:@selector(exfilPadDeadzoneChanged:)],
+        [self exfilRemapPadButton],
+        [self exfilSection:@"CONNECTION"],
+        [self exfilRemotePlayButton],
         [self exfilHeading:@"CONNECTION MONITOR"],
         [self exfilSegments:@[@"Off", @"Compact", @"Detailed"] selected:[Utils exfilConnectionMonitor] action:@selector(exfilMonitorChanged:)],
         [self exfilHeading:@"MATCH SCREEN RESOLUTION"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils matchScreenEnabled] ? 1 : 0 action:@selector(exfilMatchScreenChanged:)],
+        [self exfilHeading:@"ON CELLULAR"],
+        [self exfilSegments:@[@"Full", @"Balanced", @"Light"] selected:[Utils exfilCellularMode] action:@selector(exfilCellularChanged:)],
+        [self exfilHeading:@"LANDSCAPE SHAPE"],
+        [self exfilSegments:@[@"16:9 (games)", @"Match screen"] selected:[Utils exfilLandscape169] ? 0 : 1 action:@selector(exfilShapeChanged:)],
+        [self exfilSection:@"FEEL"],
         [self exfilHeading:@"HAPTICS"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilHapticsEnabled] ? 1 : 0 action:@selector(exfilHapticsChanged:)],
         [self exfilHeading:@"FADE CONTROLS WHEN IDLE"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilAutoFadeControls] ? 1 : 0 action:@selector(exfilAutoFadeChanged:)],
-        [self exfilHeading:@"STREAM"],
+        [self exfilSection:@"STREAM"],
     ];
 }
 
+- (UIButton*) exfilCardButton:(NSString*)title symbol:(NSString*)symbol action:(SEL)action {
+    UIButtonConfiguration* config = [UIButtonConfiguration filledButtonConfiguration];
+    config.baseBackgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.14];
+    config.baseForegroundColor = [Utils exfilKhaki];
+    config.background.cornerRadius = 12;
+    config.image = [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold]];
+    config.imagePadding = 10;
+    config.background.strokeColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35];
+    config.background.strokeWidth = 0.75;
+    config.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:18], NSKernAttributeName: @1.2 }];
+    UIButton* button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+    button.frame = CGRectMake(0, 0, 200, 44);
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [self.scrollView addSubview:button];
+    return button;
+}
+
+- (UIButton*) exfilEditCombatButton {
+    return [self exfilCardButton:@"EDIT BUTTONS, KEYS & LAYOUT" symbol:@"slider.horizontal.3" action:@selector(exfilEditCombatTapped)];
+}
+
+- (UIButton*) exfilRemotePlayButton {
+    return [self exfilCardButton:@"SET UP PLAY AWAY FROM HOME" symbol:@"globe" action:@selector(exfilRemotePlayTapped)];
+}
+
+- (void) exfilRemotePlayTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [self presentViewController:[RemotePlayGuideLauncher makeViewController] animated:YES completion:nil];
+}
+
+- (UIButton*) exfilRemapPadButton {
+    return [self exfilCardButton:@"REMAP CONTROLLER BUTTONS" symbol:@"gamecontroller" action:@selector(exfilRemapPadTapped)];
+}
+
+- (void) exfilRemapPadTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    UINavigationController* nav = [[UINavigationController alloc] initWithRootViewController:[[ExfilGamepadMapViewController alloc] init]];
+    nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void) updateExfilPadLookLabel {
+    _exfilPadLookLabel.attributedText = [self exfilName:@"LOOK SENSITIVITY" value:[NSString stringWithFormat:@"%.1f×", [ExfilGamepad lookSensitivity]]];
+}
+
+- (void) exfilPadLookChanged:(UISlider*)slider {
+    double snapped = round(slider.value * 10) / 10.0;
+    if (snapped != [ExfilGamepad lookSensitivity]) {
+        [Utils exfilSelectionTick];
+    }
+    [ExfilGamepad setLookSensitivity:snapped];
+    [self updateExfilPadLookLabel];
+}
+
+- (void) exfilPadModeChanged:(UISegmentedControl*)c { [ExfilGamepad setEnabled:c.selectedSegmentIndex == 0]; }
+- (void) exfilPadAdsChanged:(UISegmentedControl*)c { [ExfilGamepad setAdsToggle:c.selectedSegmentIndex == 1]; }
+- (void) exfilPadInvertChanged:(UISegmentedControl*)c { [ExfilGamepad setInvertLook:c.selectedSegmentIndex == 1]; }
+- (void) exfilPadDeadzoneChanged:(UISegmentedControl*)c { [ExfilGamepad setDeadzoneIndex:c.selectedSegmentIndex]; }
+
+- (void) exfilEditCombatTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    ExfilCombatEditorViewController* editor = [[ExfilCombatEditorViewController alloc] init];
+    editor.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:editor animated:YES completion:nil];
+}
+
 - (void) updateExfilPointerLabel {
-    _exfilPointerLabel.text = [NSString stringWithFormat:@"TRACKPAD POINTER SPEED: %.1f×", [Utils exfilPointerSpeed]];
+    _exfilPointerLabel.attributedText = [self exfilName:@"POINTER SPEED" value:[NSString stringWithFormat:@"%.1f×", [Utils exfilPointerSpeed]]];
 }
 
 - (void) exfilPointerSpeedChanged:(UISlider*)slider {
@@ -756,7 +990,7 @@ BOOL isCustomResolution(CGSize res) {
 }
 
 - (void) updateExfilLookLabel {
-    _exfilLookLabel.text = [NSString stringWithFormat:@"COMBAT LOOK SENSITIVITY: %.1f×", [Utils exfilLookSensitivity]];
+    _exfilLookLabel.attributedText = [self exfilName:@"LOOK SENSITIVITY" value:[NSString stringWithFormat:@"%.1f×", [Utils exfilLookSensitivity]]];
 }
 
 - (void) exfilLookChanged:(UISlider*)slider {
@@ -771,6 +1005,12 @@ BOOL isCustomResolution(CGSize res) {
 - (void) exfilAccelerationChanged:(UISegmentedControl*)c { [Utils setExfilPointerAcceleration:c.selectedSegmentIndex == 1]; }
 - (void) exfilScrollSpeedChanged:(UISegmentedControl*)c { [Utils setExfilScrollSpeedIndex:c.selectedSegmentIndex]; }
 - (void) exfilMonitorChanged:(UISegmentedControl*)c { [Utils setExfilConnectionMonitor:c.selectedSegmentIndex]; }
+- (void) exfilCellularChanged:(UISegmentedControl*)c { [Utils setExfilCellularMode:c.selectedSegmentIndex]; }
+- (void) exfilShapeChanged:(UISegmentedControl*)c {
+    [Utils setExfilLandscape169:c.selectedSegmentIndex == 0];
+    [self updateExfilResolutionRow];
+    [self updateBitrate];
+}
 - (void) exfilHapticsChanged:(UISegmentedControl*)c { [Utils setExfilHapticsEnabled:c.selectedSegmentIndex == 1]; }
 - (void) exfilAutoFadeChanged:(UISegmentedControl*)c { [Utils setExfilAutoFadeControls:c.selectedSegmentIndex == 1]; }
 
@@ -786,7 +1026,7 @@ BOOL isCustomResolution(CGSize res) {
     if (match) {
         // The stream follows the screen (and the fold), so there's nothing to pick
         CGSize size = [self exfilScreenStreamSize];
-        _exfilResolutionLabel.text = [NSString stringWithFormat:@"RESOLUTION: MATCHES SCREEN (%d×%d NOW)", (int)size.width, (int)size.height];
+        _exfilResolutionLabel.text = [NSString stringWithFormat:@"RESOLUTION: AUTO (%d×%d NOW)", (int)size.width, (int)size.height];
     } else {
         _exfilResolutionLabel.text = @"RESOLUTION";
     }

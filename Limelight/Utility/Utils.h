@@ -65,6 +65,15 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (void) setExfilConnectionMonitor:(NSInteger)mode;
 + (BOOL) exfilHapticsEnabled;            // default YES
 + (void) setExfilHapticsEnabled:(BOOL)on;
++ (BOOL) exfilLandscape169;             // 16:9 standard resolution in landscape; default YES
++ (void) setExfilLandscape169:(BOOL)on;
+// Cellular: lighter streams so a cellular link doesn't queue up and lag
++ (void) exfilStartNetworkMonitor;
++ (BOOL) exfilOnCellular;
++ (NSInteger) exfilCellularMode;          // 0 = full quality, 1 = balanced, 2 = light; default 1
++ (void) setExfilCellularMode:(NSInteger)mode;
++ (int) exfilCellularBitrateKbps;         // cap for the current mode (0 = no cap)
++ (BOOL) exfilCellularActive;             // on cellular and a lighter mode is chosen
 + (BOOL) exfilAutoFadeControls;          // default YES
 + (void) setExfilAutoFadeControls:(BOOL)on;
 + (double) exfilLookSensitivity;         // combat look, 0.3 ... 3.0, default 1.0

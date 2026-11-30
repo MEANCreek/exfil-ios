@@ -7,6 +7,7 @@
 //
 
 #import "Utils.h"
+#import <Network/Network.h>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -89,6 +90,37 @@ static NSString* const kMatchScreenKey = @"ExfilMatchScreen";
     int width = ((int)lround(points.width * scale)) & ~1;
     int height = ((int)lround(points.height * scale)) & ~1;
 
+#if !TARGET_OS_TV
+    // On cellular, cap the picture size: fewer pixels to encode, send and decode
+    if ([self exfilCellularActive]) {
+        int capLong = [self exfilCellularMode] == 2 ? 1280 : 1920;
+        int capShort = [self exfilCellularMode] == 2 ? 720 : 1080;
+        BOOL landscape = width > height;
+        int maxW = landscape ? capLong : capShort, maxH = landscape ? capShort : capLong;
+        if (width > maxW || height > maxH) {
+            double k = MIN((double)maxW / width, (double)maxH / height);
+            width = ((int)(width * k)) & ~1;
+            height = ((int)(height * k)) & ~1;
+        }
+    }
+
+    // Games are made for 16:9. In landscape, use the largest standard 16:9
+    // resolution that fits the screen instead of the screen's own odd shape
+    // (the unfolded Duo is ~1.42:1), so the game isn't stretched; the phone
+    // shows thin black bars instead.
+    if (width > height && [self exfilLandscape169]) {
+        static const int sizes[][2] = { {3840, 2160}, {2560, 1440}, {1920, 1080}, {1600, 900}, {1280, 720} };
+        for (int i = 0; i < 5; i++) {
+            if (sizes[i][0] <= width && sizes[i][1] <= height) {
+                return CGSizeMake(sizes[i][0], sizes[i][1]);
+            }
+        }
+        // Smaller than 720p: keep 16:9 at whatever fits
+        int w = MIN(width, (int)(height * 16 / 9)) & ~1;
+        return CGSizeMake(MAX(w, 2), MAX((w * 9 / 16) & ~1, 2));
+    }
+#endif
+
     // Most GPUs can't encode beyond 4096 on the long edge
     int longEdge = MAX(width, height);
     if (longEdge > 4096) {
@@ -117,9 +149,15 @@ static NSString* const kMatchScreenKey = @"ExfilMatchScreen";
     [UINavigationBar appearance].tintColor = [self exfilKhaki];
     [UISwitch appearance].onTintColor = [self exfilKhaki];
     [UISegmentedControl appearance].selectedSegmentTintColor = [self exfilKhaki];
-    [[UISegmentedControl appearance] setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1]}
+    [[UISegmentedControl appearance] setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1],
+                                                              NSFontAttributeName: [UIFont systemFontOfSize:14 weight:UIFontWeightBold]}
                                                    forState:UIControlStateSelected];
+    [[UISegmentedControl appearance] setTitleTextAttributes:@{NSForegroundColorAttributeName: [[self exfilBone] colorWithAlphaComponent:0.78],
+                                                              NSFontAttributeName: [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]}
+                                                   forState:UIControlStateNormal];
+    [UISegmentedControl appearance].backgroundColor = [UIColor colorWithWhite:1 alpha:0.05];
     [UISlider appearance].minimumTrackTintColor = [self exfilKhaki];
+    [UISlider appearance].maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:0.12];
     [UIActivityIndicatorView appearance].color = [self exfilKhaki];
 }
 
@@ -175,6 +213,7 @@ static NSString* const kExfilGradientName = @"ExfilGradient";
     UIView* grainView = [[UIView alloc] initWithFrame:view.bounds];
     grainView.backgroundColor = [UIColor colorWithPatternImage:[self exfilGrain]];
     grainView.userInteractionEnabled = NO;
+    grainView.tag = 7799; // Exfil background grain
     grainView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [view insertSubview:grainView atIndex:0];
     view.backgroundColor = [UIColor blackColor];
@@ -235,6 +274,40 @@ static id ExfilDefault(NSString* key, id fallback) {
 + (void) setExfilConnectionMonitor:(NSInteger)mode { [[NSUserDefaults standardUserDefaults] setInteger:mode forKey:@"ExfilConnectionMonitor"]; }
 + (BOOL) exfilHapticsEnabled { return [ExfilDefault(@"ExfilHaptics", @YES) boolValue]; }
 + (void) setExfilHapticsEnabled:(BOOL)on { [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"ExfilHaptics"]; }
+static volatile BOOL sExfilCellular = NO;
+
++ (void) exfilStartNetworkMonitor {
+    static nw_path_monitor_t monitor;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        monitor = nw_path_monitor_create();
+        nw_path_monitor_set_queue(monitor, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
+            BOOL wifi = nw_path_uses_interface_type(path, nw_interface_type_wifi) ||
+                        nw_path_uses_interface_type(path, nw_interface_type_wired);
+            BOOL cell = nw_path_uses_interface_type(path, nw_interface_type_cellular);
+            // Through a VPN like Tailscale the interface can be "other"; an
+            // expensive path without Wi-Fi is cellular (or a phone hotspot)
+            sExfilCellular = !wifi && (cell || nw_path_is_expensive(path));
+        });
+        nw_path_monitor_start(monitor);
+    });
+}
+
++ (BOOL) exfilOnCellular { return sExfilCellular; }
++ (NSInteger) exfilCellularMode { return MIN(MAX([ExfilDefault(@"ExfilCellularMode", @1) integerValue], 0), 2); }
++ (void) setExfilCellularMode:(NSInteger)mode { [[NSUserDefaults standardUserDefaults] setInteger:mode forKey:@"ExfilCellularMode"]; }
++ (BOOL) exfilCellularActive { return sExfilCellular && [self exfilCellularMode] > 0; }
++ (int) exfilCellularBitrateKbps {
+    switch ([self exfilCellularMode]) {
+        case 1: return 20000;  // balanced
+        case 2: return 10000;  // light
+        default: return 0;
+    }
+}
+
++ (BOOL) exfilLandscape169 { return [ExfilDefault(@"ExfilLandscape169", @YES) boolValue]; }
++ (void) setExfilLandscape169:(BOOL)on { [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"ExfilLandscape169"]; }
 + (BOOL) exfilAutoFadeControls { return [ExfilDefault(@"ExfilAutoFade", @YES) boolValue]; }
 + (void) setExfilAutoFadeControls:(BOOL)on { [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"ExfilAutoFade"]; }
 

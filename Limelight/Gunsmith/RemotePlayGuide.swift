@@ -1,0 +1,203 @@
+//
+//  RemotePlayGuide.swift
+//  Exfil
+//
+//  Step-by-step instructions for setting up Tailscale on the PC and the
+//  iPhone, so Exfil can reach the PC away from home (cellular, other Wi-Fi).
+//  Opened from Settings → Connection and from the Add PC prompt.
+//
+
+import SwiftUI
+import UIKit
+
+/// Posted when the guide's "Add my PC" button is tapped; the PC list shows its Add PC prompt.
+let ExfilShowAddPCNotification = Notification.Name("ExfilShowAddPC")
+
+@objc(RemotePlayGuideLauncher)
+final class RemotePlayGuideLauncher: NSObject {
+    @objc static let showAddPCNotificationName: String = ExfilShowAddPCNotification.rawValue
+
+    @objc static func makeViewController() -> UIViewController {
+        let host = UIHostingController(rootView: RemotePlayGuide())
+        host.modalPresentationStyle = .pageSheet
+        host.overrideUserInterfaceStyle = .dark
+        if let sheet = host.sheetPresentationController {
+            sheet.detents = [.large()]
+            sheet.prefersGrabberVisible = true
+        }
+        return host
+    }
+}
+
+private enum Links {
+    static let appStore = URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!
+    static let pcDownload = "https://tailscale.com/download/windows"
+}
+
+struct RemotePlayGuide: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    var body: some View {
+        ZStack {
+            GS.background
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    header
+                    part("ON YOUR PC", symbol: "desktopcomputer") {
+                        step(1, "Install Tailscale",
+                             "On your PC, open tailscale.com/download and install Tailscale for Windows.") {
+                            pillButton(copied ? "LINK COPIED" : "COPY PC DOWNLOAD LINK",
+                                       symbol: copied ? "checkmark" : "doc.on.doc") {
+                                UIPasteboard.general.string = Links.pcDownload
+                                withAnimation { copied = true }
+                            }
+                        }
+                        step(2, "Sign in",
+                             "Open Tailscale from the tray at the bottom-right of the taskbar (near the clock) and sign in. Pick an account you can also use on your phone: Google, Microsoft, Apple or GitHub.")
+                        step(3, "Keep it running",
+                             "Click the Tailscale tray icon → Preferences and turn on \"Run unattended\", so Tailscale stays connected after a restart.")
+                        step(4, "Note your PC's address",
+                             "Click the tray icon again. Under \"This device\" you'll see your PC's name and an address starting with 100. You'll type one of these into Exfil.")
+                    }
+                    part("ON YOUR IPHONE", symbol: "iphone") {
+                        step(5, "Get the Tailscale app",
+                             "Install Tailscale from the App Store.") {
+                            pillButton("OPEN THE APP STORE", symbol: "arrow.down.app") {
+                                UIApplication.shared.open(Links.appStore)
+                            }
+                        }
+                        step(6, "Sign in with the same account",
+                             "Open Tailscale and sign in with the same account you used on the PC. When iOS asks to add a VPN configuration, tap Allow.")
+                        step(7, "Turn it on",
+                             "Flip the switch at the top to Connected. Your PC should appear in the list with its 100. address.")
+                    }
+                    part("IN EXFIL", symbol: "scope") {
+                        step(8, "Add your PC",
+                             "Tap Add my PC and type the PC's 100. address, or its Tailscale name (for example gaming-pc).") {
+                            pillButton("ADD MY PC", symbol: "plus", filled: true) {
+                                dismiss()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                                    NotificationCenter.default.post(name: ExfilShowAddPCNotification, object: nil)
+                                }
+                            }
+                        }
+                        step(9, "Pair if asked",
+                             "If Exfil shows a PIN, open Apollo's web page on the PC, go to PIN and enter it. If you already paired at home, Exfil knows it's the same PC.")
+                    }
+                    tips
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 28)
+                .padding(.bottom, 40)
+            }
+            VStack {
+                HStack {
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(GS.bone)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(Color.black.opacity(0.45)))
+                            .overlay(Circle().stroke(GS.khaki.opacity(0.28), lineWidth: 0.75))
+                    }
+                    .accessibilityLabel("Close")
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("PLAY AWAY\nFROM HOME")
+                .font(GS.din(34)).kerning(3)
+                .foregroundStyle(GS.bone)
+                .padding(.trailing, 56)
+            Text("Tailscale links your phone and PC privately, so Exfil can reach your PC from anywhere: on cellular, at a friend's or on hotel Wi-Fi. It's free for personal use and takes about 5 minutes.")
+                .font(.subheadline)
+                .foregroundStyle(GS.bone.opacity(0.75))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var tips: some View {
+        part("GOOD TO KNOW", symbol: "lightbulb") {
+            tip("Leave Tailscale switched on on your phone. It's fine at home too.")
+            tip("Your PC has to be on and awake, with Apollo running.")
+            tip("On cellular, if the stream stutters, set Settings → Connection → On cellular to Light.")
+            tip("PC shows as offline? Check that Tailscale on the PC says Connected and both devices use the same account.")
+        }
+    }
+
+    // MARK: - Building blocks
+
+    private func part<Content: View>(_ title: String, symbol: String,
+                                     @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(title, systemImage: symbol)
+                .font(GS.din(15)).kerning(2.2)
+                .foregroundStyle(GS.khaki)
+            VStack(alignment: .leading, spacing: 18) { content() }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(red: 0.84, green: 0.80, blue: 0.67).opacity(0.045)))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(GS.khaki.opacity(0.16), lineWidth: 0.75))
+        }
+    }
+
+    private func step(_ number: Int, _ title: String, _ detail: String) -> some View {
+        step(number, title, detail) { EmptyView() }
+    }
+
+    private func step<Extra: View>(_ number: Int, _ title: String, _ detail: String,
+                                   @ViewBuilder extra: () -> Extra) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(number)")
+                .font(GS.din(17))
+                .foregroundStyle(GS.ink)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(GS.khaki))
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title.uppercased())
+                    .font(GS.din(18))
+                    .foregroundStyle(GS.bone)
+                Text(detail)
+                    .font(.subheadline)
+                    .foregroundStyle(GS.bone.opacity(0.72))
+                    .fixedSize(horizontal: false, vertical: true)
+                extra()
+            }
+        }
+    }
+
+    private func tip(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Circle().fill(GS.khaki).frame(width: 5, height: 5).padding(.top, 7)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(GS.bone.opacity(0.72))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func pillButton(_ title: String, symbol: String, filled: Bool = false,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(GS.din(16)).kerning(1.2)
+                .foregroundStyle(filled ? GS.ink : GS.khaki)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Capsule().fill(filled ? GS.khaki : GS.khaki.opacity(0.10)))
+                .overlay(Capsule().stroke(GS.khaki.opacity(filled ? 0 : 0.45), lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 4)
+    }
+}
