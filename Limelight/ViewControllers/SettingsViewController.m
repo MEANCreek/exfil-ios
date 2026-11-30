@@ -749,7 +749,7 @@ BOOL isCustomResolution(CGSize res) {
 #if !TARGET_OS_TV
 - (CGSize) exfilScreenStreamSize {
     UIWindow* window = self.view.window ?: UIApplication.sharedApplication.windows.firstObject;
-    return [Utils streamSizeForBounds:window.bounds.size scale:window.screen.scale];
+    return [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale];
 }
 #endif
 
@@ -879,6 +879,10 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSection:@"COMBAT CONTROLS"],
         _exfilLookLabel, look,
         [self exfilEditCombatButton],
+        [self exfilSection:@"PORTRAIT BUTTONS"],
+        [self exfilHeading:@"BUTTONS UNDER THE STREAM IN PORTRAIT"],
+        [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPortraitTrayEnabled] ? 1 : 0 action:@selector(exfilPortraitTrayChanged:)],
+        [self exfilCardButton:@"RESET PORTRAIT BUTTONS" symbol:@"arrow.counterclockwise" action:@selector(exfilResetPortraitTapped)],
         [self exfilSection:@"BLUETOOTH CONTROLLER"],
         [self exfilHeading:@"CONTROLLER PLAYS AS"],
         [self exfilSegments:@[@"Mouse & keyboard", @"Gamepad"] selected:[ExfilGamepad enabled] ? 0 : 1 action:@selector(exfilPadModeChanged:)],
@@ -929,6 +933,25 @@ BOOL isCustomResolution(CGSize res) {
 
 - (UIButton*) exfilEditCombatButton {
     return [self exfilCardButton:@"EDIT BUTTONS, KEYS & LAYOUT" symbol:@"slider.horizontal.3" action:@selector(exfilEditCombatTapped)];
+}
+
+- (void) exfilPortraitTrayChanged:(UISegmentedControl*)control {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [Utils setExfilPortraitTrayEnabled:control.selectedSegmentIndex == 1];
+    [self updateExfilResolutionRow];
+}
+
+- (void) exfilResetPortraitTapped {
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Reset portrait buttons?"
+                                                                   message:@"Back to TAB, ESC, CTRL, SHIFT and F, at the standard size."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* a) {
+        [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"ExfilPortraitButtons"];
+        [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"ExfilPortraitTrayHeight"];
+        [self updateExfilResolutionRow];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (UIButton*) exfilRemotePlayButton {

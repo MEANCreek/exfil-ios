@@ -270,6 +270,22 @@ static id ExfilDefault(NSString* key, id fallback) {
 + (void) setExfilPointerAcceleration:(BOOL)on { [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"ExfilPointerAcceleration"]; }
 + (NSInteger) exfilScrollSpeedIndex { return MIN(MAX([ExfilDefault(@"ExfilScrollSpeedIndex", @1) integerValue], 0), 3); }
 + (void) setExfilScrollSpeedIndex:(NSInteger)index { [[NSUserDefaults standardUserDefaults] setInteger:index forKey:@"ExfilScrollSpeedIndex"]; }
++ (BOOL) exfilPortraitTrayEnabled { return [ExfilDefault(@"ExfilPortraitTray", @YES) boolValue]; }
++ (void) setExfilPortraitTrayEnabled:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPortraitTray"]; }
++ (CGFloat) exfilPortraitTrayHeight { return [ExfilDefault(@"ExfilPortraitTrayHeight", @88.0) doubleValue]; }
++ (void) setExfilPortraitTrayHeight:(CGFloat)value { [[NSUserDefaults standardUserDefaults] setDouble:value forKey:@"ExfilPortraitTrayHeight"]; }
++ (CGFloat) exfilPortraitTrayHeightForScreenHeight:(CGFloat)screenHeight {
+    // At least one row of buttons, at most half the screen
+    return MIN(MAX([self exfilPortraitTrayHeight], 78), MAX(78, screenHeight * 0.5));
+}
++ (CGSize) exfilStreamAreaForWindowSize:(CGSize)size safeBottom:(CGFloat)safeBottom {
+#if !TARGET_OS_TV
+    if (size.height > size.width && [self exfilPortraitTrayEnabled]) {
+        size.height -= [self exfilPortraitTrayHeightForScreenHeight:size.height] + safeBottom;
+    }
+#endif
+    return size;
+}
 + (NSInteger) exfilConnectionMonitor { return MIN(MAX([ExfilDefault(@"ExfilConnectionMonitor", @1) integerValue], 0), 2); }
 + (void) setExfilConnectionMonitor:(NSInteger)mode { [[NSUserDefaults standardUserDefaults] setInteger:mode forKey:@"ExfilConnectionMonitor"]; }
 + (BOOL) exfilHapticsEnabled { return [ExfilDefault(@"ExfilHaptics", @YES) boolValue]; }

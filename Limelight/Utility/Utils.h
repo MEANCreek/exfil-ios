@@ -71,6 +71,14 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (void) exfilStartNetworkMonitor;
 + (BOOL) exfilOnCellular;
 + (NSInteger) exfilCellularMode;          // 0 = full quality, 1 = balanced, 2 = light; default 1
+// Portrait buttons: a tray of bindable buttons under the stream in portrait
++ (BOOL) exfilPortraitTrayEnabled;         // default YES
++ (void) setExfilPortraitTrayEnabled:(BOOL)value;
++ (CGFloat) exfilPortraitTrayHeight;       // height of the button area (excluding the home-indicator inset)
++ (void) setExfilPortraitTrayHeight:(CGFloat)value;
++ (CGFloat) exfilPortraitTrayHeightForScreenHeight:(CGFloat)screenHeight; // clamped to fit
+/// The part of the window the stream picture gets: all of it, minus the tray in portrait
++ (CGSize) exfilStreamAreaForWindowSize:(CGSize)size safeBottom:(CGFloat)safeBottom;
 + (void) setExfilCellularMode:(NSInteger)mode;
 + (int) exfilCellularBitrateKbps;         // cap for the current mode (0 = no cap)
 + (BOOL) exfilCellularActive;             // on cellular and a lighter mode is chosen

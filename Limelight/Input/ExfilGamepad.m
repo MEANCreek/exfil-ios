@@ -16,6 +16,7 @@ NSString* ExfilKeyName(int vk) {
     switch (vk) {
         case 0x20: return @"SPACE"; case 0x09: return @"TAB"; case 0x1B: return @"ESC";
         case 0x0D: return @"ENTER"; case 0xC0: return @"`"; case 0x14: return @"CAPS";
+        case 0xA0: return @"SHIFT"; case 0xA2: return @"CTRL"; case 0xA4: return @"ALT";
         default: return [NSString stringWithFormat:@"0x%02X", vk];
     }
 }
@@ -34,7 +35,8 @@ int ExfilParseKeyName(NSString* raw) {
         if (n >= 1 && n <= 12) return 0x6F + n;
     }
     NSDictionary* names = @{ @"SPACE": @0x20, @"TAB": @0x09, @"ESC": @0x1B, @"ESCAPE": @0x1B,
-                             @"ENTER": @0x0D, @"RETURN": @0x0D, @"CAPS": @0x14, @"CAPSLOCK": @0x14 };
+                             @"ENTER": @0x0D, @"RETURN": @0x0D, @"CAPS": @0x14, @"CAPSLOCK": @0x14,
+                             @"SHIFT": @0xA0, @"CTRL": @0xA2, @"CONTROL": @0xA2, @"ALT": @0xA4 };
     return [names[s] intValue];
 }
 

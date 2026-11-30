@@ -35,6 +35,16 @@
 - (CGRect) tabButtonFrame;                                // in the overlay's coordinates
 @end
 
+@interface ExfilPortraitTray : UIView
+@property (nonatomic, weak) UIViewController* host;
+@property (nonatomic, copy) void (^onToast)(NSString* text);
+@property (nonatomic, copy) void (^onDragHeight)(CGFloat height);  // while dragging the bar
+@property (nonatomic, copy) void (^onDragEnded)(CGFloat height);
+@property (nonatomic) CGFloat bottomInset;                         // home-indicator space under the buttons
+- (void) reloadButtons;
+- (void) releaseAll;
+@end
+
 @interface ExfilScrollStrip : UIView
 @property (nonatomic, copy) void (^onInteraction)(void);
 @property (nonatomic, readonly) BOOL isTracking;
@@ -1126,7 +1136,7 @@ static void ExfilPresent(UIViewController* host, UIViewController* vc, int attem
 static void ExfilAskKey(UIViewController* host, int mods, NSString* name, void (^done)(NSDictionary*), void (^toast)(NSString*)) {
     NSString* prefix = (mods & MODIFIER_ALT) ? @"Alt + " : (mods & MODIFIER_CTRL) ? @"Ctrl + " : (mods & MODIFIER_SHIFT) ? @"Shift + " : @"";
     UIAlertController* alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"%@%@", prefix, name]
-                                                                   message:@"Type a letter or number, or a key name: SPACE, TAB, ESC, ENTER, CAPS, F1–F12."
+                                                                   message:@"Type a letter or number, or a key name: SPACE, TAB, ESC, ENTER, CTRL, SHIFT, ALT, CAPS, F1–F12."
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
         field.placeholder = @"e.g. B, 4, F5, SPACE";
@@ -1479,6 +1489,414 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 @end
 #endif
 
+#pragma mark - Exfil portrait buttons
+//
+// In portrait, a tray under the stream holds a few buttons you choose
+// (TAB, ESC, CTRL...), not the full combat controls. Each is bound like a
+// combat button and is held down for as long as you touch it, so CTRL or
+// SHIFT can be held while you click in the stream. The bar on top resizes
+// the tray (and with it the stream above).
+
+static NSString* const kExfilPortraitKey = @"ExfilPortraitButtons";
+
+static NSDictionary* ExfilKeyBinding(int vk) { return @{ @"type": @"key", @"vk": @(vk), @"mods": @0 }; }
+
+static NSArray<NSDictionary*>* ExfilPortraitButtons(void) {
+    NSArray* saved = [[NSUserDefaults standardUserDefaults] arrayForKey:kExfilPortraitKey];
+    if (saved != nil) return saved;
+    return @[
+        @{ @"id": @"tab", @"label": @"TAB", @"binding": ExfilKeyBinding(0x09) },
+        @{ @"id": @"esc", @"label": @"ESC", @"binding": ExfilKeyBinding(0x1B) },
+        @{ @"id": @"ctrl", @"label": @"CTRL", @"binding": ExfilKeyBinding(0xA2) },
+        @{ @"id": @"shift", @"label": @"SHIFT", @"binding": ExfilKeyBinding(0xA0) },
+        @{ @"id": @"f", @"label": @"F", @"binding": ExfilKeyBinding(0x46) },
+    ];
+}
+
+static void ExfilSavePortraitButtons(NSArray<NSDictionary*>* list) {
+    [[NSUserDefaults standardUserDefaults] setObject:list forKey:kExfilPortraitKey];
+}
+
+static const CGFloat kExfilTrayHandle = 28;
+
+@implementation ExfilPortraitTray {
+    UIView* _grip;
+    UIButton* _editButton;
+    UIScrollView* _scroll;
+    NSMutableArray<UIButton*>* _buttons;
+    UIButton* _addButton;
+    BOOL _editing;
+    NSMutableDictionary<NSNumber*, NSDictionary*>* _held; // button index -> binding being held
+    CGFloat _dragStart;
+}
+
+- (instancetype) initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = [UIColor colorWithRed:0.07 green:0.075 blue:0.06 alpha:0.97];
+        _held = [NSMutableDictionary dictionary];
+        _buttons = [NSMutableArray array];
+
+        UIView* line = [[UIView alloc] init];
+        line.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.28];
+        line.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        line.frame = CGRectMake(0, 0, frame.size.width, 0.75);
+        [self addSubview:line];
+
+        // The bar on top: drag it to give the stream more or less room
+        UIView* handle = [[UIView alloc] init];
+        handle.tag = 1;
+        [self addSubview:handle];
+        _grip = [[UIView alloc] init];
+        _grip.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.55];
+        _grip.layer.cornerRadius = 2.5;
+        _grip.userInteractionEnabled = NO;
+        [handle addSubview:_grip];
+        [handle addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragged:)]];
+        handle.accessibilityLabel = @"Drag to resize the stream";
+
+        _editButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _editButton.tintColor = [Utils exfilKhaki];
+        [_editButton addTarget:self action:@selector(toggleEditing) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_editButton];
+        [self updateEditButton];
+
+        _scroll = [[UIScrollView alloc] init];
+        _scroll.showsHorizontalScrollIndicator = NO;
+        _scroll.alwaysBounceVertical = NO;
+        _scroll.delaysContentTouches = NO;
+        [self addSubview:_scroll];
+
+        _addButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        [_addButton setImage:[UIImage systemImageNamed:@"plus" withConfiguration:ExfilSymbolConfig(17)] forState:UIControlStateNormal];
+        _addButton.tintColor = [Utils exfilKhaki];
+        _addButton.layer.cornerRadius = 12;
+        _addButton.layer.cornerCurve = kCACornerCurveContinuous;
+        _addButton.layer.borderWidth = 1;
+        _addButton.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.45].CGColor;
+        _addButton.accessibilityLabel = @"Add a button";
+        [_addButton addTarget:self action:@selector(addTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_scroll addSubview:_addButton];
+
+        [self reloadButtons];
+    }
+    return self;
+}
+
+- (void) updateEditButton {
+    NSString* title = _editing ? @"DONE" : @"EDIT";
+    UIButtonConfiguration* config = [UIButtonConfiguration plainButtonConfiguration];
+    config.image = _editing ? nil : [UIImage systemImageNamed:@"pencil" withConfiguration:ExfilSymbolConfig(12)];
+    config.imagePadding = 5;
+    config.contentInsets = NSDirectionalEdgeInsetsMake(4, 10, 4, 12);
+    config.baseForegroundColor = [Utils exfilKhaki];
+    config.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:15], NSKernAttributeName: @1.5 }];
+    _editButton.configuration = config;
+    _editButton.accessibilityLabel = _editing ? @"Done editing buttons" : @"Edit buttons";
+}
+
+- (void) toggleEditing {
+    [self releaseAll];
+    _editing = !_editing;
+    [self updateEditButton];
+    [self reloadButtons];
+    if (self.onToast) self.onToast(_editing ? @"TAP A BUTTON TO CHANGE IT" : @"BUTTONS SAVED");
+}
+
+- (UIButton*) makeButtonForItem:(NSDictionary*)item index:(NSInteger)index {
+    UIButton* b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.tag = index;
+    NSString* label = item[@"label"] ?: @"BTN";
+    NSString* bound = ExfilBindingLabel(item[@"binding"]);
+    NSMutableAttributedString* title = [[NSMutableAttributedString alloc] initWithString:label attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:20], NSKernAttributeName: @1.2,
+        NSForegroundColorAttributeName: [Utils exfilBone] }];
+    if (_editing || ![bound isEqualToString:label]) {
+        [title appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n" stringByAppendingString:bound] attributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold],
+            NSForegroundColorAttributeName: [[Utils exfilKhaki] colorWithAlphaComponent:0.8] }]];
+    }
+    b.titleLabel.numberOfLines = 2;
+    b.titleLabel.textAlignment = NSTextAlignmentCenter;
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.6;
+    [b setAttributedTitle:title forState:UIControlStateNormal];
+    b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
+    b.layer.cornerRadius = 12;
+    b.layer.cornerCurve = kCACornerCurveContinuous;
+    b.layer.borderWidth = 0.75;
+    b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:_editing ? 0.7 : 0.3].CGColor;
+    b.accessibilityLabel = [NSString stringWithFormat:@"%@, presses %@", label, bound];
+    if (_editing) {
+        [b addTarget:self action:@selector(editTapped:) forControlEvents:UIControlEventTouchUpInside];
+    } else {
+        [b addTarget:self action:@selector(pressDown:) forControlEvents:UIControlEventTouchDown];
+        [b addTarget:self action:@selector(pressUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    }
+    return b;
+}
+
+- (void) reloadButtons {
+    [self releaseAll];
+    for (UIButton* b in _buttons) [b removeFromSuperview];
+    [_buttons removeAllObjects];
+    NSArray* list = ExfilPortraitButtons();
+    for (NSInteger i = 0; i < (NSInteger)list.count; i++) {
+        UIButton* b = [self makeButtonForItem:list[i] index:i];
+        [_scroll addSubview:b];
+        [_buttons addObject:b];
+    }
+    _addButton.hidden = !(_editing || list.count == 0);
+    [self setNeedsLayout];
+}
+
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    UIView* handle = [self viewWithTag:1];
+    handle.frame = CGRectMake(0, 0, w, kExfilTrayHandle);
+    _grip.frame = CGRectMake((w - 40) / 2, 10, 40, 5);
+    CGSize editSize = [_editButton sizeThatFits:CGSizeMake(200, kExfilTrayHandle)];
+    _editButton.frame = CGRectMake(w - editSize.width - 6, (kExfilTrayHandle - editSize.height) / 2 + 1, editSize.width, editSize.height);
+
+    CGFloat areaH = MAX(0, self.bounds.size.height - kExfilTrayHandle - self.bottomInset);
+    _scroll.frame = CGRectMake(0, kExfilTrayHandle, w, areaH);
+
+    const CGFloat pad = 12, gap = 8, minW = 74;
+    NSInteger cols = MAX(3, (NSInteger)floor((w - 2 * pad + gap) / (minW + gap)));
+    CGFloat bw = floor((w - 2 * pad - (cols - 1) * gap) / cols);
+    NSMutableArray<UIView*>* tiles = [_buttons mutableCopy];
+    if (!_addButton.hidden) [tiles addObject:_addButton];
+    NSInteger rows = MAX(1, (NSInteger)(tiles.count + cols - 1) / cols);
+    // Taller tray, bigger buttons (up to 72 high); any space left over is split evenly
+    CGFloat bh = MIN(MAX(floor((areaH - 10 - (rows - 1) * gap) / rows), 44), 72);
+    CGFloat used = rows * bh + (rows - 1) * gap;
+    CGFloat top = MAX(2, floor((areaH - used) / 2) - 2);
+    bw = MIN(bw, 130); // wide screens (iPad): keep buttons key-sized
+    for (NSInteger i = 0; i < (NSInteger)tiles.count; i++) {
+        NSInteger r = i / cols, c = i % cols;
+        // Center each row, so a short row isn't stuck to the left
+        NSInteger inRow = MIN(cols, (NSInteger)tiles.count - r * cols);
+        CGFloat rowW = inRow * bw + (inRow - 1) * gap;
+        CGFloat left = floor((w - rowW) / 2);
+        tiles[i].frame = CGRectMake(left + c * (bw + gap), top + r * (bh + gap), bw, bh);
+    }
+    _scroll.contentSize = CGSizeMake(w, top + used + 8);
+}
+
+#pragma mark Pressing
+
+- (void) pressDown:(UIButton*)b {
+    NSArray* list = ExfilPortraitButtons();
+    if (b.tag >= (NSInteger)list.count) return;
+    NSDictionary* binding = list[b.tag][@"binding"];
+    if (binding == nil) {
+        if (self.onToast) self.onToast(@"NOT SET · TAP EDIT TO CHOOSE A KEY");
+        return;
+    }
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    b.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35];
+    NSString* type = binding[@"type"];
+    if ([type isEqualToString:@"key"]) {
+        short vk = [binding[@"vk"] shortValue];
+        char mods = (char)[binding[@"mods"] intValue];
+        if (mods & MODIFIER_ALT) LiSendKeyboardEvent(0xA4, KEY_ACTION_DOWN, 0);
+        if (mods & MODIFIER_CTRL) LiSendKeyboardEvent(0xA2, KEY_ACTION_DOWN, 0);
+        if (mods & MODIFIER_SHIFT) LiSendKeyboardEvent(0xA0, KEY_ACTION_DOWN, 0);
+        LiSendKeyboardEvent(vk, KEY_ACTION_DOWN, mods);
+        _held[@(b.tag)] = binding;
+    } else if ([type isEqualToString:@"lmb"] || [type isEqualToString:@"rmb"]) {
+        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, [type isEqualToString:@"lmb"] ? BUTTON_LEFT : BUTTON_RIGHT);
+        _held[@(b.tag)] = binding;
+    } else {
+        ExfilPerformBinding(binding); // wheel, middle click: one shot
+    }
+}
+
+- (void) releaseBinding:(NSDictionary*)binding {
+    NSString* type = binding[@"type"];
+    if ([type isEqualToString:@"key"]) {
+        short vk = [binding[@"vk"] shortValue];
+        char mods = (char)[binding[@"mods"] intValue];
+        LiSendKeyboardEvent(vk, KEY_ACTION_UP, mods);
+        if (mods & MODIFIER_SHIFT) LiSendKeyboardEvent(0xA0, KEY_ACTION_UP, 0);
+        if (mods & MODIFIER_CTRL) LiSendKeyboardEvent(0xA2, KEY_ACTION_UP, 0);
+        if (mods & MODIFIER_ALT) LiSendKeyboardEvent(0xA4, KEY_ACTION_UP, 0);
+    } else if ([type isEqualToString:@"lmb"] || [type isEqualToString:@"rmb"]) {
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, [type isEqualToString:@"lmb"] ? BUTTON_LEFT : BUTTON_RIGHT);
+    }
+}
+
+- (void) pressUp:(UIButton*)b {
+    b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
+    NSDictionary* binding = _held[@(b.tag)];
+    if (binding == nil) return;
+    [_held removeObjectForKey:@(b.tag)];
+    [self releaseBinding:binding];
+}
+
+- (void) releaseAll {
+    for (NSNumber* i in _held.allKeys) {
+        [self releaseBinding:_held[i]];
+        if (i.integerValue < (NSInteger)_buttons.count) _buttons[i.integerValue].backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
+    }
+    [_held removeAllObjects];
+}
+
+#pragma mark Resizing
+
+- (void) dragged:(UIPanGestureRecognizer*)pan {
+    CGFloat maxH = MAX(78, self.superview.bounds.size.height * 0.5);
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        _dragStart = self.bounds.size.height - self.bottomInset;
+        _grip.backgroundColor = [Utils exfilKhaki];
+    }
+    CGFloat h = MIN(MAX(_dragStart - [pan translationInView:self.superview].y, 78), maxH);
+    if (pan.state == UIGestureRecognizerStateChanged) {
+        if (self.onDragHeight) self.onDragHeight(h);
+    } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        _grip.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.55];
+        if (self.onDragEnded) self.onDragEnded(h);
+    }
+}
+
+#pragma mark Editing
+
+- (void) presentSheet:(UIAlertController*)sheet from:(UIView*)source {
+    UIViewController* host = self.host;
+    if (host == nil) return;
+    sheet.popoverPresentationController.sourceView = source;
+    sheet.popoverPresentationController.sourceRect = source.bounds;
+    ExfilPresent(host, sheet, 0);
+}
+
+- (void) setBinding:(NSDictionary*)binding atIndex:(NSInteger)index {
+    NSMutableArray* list = [ExfilPortraitButtons() mutableCopy];
+    if (index >= (NSInteger)list.count) return;
+    NSMutableDictionary* item = [list[index] mutableCopy];
+    item[@"binding"] = binding;
+    list[index] = item;
+    ExfilSavePortraitButtons(list);
+    [self reloadButtons];
+    if (self.onToast) self.onToast([NSString stringWithFormat:@"%@ → %@", item[@"label"], ExfilBindingLabel(binding)]);
+}
+
+- (void) pickBindingForIndex:(NSInteger)index from:(UIView*)source {
+    NSArray* list = ExfilPortraitButtons();
+    if (index >= (NSInteger)list.count) return;
+    NSString* name = list[index][@"label"];
+    UIAlertController* sheet = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"%@ PRESSES…", name]
+                                                                   message:@"Keys are held for as long as you touch the button."
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    void (^save)(NSDictionary*) = ^(NSDictionary* b) { [weakSelf setBinding:b atIndex:index]; };
+    void (^askKey)(int) = ^(int mods) {
+        if (weakSelf.host) ExfilAskKey(weakSelf.host, mods, name, save, weakSelf.onToast);
+    };
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(0); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Ctrl + key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(MODIFIER_CTRL); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Shift + key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(MODIFIER_SHIFT); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Alt + key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(MODIFIER_ALT); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Hold Ctrl" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(ExfilKeyBinding(0xA2)); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Hold Shift" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(ExfilKeyBinding(0xA0)); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Hold Alt" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(ExfilKeyBinding(0xA4)); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Left click" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"lmb" }); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Right click" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"rmb" }); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Middle click" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"mmb" }); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Mouse wheel up" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"wheelUp" }); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Mouse wheel down" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"wheelDown" }); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentSheet:sheet from:source];
+}
+
+- (void) askName:(NSString*)title current:(NSString*)current done:(void (^)(NSString*))done {
+    UIViewController* host = self.host;
+    if (host == nil) return;
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:@"A short name, up to 6 letters, e.g. TAB, ESC, CTRL, MAP."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
+        field.text = current;
+        field.placeholder = @"NAME";
+        field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:current ? @"Save" : @"Next" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        NSString* label = [[alert.textFields.firstObject.text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] uppercaseString];
+        if (label.length == 0) label = @"BTN";
+        if (label.length > 6) label = [label substringToIndex:6];
+        done(label);
+    }]];
+    ExfilPresent(host, alert, 0);
+}
+
+- (void) addTapped {
+    __weak typeof(self) weakSelf = self;
+    [self askName:@"NEW BUTTON" current:nil done:^(NSString* label) {
+        NSMutableArray* list = [ExfilPortraitButtons() mutableCopy];
+        [list addObject:@{ @"id": NSUUID.UUID.UUIDString, @"label": label }];
+        ExfilSavePortraitButtons(list);
+        [weakSelf reloadButtons];
+        [weakSelf layoutIfNeeded];
+        // Straight on to choosing what it presses
+        typeof(self) me = weakSelf;
+        UIButton* added = me ? me->_buttons.lastObject : nil;
+        if (added) [me pickBindingForIndex:list.count - 1 from:added];
+    }];
+}
+
+- (void) moveIndex:(NSInteger)index by:(NSInteger)delta {
+    NSMutableArray* list = [ExfilPortraitButtons() mutableCopy];
+    NSInteger to = index + delta;
+    if (index < 0 || to < 0 || index >= (NSInteger)list.count || to >= (NSInteger)list.count) return;
+    [list exchangeObjectAtIndex:index withObjectAtIndex:to];
+    ExfilSavePortraitButtons(list);
+    [self reloadButtons];
+}
+
+- (void) editTapped:(UIButton*)b {
+    NSInteger index = b.tag;
+    NSArray* list = ExfilPortraitButtons();
+    if (index >= (NSInteger)list.count) return;
+    NSDictionary* item = list[index];
+    UIAlertController* sheet = [UIAlertController alertControllerWithTitle:item[@"label"]
+                                                                   message:[@"Presses " stringByAppendingString:ExfilBindingLabel(item[@"binding"])]
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    __weak UIButton* weakButton = b;
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Change what it presses…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        [weakSelf pickBindingForIndex:index from:weakButton ?: weakSelf];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Rename…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        [weakSelf askName:@"RENAME BUTTON" current:item[@"label"] done:^(NSString* label) {
+            NSMutableArray* all = [ExfilPortraitButtons() mutableCopy];
+            if (index >= (NSInteger)all.count) return;
+            NSMutableDictionary* changed = [all[index] mutableCopy];
+            changed[@"label"] = label;
+            all[index] = changed;
+            ExfilSavePortraitButtons(all);
+            [weakSelf reloadButtons];
+        }];
+    }]];
+    if (index > 0) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Move earlier" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { [weakSelf moveIndex:index by:-1]; }]];
+    }
+    if (index < (NSInteger)list.count - 1) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Move later" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { [weakSelf moveIndex:index by:1]; }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Delete" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* a) {
+        NSMutableArray* all = [ExfilPortraitButtons() mutableCopy];
+        if (index < (NSInteger)all.count) [all removeObjectAtIndex:index];
+        ExfilSavePortraitButtons(all);
+        [weakSelf reloadButtons];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentSheet:sheet from:b];
+}
+
+@end
+
 @implementation StreamFrameViewController {
     ControllerSupport *_controllerSupport;
     StreamManager *_streamMan;
@@ -1522,6 +1940,10 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
     BOOL _exfilInventory;          // combat controls set aside while the inventory is open
     UIView *_exfilBackToCombat;     // the TAB button kept on screen while the inventory is open
     NSLayoutConstraint *_exfilStripCenterY;
+    ExfilPortraitTray *_exfilTray;             // portrait buttons under the stream
+    UILayoutGuide *_exfilStreamGuide;          // the part of the screen the stream picture gets
+    NSLayoutConstraint *_exfilStreamGuideBottom;
+    CGFloat _exfilTrayLiveHeight;              // while the bar is being dragged, else 0
 #endif
     NSTimer *_resizeTimer;
 
@@ -1554,6 +1976,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 
 - (void)viewDidLoad
 {
+
 
 
 
@@ -1598,7 +2021,8 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
     _controllerSupport = [[ControllerSupport alloc] initWithConfig:self.streamConfig delegate:self];
     _inactivityTimer = nil;
     
-    _streamView = [[StreamView alloc] initWithFrame:self.view.frame];
+    CGRect streamRect = [self exfilStreamRect];
+    _streamView = [[StreamView alloc] initWithFrame:_settings.absoluteTouchMode ? (CGRect){CGPointZero, streamRect.size} : streamRect];
     [_streamView setupStreamView:_controllerSupport interactionDelegate:self config:self.streamConfig];
     
 #if TARGET_OS_TV
@@ -1679,7 +2103,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
     
     // Only enable scroll and zoom in absolute touch mode
     if (_settings.absoluteTouchMode) {
-        _scrollView = [[UIScrollView alloc] initWithFrame:self.view.frame];
+        _scrollView = [[UIScrollView alloc] initWithFrame:streamRect];
 #if !TARGET_OS_TV
         [_scrollView.panGestureRecognizer setMinimumNumberOfTouches:2];
 #endif
@@ -1712,6 +2136,9 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 - (void)willMoveToParentViewController:(UIViewController *)parent {
     // Only cleanup when we're being destroyed
     if (parent == nil) {
+#if !TARGET_OS_TV
+        [_exfilTray releaseAll];
+#endif
         [_controllerSupport cleanup];
         [UIApplication sharedApplication].idleTimerDisabled = NO;
         [_streamMan stopStream];
@@ -1823,6 +2250,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 #if !TARGET_OS_TV
     // Never leave a key or mouse button held while the app isn't in front
     [_exfilCombat releaseAll];
+    [_exfilTray releaseAll];
 #endif
     if (_inactivityTimer != nil) {
         [_inactivityTimer invalidate];
@@ -1938,6 +2366,42 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 - (void) addExfilControls {
     UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
 
+    // The stream's part of the screen: everything above the portrait tray
+    _exfilStreamGuide = [[UILayoutGuide alloc] init];
+    [self.view addLayoutGuide:_exfilStreamGuide];
+    _exfilStreamGuideBottom = [_exfilStreamGuide.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor];
+    [NSLayoutConstraint activateConstraints:@[
+        [_exfilStreamGuide.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [_exfilStreamGuide.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [_exfilStreamGuide.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        _exfilStreamGuideBottom,
+    ]];
+
+    // Portrait buttons
+    _exfilTray = [[ExfilPortraitTray alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 150)];
+    _exfilTray.host = self;
+    __weak typeof(self) weakTraySelf = self;
+    _exfilTray.onToast = ^(NSString* text) { [weakTraySelf showExfilToast:text]; };
+    _exfilTray.onDragHeight = ^(CGFloat h) {
+        typeof(self) me = weakTraySelf;
+        if (me == nil) return;
+        me->_exfilTrayLiveHeight = h;
+        [me layoutExfilTray];
+    };
+    _exfilTray.onDragEnded = ^(CGFloat h) {
+        typeof(self) me = weakTraySelf;
+        if (me == nil) return;
+        me->_exfilTrayLiveHeight = 0;
+        BOOL changed = fabs(h - [Utils exfilPortraitTrayHeightForScreenHeight:me.view.bounds.size.height]) > 4;
+        [Utils setExfilPortraitTrayHeight:h];
+        [me layoutExfilTray];
+        if (changed) {
+            [me showExfilToast:@"RESIZING STREAM"];
+            [me scheduleResizeCheck];
+        }
+    };
+    [self.view addSubview:_exfilTray];
+
     // Dock along the bottom: keyboard | touch / trackpad | hide, disconnect
     UIVisualEffectView* dock = ExfilGlassView(28);
     _exfilTouchButton = [self exfilButtonWithSymbol:@"hand.point.up.left" label:@"Touchscreen mode" action:@selector(exfilTouchTapped)];
@@ -1981,8 +2445,12 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
         [row.leadingAnchor constraintEqualToAnchor:dock.contentView.leadingAnchor constant:10],
         [row.trailingAnchor constraintEqualToAnchor:dock.contentView.trailingAnchor constant:-10],
         [dock.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
-        [dock.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-10],
+        [dock.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-10],
     ]];
+    // Sit just above the portrait tray when it's showing
+    NSLayoutConstraint* dockOnStream = [dock.bottomAnchor constraintEqualToAnchor:_exfilStreamGuide.bottomAnchor constant:-10];
+    dockOnStream.priority = UILayoutPriorityDefaultHigh;
+    dockOnStream.active = YES;
     _exfilDock = dock;
     UISwipeGestureRecognizer* swipeDown = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(exfilHideTapped)];
     swipeDown.direction = UISwipeGestureRecognizerDirectionDown;
@@ -1996,7 +2464,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
     [self.view addSubview:_exfilScrollStrip];
     [NSLayoutConstraint activateConstraints:@[
         [_exfilScrollStrip.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-10],
-        (_exfilStripCenterY = [_exfilScrollStrip.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor constant:-30]),
+        (_exfilStripCenterY = [_exfilScrollStrip.centerYAnchor constraintEqualToAnchor:_exfilStreamGuide.centerYAnchor constant:-30]),
         [_exfilScrollStrip.widthAnchor constraintEqualToConstant:48],
         [_exfilScrollStrip.heightAnchor constraintEqualToConstant:250],
     ]];
@@ -2019,8 +2487,11 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
         [grabber.widthAnchor constraintEqualToConstant:64],
         [grabber.heightAnchor constraintEqualToConstant:30],
         [grabber.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
-        [grabber.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-6],
+        [grabber.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-6],
     ]];
+    NSLayoutConstraint* grabberOnStream = [grabber.bottomAnchor constraintEqualToAnchor:_exfilStreamGuide.bottomAnchor constant:-6];
+    grabberOnStream.priority = UILayoutPriorityDefaultHigh;
+    grabberOnStream.active = YES;
     UISwipeGestureRecognizer* swipeUp = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(exfilShowTapped)];
     swipeUp.direction = UISwipeGestureRecognizerDirectionUp;
     [grabber addGestureRecognizer:swipeUp];
@@ -2189,6 +2660,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
     if (_exfilCombat != nil) [self.view bringSubviewToFront:_exfilCombat];
     [self.view bringSubviewToFront:_exfilHud];
     [self.view bringSubviewToFront:_exfilScrollStrip];
+    if (_exfilTray != nil) [self.view bringSubviewToFront:_exfilTray];
     [self.view bringSubviewToFront:_exfilDock];
     [self.view bringSubviewToFront:_exfilGrabber];
     [self.view bringSubviewToFront:_exfilToast];
@@ -2272,10 +2744,42 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 
 - (void) viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    [self layoutExfilTray];
     if (_exfilModeHighlight != nil) {
         [self applyExfilTouchMode:[_streamView isAbsoluteTouchMode] animated:NO];
         [self updateExfilCombatAvailability];
     }
+}
+
+#pragma mark - Exfil portrait tray
+
+- (BOOL) exfilTrayShownForSize:(CGSize)size {
+    return [Utils exfilPortraitTrayEnabled] && size.height > size.width;
+}
+
+- (CGFloat) exfilSafeBottom {
+    UIWindow* window = self.view.window ?: UIApplication.sharedApplication.windows.firstObject;
+    return window.safeAreaInsets.bottom;
+}
+
+/// Where the stream picture goes: the whole screen, or the part above the tray
+- (CGRect) exfilStreamRect {
+    CGSize size = self.view.bounds.size;
+    CGSize area = [Utils exfilStreamAreaForWindowSize:size safeBottom:[self exfilSafeBottom]];
+    return CGRectMake(0, 0, area.width, area.height);
+}
+
+- (void) layoutExfilTray {
+    if (_exfilTray == nil) return;
+    CGSize size = self.view.bounds.size;
+    BOOL shown = [self exfilTrayShownForSize:size];
+    CGFloat safeBottom = [self exfilSafeBottom];
+    CGFloat h = _exfilTrayLiveHeight > 0 ? _exfilTrayLiveHeight : [Utils exfilPortraitTrayHeightForScreenHeight:size.height];
+    if (!shown) [_exfilTray releaseAll];
+    _exfilTray.hidden = !shown;
+    _exfilTray.bottomInset = safeBottom;
+    _exfilTray.frame = CGRectMake(0, size.height - h - safeBottom, size.width, h + safeBottom);
+    _exfilStreamGuideBottom.constant = shown ? -(h + safeBottom) : 0;
 }
 
 #pragma mark - Exfil key binding picker
@@ -2565,9 +3069,6 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 }
 
 - (void)scheduleResizeCheck {
-    if (![Utils matchScreenEnabled]) {
-        return;
-    }
     // Wait for the fold or rotation to settle before reconnecting
     [_resizeTimer invalidate];
     _resizeTimer = [NSTimer scheduledTimerWithTimeInterval:0.8
@@ -2589,8 +3090,15 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
         return;
     }
 
-    CGSize want = [Utils streamSizeForBounds:window.bounds.size scale:window.screen.scale];
-    if ((int)want.width == self.streamConfig.width && (int)want.height == self.streamConfig.height) {
+    // Match the screen (minus the portrait tray), or keep the chosen
+    // resolution and only rebuild the picture for its new space
+    CGSize area = [Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom];
+    CGSize want = [Utils matchScreenEnabled]
+        ? [Utils streamSizeForBounds:area scale:window.screen.scale]
+        : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
+    CGRect have = _scrollView != nil ? _scrollView.frame : _streamView.frame;
+    if ((int)want.width == self.streamConfig.width && (int)want.height == self.streamConfig.height &&
+        CGSizeEqualToSize(have.size, [self exfilStreamRect].size)) {
         return;
     }
     [self restartStreamWithSize:want];
@@ -2636,13 +3144,13 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
         return;
     }
 
-    CGRect bounds = self.view.bounds;
-    _streamView = [[StreamView alloc] initWithFrame:bounds];
+    CGRect streamRect = [self exfilStreamRect];
+    _streamView = [[StreamView alloc] initWithFrame:_scrollView != nil ? (CGRect){CGPointZero, streamRect.size} : streamRect];
     [_streamView setupStreamView:_controllerSupport interactionDelegate:self config:self.streamConfig];
 
     if (_scrollView != nil) {
         [_scrollView setZoomScale:1.0f animated:NO];
-        _scrollView.frame = bounds;
+        _scrollView.frame = streamRect;
         [_scrollView addSubview:_streamView];
     }
     else {
