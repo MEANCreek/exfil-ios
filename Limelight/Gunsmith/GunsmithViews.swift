@@ -13,8 +13,8 @@ import CoreMotion
 // MARK: - Look
 
 enum GS {
-    static let khaki = Color(red: 0.77, green: 0.71, blue: 0.52)
-    static let bone = Color(red: 0.84, green: 0.80, blue: 0.67)
+    static let khaki = Color(red: 0.74, green: 0.69, blue: 0.54)
+    static let bone = Color(red: 0.82, green: 0.80, blue: 0.71)
     static let flare = Color(red: 0.47, green: 1.00, blue: 0.43)
     static let bad = Color(red: 0.95, green: 0.40, blue: 0.33)
     static let ink = Color(red: 0.08, green: 0.08, blue: 0.06)
@@ -24,18 +24,47 @@ enum GS {
     static func din(_ size: CGFloat) -> Font { .custom("DINCondensed-Bold", size: size) }
 
     static var background: some View {
-        LinearGradient(colors: [Color(red: 0.14, green: 0.15, blue: 0.11),
-                                Color(red: 0.07, green: 0.075, blue: 0.055),
-                                Color(red: 0.03, green: 0.03, blue: 0.025)],
-                       startPoint: .top, endPoint: .bottom)
-            .ignoresSafeArea()
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.10, green: 0.10, blue: 0.088),
+                                    Color(red: 0.055, green: 0.055, blue: 0.05),
+                                    Color(red: 0.025, green: 0.025, blue: 0.022)],
+                           startPoint: .top, endPoint: .bottom)
+            // Faint stash grid, like the rest of Exfil
+            Canvas { ctx, size in
+                var path = Path()
+                let cell: CGFloat = 34
+                var x: CGFloat = 0.5
+                while x < size.width { path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: size.height)); x += cell }
+                var y: CGFloat = 0.5
+                while y < size.height { path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: size.width, y: y)); y += cell }
+                ctx.stroke(path, with: .color(.white.opacity(0.035)), lineWidth: 1)
+            }
+        }
+        .ignoresSafeArea()
     }
+
+    static let corner: CGFloat = 3
 
     static func rubles(_ v: Int) -> String {
         let f = NumberFormatter()
         f.numberStyle = .decimal
         f.groupingSeparator = " "
         return "₽ " + (f.string(from: NSNumber(value: v)) ?? "\(v)")
+    }
+}
+
+/// Small L-shaped marks on each corner of a panel
+struct GSBrackets: Shape {
+    var length: CGFloat = 10
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let L = min(length, min(r.width, r.height) / 4), i: CGFloat = 0.75
+        let a = r.insetBy(dx: i, dy: i)
+        p.move(to: CGPoint(x: a.minX, y: a.minY + L)); p.addLine(to: CGPoint(x: a.minX, y: a.minY)); p.addLine(to: CGPoint(x: a.minX + L, y: a.minY))
+        p.move(to: CGPoint(x: a.maxX - L, y: a.minY)); p.addLine(to: CGPoint(x: a.maxX, y: a.minY)); p.addLine(to: CGPoint(x: a.maxX, y: a.minY + L))
+        p.move(to: CGPoint(x: a.maxX, y: a.maxY - L)); p.addLine(to: CGPoint(x: a.maxX, y: a.maxY)); p.addLine(to: CGPoint(x: a.maxX - L, y: a.maxY))
+        p.move(to: CGPoint(x: a.minX + L, y: a.maxY)); p.addLine(to: CGPoint(x: a.minX, y: a.maxY)); p.addLine(to: CGPoint(x: a.minX, y: a.maxY - L))
+        return p
     }
 }
 
@@ -51,8 +80,8 @@ struct GSIcon: View {
             }
         }
         .frame(width: size, height: size)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.35)))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(GS.line, lineWidth: 0.5))
+        .background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.black.opacity(0.35)))
+        .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke(GS.line, lineWidth: 0.5))
     }
 }
 
@@ -64,7 +93,7 @@ struct GSChip: View {
             .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
             .foregroundStyle(color)
             .padding(.horizontal, 7).padding(.vertical, 3)
-            .background(Capsule().fill(color.opacity(0.12)))
+            .background(RoundedRectangle(cornerRadius: 2).fill(color.opacity(0.12)))
     }
 }
 
@@ -146,7 +175,7 @@ struct GunHero: View {
                 .overlay(alignment: .bottomTrailing) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.caption.weight(.bold)).foregroundStyle(GS.khaki.opacity(0.7))
-                        .padding(8).background(Circle().fill(Color.black.opacity(0.35)))
+                        .padding(8).background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.black.opacity(0.35)))
                 }
             }
             .buttonStyle(.plain)
@@ -192,7 +221,7 @@ struct GSZoomViewer: View {
                 Spacer()
                 Button { dismiss() } label: {
                     Image(systemName: "xmark").font(.headline).foregroundStyle(GS.bone)
-                        .padding(12).background(Circle().fill(Color.white.opacity(0.1)))
+                        .padding(12).background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.white.opacity(0.1)))
                 }
             }
             .padding(.horizontal, 18).padding(.top, 8)
@@ -371,6 +400,7 @@ struct GunsmithHome: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .listStyle(.plain) // flat rows, no rounded group card
         .searchable(text: $search, prompt: "Search weapons or calibers")
     }
 
@@ -481,8 +511,9 @@ struct BuildEditor: View {
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(GS.card))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(GS.line, lineWidth: 0.5))
+                .background(RoundedRectangle(cornerRadius: GS.corner).fill(GS.card))
+                .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke(GS.line, lineWidth: 1))
+                .overlay(GSBrackets().stroke(GS.khaki.opacity(0.7), lineWidth: 1.5))
 
                 if let s = stats { StatsPanel(stats: s, factory: factory) }
 
@@ -504,8 +535,9 @@ struct BuildEditor: View {
                         if node.id != nodes.last?.id { Divider().overlay(GS.line).padding(.leading, CGFloat(node.depth) * 18 + 14) }
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(GS.card))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(GS.line, lineWidth: 0.5))
+                .background(RoundedRectangle(cornerRadius: GS.corner).fill(GS.card))
+                .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke(GS.line, lineWidth: 1))
+                .overlay(GSBrackets().stroke(GS.khaki.opacity(0.7), lineWidth: 1.5))
 
                 Text("Stats use the game's rules: ergonomics add up, recoil modifiers add up and scale base recoil. Ammo changes recoil in game and isn't included.")
                     .font(.caption2).foregroundStyle(GS.bone.opacity(0.4)).multilineTextAlignment(.center).padding(.horizontal)
@@ -521,8 +553,8 @@ struct BuildEditor: View {
             Label(title, systemImage: symbol).font(GS.din(18)).frame(maxWidth: .infinity).padding(.vertical, 10)
         }
         .foregroundStyle(GS.bone)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(GS.card))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(GS.line, lineWidth: 0.5))
+        .background(RoundedRectangle(cornerRadius: GS.corner).fill(GS.card))
+        .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke(GS.line, lineWidth: 0.5))
     }
 
     private func slotRow(_ node: GSNode) -> some View {
@@ -586,8 +618,9 @@ struct StatsPanel: View {
             }
         }
         .padding(16)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(GS.card))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(GS.line, lineWidth: 0.5))
+        .background(RoundedRectangle(cornerRadius: GS.corner).fill(GS.card))
+        .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke(GS.line, lineWidth: 1))
+                .overlay(GSBrackets().stroke(GS.khaki.opacity(0.7), lineWidth: 1.5))
     }
 
     private func bar(_ title: String, _ value: Double, _ base: Double?, max: Double, higherIsBetter: Bool, format: String) -> some View {
@@ -608,8 +641,8 @@ struct StatsPanel: View {
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.07))
-                    Capsule().fill(GS.khaki)
+                    RoundedRectangle(cornerRadius: 2).fill(Color.white.opacity(0.07))
+                    RoundedRectangle(cornerRadius: 2).fill(GS.khaki)
                         .frame(width: geo.size.width * CGFloat(min(Swift.max(value / max, 0), 1)))
                     if let base {
                         Rectangle().fill(GS.bone.opacity(0.7))
@@ -634,7 +667,7 @@ struct StatsPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.black.opacity(0.25)))
+        .background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.black.opacity(0.25)))
     }
 }
 
@@ -729,6 +762,8 @@ struct PartPicker: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .listStyle(.plain)
+        .listStyle(.plain) // flat rows, no rounded group card
             .fullScreenCover(item: $zoom) { target in GSZoomViewer(target: target) }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search parts")
             .navigationBarTitleDisplayMode(.inline)

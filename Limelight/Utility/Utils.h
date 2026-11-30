@@ -53,6 +53,12 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (void) applyExfilBackgroundToView:(UIView*)view;
 + (void) layoutExfilBackgroundInView:(UIView*)view;
 + (UIImage*) exfilTintedImage:(UIImage*)image;
+// Tarkov-style panels: near-square corners, thin hard borders, corner brackets
++ (CGFloat) exfilCorner;                                   // 3pt
++ (UIColor*) exfilPanelColor;                              // flat dark panel fill
++ (UIColor*) exfilLineColor;                               // thin panel border
++ (void) styleExfilPanel:(UIView*)view;                    // fill, border, corners and brackets
++ (void) layoutExfilBrackets:(UIView*)view;                // call when the panel's size changes
 
 // Exfil preferences (Settings → Exfil rows)
 + (double) exfilPointerSpeed;            // 0.5 ... 2.0, default 1.0

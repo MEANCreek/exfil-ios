@@ -132,10 +132,60 @@ static NSString* const kMatchScreenKey = @"ExfilMatchScreen";
 }
 
 #if !TARGET_OS_TV
-+ (UIColor*) exfilKhaki { return [UIColor colorWithRed:0.77 green:0.71 blue:0.52 alpha:1]; }
-+ (UIColor*) exfilBone  { return [UIColor colorWithRed:0.84 green:0.80 blue:0.67 alpha:1]; }
++ (UIColor*) exfilKhaki { return [UIColor colorWithRed:0.74 green:0.69 blue:0.54 alpha:1]; }
++ (UIColor*) exfilBone  { return [UIColor colorWithRed:0.82 green:0.80 blue:0.71 alpha:1]; }
 + (UIColor*) exfilFlare { return [UIColor colorWithRed:0.47 green:1.00 blue:0.43 alpha:1]; }
-+ (UIColor*) exfilBarColor { return [UIColor colorWithRed:0.075 green:0.08 blue:0.06 alpha:1]; }
++ (UIColor*) exfilBarColor { return [UIColor colorWithRed:0.055 green:0.055 blue:0.05 alpha:1]; }
++ (CGFloat) exfilCorner { return 3; }
++ (UIColor*) exfilPanelColor { return [UIColor colorWithRed:0.085 green:0.085 blue:0.075 alpha:0.94]; }
++ (UIColor*) exfilLineColor { return [UIColor colorWithRed:0.74 green:0.69 blue:0.54 alpha:0.22]; }
+
+static NSString* const kExfilBracketsName = @"ExfilBrackets";
+
++ (void) styleExfilPanel:(UIView*)view {
+    view.backgroundColor = [self exfilPanelColor];
+    view.layer.cornerRadius = [self exfilCorner];
+    view.layer.cornerCurve = kCACornerCurveCircular;
+    view.layer.borderWidth = 1;
+    view.layer.borderColor = [self exfilLineColor].CGColor;
+    [self layoutExfilBrackets:view];
+}
+
+// Small L-shaped marks on each corner, like a scope or inventory frame
++ (void) layoutExfilBrackets:(UIView*)view {
+    CAShapeLayer* marks = nil;
+    for (CALayer* layer in view.layer.sublayers) {
+        if ([layer.name isEqualToString:kExfilBracketsName]) marks = (CAShapeLayer*)layer;
+    }
+    if (marks == nil) {
+        marks = [CAShapeLayer layer];
+        marks.name = kExfilBracketsName;
+        marks.fillColor = UIColor.clearColor.CGColor;
+        marks.strokeColor = [[self exfilKhaki] colorWithAlphaComponent:0.75].CGColor;
+        marks.lineWidth = 1.5;
+        marks.lineCap = kCALineCapSquare;
+        [view.layer addSublayer:marks];
+    }
+    CGRect b = view.bounds;
+    CGFloat L = MIN(10, MIN(b.size.width, b.size.height) / 4), i = 0.75;
+    UIBezierPath* p = [UIBezierPath bezierPath];
+    CGFloat minX = CGRectGetMinX(b) + i, minY = CGRectGetMinY(b) + i, maxX = CGRectGetMaxX(b) - i, maxY = CGRectGetMaxY(b) - i;
+    [p moveToPoint:CGPointMake(minX, minY + L)]; [p addLineToPoint:CGPointMake(minX, minY)]; [p addLineToPoint:CGPointMake(minX + L, minY)];
+    [p moveToPoint:CGPointMake(maxX - L, minY)]; [p addLineToPoint:CGPointMake(maxX, minY)]; [p addLineToPoint:CGPointMake(maxX, minY + L)];
+    [p moveToPoint:CGPointMake(maxX, maxY - L)]; [p addLineToPoint:CGPointMake(maxX, maxY)]; [p addLineToPoint:CGPointMake(maxX - L, maxY)];
+    [p moveToPoint:CGPointMake(minX + L, maxY)]; [p addLineToPoint:CGPointMake(minX, maxY)]; [p addLineToPoint:CGPointMake(minX, maxY - L)];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    marks.frame = view.bounds;
+    marks.path = p.CGPath;
+    [CATransaction commit];
+}
+
+/// 1×1 colour image for square segmented-control backgrounds
++ (UIImage*) exfilSolidImage:(UIColor*)color {
+    UIGraphicsImageRenderer* r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(1, 1)];
+    return [r imageWithActions:^(UIGraphicsImageRendererContext* ctx) { [color setFill]; UIRectFill(CGRectMake(0, 0, 1, 1)); }];
+}
 
 + (UIFont*) exfilFontOfSize:(CGFloat)size {
     // DIN Condensed ships with iOS and gives the stencilled, military feel
@@ -155,9 +205,28 @@ static NSString* const kMatchScreenKey = @"ExfilMatchScreen";
     [[UISegmentedControl appearance] setTitleTextAttributes:@{NSForegroundColorAttributeName: [[self exfilBone] colorWithAlphaComponent:0.78],
                                                               NSFontAttributeName: [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]}
                                                    forState:UIControlStateNormal];
-    [UISegmentedControl appearance].backgroundColor = [UIColor colorWithWhite:1 alpha:0.05];
+    [UISegmentedControl appearance].backgroundColor = UIColor.clearColor; // the square segment images below supply the fill
+    // Boxy segments with hard edges instead of the rounded pill
+    UISegmentedControl* seg = [UISegmentedControl appearance];
+    [seg setBackgroundImage:[self exfilSolidImage:[UIColor colorWithWhite:1 alpha:0.045]] forState:UIControlStateNormal barMetrics:UIBarMetricsDefault];
+    [seg setBackgroundImage:[self exfilSolidImage:[self exfilKhaki]] forState:UIControlStateSelected barMetrics:UIBarMetricsDefault];
+    [seg setBackgroundImage:[self exfilSolidImage:[UIColor colorWithWhite:1 alpha:0.1]] forState:UIControlStateHighlighted barMetrics:UIBarMetricsDefault];
+    [seg setDividerImage:[self exfilSolidImage:[self exfilLineColor]] forLeftSegmentState:UIControlStateNormal rightSegmentState:UIControlStateNormal barMetrics:UIBarMetricsDefault];
+    [seg setDividerImage:[self exfilSolidImage:[self exfilLineColor]] forLeftSegmentState:UIControlStateSelected rightSegmentState:UIControlStateNormal barMetrics:UIBarMetricsDefault];
+    [seg setDividerImage:[self exfilSolidImage:[self exfilLineColor]] forLeftSegmentState:UIControlStateNormal rightSegmentState:UIControlStateSelected barMetrics:UIBarMetricsDefault];
     [UISlider appearance].minimumTrackTintColor = [self exfilKhaki];
     [UISlider appearance].maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:0.12];
+    // A small square-cornered slider knob instead of the round white pill
+    UIGraphicsImageRenderer* thumbR = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(14, 26)];
+    UIImage* thumb = [thumbR imageWithActions:^(UIGraphicsImageRendererContext* ctx) {
+        UIBezierPath* body = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(1, 1, 12, 24) cornerRadius:2];
+        [[self exfilBone] setFill];
+        [body fill];
+        [[UIColor colorWithWhite:0 alpha:0.35] setFill];
+        UIRectFill(CGRectMake(5, 8, 1, 10)); UIRectFill(CGRectMake(8, 8, 1, 10)); // grip lines
+    }];
+    [[UISlider appearance] setThumbImage:thumb forState:UIControlStateNormal];
+    [[UISlider appearance] setThumbImage:thumb forState:UIControlStateHighlighted];
     [UIActivityIndicatorView appearance].color = [self exfilKhaki];
 }
 
@@ -207,11 +276,37 @@ static NSString* const kExfilGradientName = @"ExfilGradient";
     return grain;
 }
 
++ (UIImage*) exfilGrid {
+    // One stash-style cell: a faint square outline, tiled across the background
+    static UIImage* grid;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CGFloat cell = 34;
+        UIGraphicsImageRenderer* r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(cell, cell)];
+        grid = [r imageWithActions:^(UIGraphicsImageRendererContext* ctx) {
+            [[UIColor colorWithWhite:1 alpha:0.035] setStroke];
+            UIBezierPath* p = [UIBezierPath bezierPathWithRect:CGRectMake(0.5, 0.5, cell - 1, cell - 1)];
+            p.lineWidth = 1;
+            [p stroke];
+            for (int k = 0; k < 40; k++) { // a little grain inside each cell
+                [[UIColor colorWithWhite:(arc4random_uniform(2) ? 1 : 0) alpha:(arc4random_uniform(100) / 100.0) * 0.05] setFill];
+                UIRectFill(CGRectMake(arc4random_uniform(cell), arc4random_uniform(cell), 1, 1));
+            }
+        }];
+    });
+    return grid;
+}
+
 + (void) applyExfilBackgroundToView:(UIView*)view {
-    // Dark olive at the top fading to near-black, with fine grain over it.
+    // Near-black with a faint stash grid and grain over it.
     // The grain sits on a pass-through view at the very back; the gradient goes behind it.
     UIView* grainView = [[UIView alloc] initWithFrame:view.bounds];
-    grainView.backgroundColor = [UIColor colorWithPatternImage:[self exfilGrain]];
+    grainView.backgroundColor = [UIColor colorWithPatternImage:[self exfilGrid]];
+    UIView* grain = [[UIView alloc] initWithFrame:view.bounds];
+    grain.backgroundColor = [UIColor colorWithPatternImage:[self exfilGrain]];
+    grain.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    grain.userInteractionEnabled = NO;
+    [grainView addSubview:grain];
     grainView.userInteractionEnabled = NO;
     grainView.tag = 7799; // Exfil background grain
     grainView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -221,9 +316,9 @@ static NSString* const kExfilGradientName = @"ExfilGradient";
     CAGradientLayer* gradient = [CAGradientLayer layer];
     gradient.name = kExfilGradientName;
     gradient.colors = @[
-        (id)[UIColor colorWithRed:0.14 green:0.15 blue:0.11 alpha:1].CGColor,
-        (id)[UIColor colorWithRed:0.07 green:0.075 blue:0.055 alpha:1].CGColor,
-        (id)[UIColor colorWithRed:0.03 green:0.03 blue:0.025 alpha:1].CGColor,
+        (id)[UIColor colorWithRed:0.10 green:0.10 blue:0.088 alpha:1].CGColor,
+        (id)[UIColor colorWithRed:0.055 green:0.055 blue:0.05 alpha:1].CGColor,
+        (id)[UIColor colorWithRed:0.025 green:0.025 blue:0.022 alpha:1].CGColor,
     ];
     gradient.locations = @[@0, @0.55, @1];
     gradient.frame = view.bounds;

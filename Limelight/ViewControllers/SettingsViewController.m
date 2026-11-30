@@ -20,6 +20,123 @@
 static const NSInteger kExfilPageTitleTag = 7700;   // "SETTINGS"
 static const NSInteger kExfilSectionTag = 7701;     // a card's title
 
+#if !TARGET_OS_TV
+/// A boxy segmented toggle (iOS draws its own rounded shape inside
+/// UISegmentedControl). Works like one: selectedSegmentIndex + ValueChanged.
+/// With a `source`, it stands in for a storyboard UISegmentedControl and
+/// keeps it in sync, so Moonlight's own settings code keeps working.
+@interface ExfilToggle : UIControl
+@property (nonatomic) NSInteger selectedSegmentIndex;
+@property (nonatomic, weak) UISegmentedControl* source;
+- (instancetype) initWithItems:(NSArray<NSString*>*)items;
+- (void) syncFromSource;
+@end
+
+@implementation ExfilToggle {
+    NSMutableArray<UIButton*>* _buttons;
+    NSMutableArray<UIView*>* _dividers;
+}
+
+- (instancetype) initWithItems:(NSArray<NSString*>*)items {
+    if ((self = [super initWithFrame:CGRectMake(0, 0, 200, 32)])) {
+        _buttons = [NSMutableArray array];
+        _dividers = [NSMutableArray array];
+        self.layer.cornerRadius = 2;
+        self.layer.borderWidth = 1;
+        self.layer.borderColor = [Utils exfilLineColor].CGColor;
+        self.clipsToBounds = YES;
+        [self setItems:items];
+    }
+    return self;
+}
+
+- (void) setItems:(NSArray<NSString*>*)items {
+    for (UIView* v in _buttons) [v removeFromSuperview];
+    for (UIView* v in _dividers) [v removeFromSuperview];
+    [_buttons removeAllObjects];
+    [_dividers removeAllObjects];
+    for (NSUInteger i = 0; i < items.count; i++) {
+        UIButton* b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.tag = i;
+        [b setTitle:items[i] forState:UIControlStateNormal];
+        b.titleLabel.adjustsFontSizeToFitWidth = YES;
+        b.titleLabel.minimumScaleFactor = 0.6;
+        [b addTarget:self action:@selector(tapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:b];
+        [_buttons addObject:b];
+        if (i > 0) {
+            UIView* d = [[UIView alloc] init];
+            d.backgroundColor = [Utils exfilLineColor];
+            d.userInteractionEnabled = NO;
+            [self addSubview:d];
+            [_dividers addObject:d];
+        }
+    }
+    [self restyle];
+    [self setNeedsLayout];
+}
+
+- (void) setSelectedSegmentIndex:(NSInteger)index {
+    _selectedSegmentIndex = index;
+    [self restyle];
+}
+
+- (void) setEnabled:(BOOL)enabled {
+    [super setEnabled:enabled];
+    [self restyle];
+}
+
+- (void) restyle {
+    for (UIButton* b in _buttons) {
+        BOOL on = b.tag == _selectedSegmentIndex && self.enabled;
+        b.backgroundColor = on ? [Utils exfilKhaki] : [UIColor colorWithWhite:1 alpha:0.045];
+        UIColor* text = on ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1]
+                           : [[Utils exfilBone] colorWithAlphaComponent:self.enabled ? 0.78 : 0.35];
+        [b setTitleColor:text forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:14 weight:on ? UIFontWeightBold : UIFontWeightSemibold];
+        b.userInteractionEnabled = self.enabled;
+    }
+}
+
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    NSUInteger n = MAX(_buttons.count, 1);
+    for (NSUInteger i = 0; i < _buttons.count; i++) {
+        CGFloat x0 = round(w * i / n), x1 = round(w * (i + 1) / n);
+        _buttons[i].frame = CGRectMake(x0, 0, x1 - x0, h);
+        if (i > 0) _dividers[i - 1].frame = CGRectMake(x0, 0, 1, h);
+    }
+}
+
+- (void) tapped:(UIButton*)b {
+    if (b.tag == _selectedSegmentIndex) return;
+    [Utils exfilSelectionTick];
+    self.selectedSegmentIndex = b.tag;
+    UISegmentedControl* source = self.source;
+    if (source != nil) {
+        source.selectedSegmentIndex = b.tag;
+        [source sendActionsForControlEvents:UIControlEventValueChanged];
+    }
+    [self sendActionsForControlEvents:UIControlEventValueChanged];
+}
+
+/// Copy the storyboard control's current state (it may change in code)
+- (void) syncFromSource {
+    UISegmentedControl* source = self.source;
+    if (source == nil) return;
+    NSMutableArray* titles = [NSMutableArray array];
+    for (NSUInteger i = 0; i < source.numberOfSegments; i++) [titles addObject:[source titleForSegmentAtIndex:i] ?: @""];
+    BOOL same = titles.count == _buttons.count;
+    for (NSUInteger i = 0; same && i < titles.count; i++) same = [[_buttons[i] titleForState:UIControlStateNormal] isEqualToString:titles[i]];
+    if (!same) [self setItems:titles];
+    self.enabled = source.enabled;
+    self.hidden = source.hidden;
+    self.selectedSegmentIndex = source.selectedSegmentIndex;
+}
+@end
+#endif
+
 @implementation SettingsViewController {
     NSInteger _bitrate;
     NSInteger _lastSelectedResolutionIndex;
@@ -119,11 +236,8 @@ CGSize resolutionTable[RESOLUTION_TABLE_SIZE];
             card = self->_exfilCards[cardIndex];
         } else {
             card = [[UIView alloc] init];
-            card.backgroundColor = [UIColor colorWithRed:0.84 green:0.80 blue:0.67 alpha:0.045];
-            card.layer.cornerRadius = 18;
-            card.layer.cornerCurve = kCACornerCurveContinuous;
-            card.layer.borderWidth = 0.75;
-            card.layer.borderColor = [UIColor colorWithRed:0.77 green:0.71 blue:0.52 alpha:0.16].CGColor;
+            [Utils styleExfilPanel:card];
+            card.backgroundColor = [UIColor colorWithWhite:0 alpha:0.42];
             card.userInteractionEnabled = NO;
             [self->_exfilCards addObject:card];
         }
@@ -134,6 +248,7 @@ CGSize resolutionTable[RESOLUTION_TABLE_SIZE];
         }
         card.hidden = NO;
         card.frame = CGRectMake(left, cardTop, width, y - cardTop);
+        [Utils layoutExfilBrackets:card];
         cardIndex++;
         cardTop = -1;
         y += 26;
@@ -175,8 +290,17 @@ CGSize resolutionTable[RESOLUTION_TABLE_SIZE];
 #if !TARGET_OS_TV
     [Utils layoutExfilBackgroundInView:self.view];
 #endif
+    for (UIView* row in _exfilRows) { // stand-ins copy their storyboard toggle (shown, value) first
+        if ([row isKindOfClass:[ExfilToggle class]]) [(ExfilToggle*)row syncFromSource];
+    }
     [self layoutExfilRows];
     [self layoutExfilCloseButton];
+    for (UIView* row in _exfilRows) {
+        if ([row isKindOfClass:[ExfilToggle class]] && ((ExfilToggle*)row).source != nil) {
+            ExfilToggle* toggle = (ExfilToggle*)row;
+            toggle.source.frame = toggle.frame; // so the scroll size math sees it in place
+        }
+    }
     if (!self.resolutionDisplayView.hidden) {
         [self updateResolutionDisplayViewText];
     }
@@ -191,10 +315,11 @@ CGSize resolutionTable[RESOLUTION_TABLE_SIZE];
         // which represent the horizontal and vertical scrolling
         // indicators. Ignore any views we don't recognize.
         if (![view isKindOfClass:[UILabel class]] &&
-            ![view isKindOfClass:[UISegmentedControl class]] &&
-            ![view isKindOfClass:[UISlider class]] &&
-            ![view isKindOfClass:[UIButton class]]) {
+            ![view isKindOfClass:[UIControl class]]) { // sliders, buttons, toggles
             continue;
+        }
+        if (view.hidden || view.alpha == 0) {
+            continue; // hidden rows and the invisible storyboard toggles behind the boxy ones
         }
         
         CGFloat currentViewY = view.frame.origin.y + view.frame.size.height;
@@ -300,6 +425,25 @@ BOOL isCustomResolution(CGSize res) {
             }
         }
     }
+    // Boxy stand-ins for Moonlight's storyboard toggles; the originals stay
+    // (invisible) so the existing settings code reads and writes them as before
+    NSMutableArray<UIView*>* mapped = [NSMutableArray array];
+    for (UIView* row in _exfilRows) {
+        if ([row isKindOfClass:[UISegmentedControl class]]) {
+            UISegmentedControl* original = (UISegmentedControl*)row;
+            ExfilToggle* toggle = [[ExfilToggle alloc] initWithItems:@[]];
+            toggle.source = original;
+            toggle.hidden = original.hidden;
+            [toggle syncFromSource];
+            original.alpha = 0;
+            original.userInteractionEnabled = NO;
+            [self.scrollView addSubview:toggle];
+            [mapped addObject:toggle];
+        } else {
+            [mapped addObject:row];
+        }
+    }
+    _exfilRows = mapped;
     [self updateExfilResolutionRow];
     _exfilRows = [[self exfilRows] arrayByAddingObjectsFromArray:_exfilRows];
 #endif
@@ -317,7 +461,7 @@ BOOL isCustomResolution(CGSize res) {
     CGFloat fullScreenWidth = window.frame.size.width * screenScale;
     CGFloat fullScreenHeight = window.frame.size.height * screenScale;
     
-    self.resolutionDisplayView.layer.cornerRadius = 10;
+    self.resolutionDisplayView.layer.cornerRadius = [Utils exfilCorner];
     self.resolutionDisplayView.clipsToBounds = YES;
     UITapGestureRecognizer *resolutionDisplayViewTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(resolutionDisplayViewTapped:)];
     [self.resolutionDisplayView addGestureRecognizer:resolutionDisplayViewTap];
@@ -759,10 +903,15 @@ BOOL isCustomResolution(CGSize res) {
 /// A card's title, small and tracked out, above the card
 - (UILabel*) exfilSection:(NSString*)text {
     UILabel* label = [self exfilHeading:@""];
-    label.attributedText = [[NSAttributedString alloc] initWithString:text attributes:@{
+    NSMutableAttributedString* title = [[NSMutableAttributedString alloc] initWithString:@"■  " attributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:9 weight:UIFontWeightBlack],
+        NSForegroundColorAttributeName: [Utils exfilKhaki],
+        NSBaselineOffsetAttributeName: @2.5 }];
+    [title appendAttributedString:[[NSAttributedString alloc] initWithString:text attributes:@{
         NSFontAttributeName: [Utils exfilFontOfSize:15],
         NSForegroundColorAttributeName: [Utils exfilKhaki],
-        NSKernAttributeName: @2.4 }];
+        NSKernAttributeName: @2.4 }]];
+    label.attributedText = title;
     label.tag = kExfilSectionTag;
     return label;
 }
@@ -788,10 +937,9 @@ BOOL isCustomResolution(CGSize res) {
     return label;
 }
 
-- (UISegmentedControl*) exfilSegments:(NSArray<NSString*>*)titles selected:(NSInteger)index action:(SEL)action {
-    UISegmentedControl* control = [[UISegmentedControl alloc] initWithItems:titles];
+- (UIControl*) exfilSegments:(NSArray<NSString*>*)titles selected:(NSInteger)index action:(SEL)action {
+    ExfilToggle* control = [[ExfilToggle alloc] initWithItems:titles];
     control.selectedSegmentIndex = index;
-    control.frame = CGRectMake(0, 0, 200, 32);
     [control addTarget:self action:action forControlEvents:UIControlEventValueChanged];
     [self.scrollView addSubview:control];
     return control;
@@ -809,7 +957,7 @@ BOOL isCustomResolution(CGSize res) {
         [button setImage:[[UIImage systemImageNamed:@"xmark" withConfiguration:config] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
         button.tintColor = [Utils exfilBone];
         button.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
-        button.layer.cornerRadius = 20;
+        button.layer.cornerRadius = [Utils exfilCorner];
         button.layer.borderWidth = 0.75;
         button.layer.borderColor = [UIColor colorWithRed:0.77 green:0.71 blue:0.52 alpha:0.28].CGColor;
         button.accessibilityLabel = @"Close settings";
@@ -918,7 +1066,8 @@ BOOL isCustomResolution(CGSize res) {
     UIButtonConfiguration* config = [UIButtonConfiguration filledButtonConfiguration];
     config.baseBackgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.14];
     config.baseForegroundColor = [Utils exfilKhaki];
-    config.background.cornerRadius = 12;
+    config.background.cornerRadius = [Utils exfilCorner];
+    config.cornerStyle = UIButtonConfigurationCornerStyleFixed;
     config.image = [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold]];
     config.imagePadding = 10;
     config.background.strokeColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35];

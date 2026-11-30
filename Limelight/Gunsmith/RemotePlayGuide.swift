@@ -103,8 +103,8 @@ struct RemotePlayGuide: View, ExfilGuideBlocks {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(GS.bone)
                             .frame(width: 40, height: 40)
-                            .background(Circle().fill(Color.black.opacity(0.45)))
-                            .overlay(Circle().stroke(GS.khaki.opacity(0.28), lineWidth: 0.75))
+                            .background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.black.opacity(0.45)))
+                            .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke(GS.khaki.opacity(0.28), lineWidth: 1))
                     }
                     .accessibilityLabel("Close")
                 }
@@ -153,10 +153,11 @@ extension ExfilGuideBlocks {
             VStack(alignment: .leading, spacing: 18) { content() }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(red: 0.84, green: 0.80, blue: 0.67).opacity(0.045)))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(GS.khaki.opacity(0.16), lineWidth: 0.75))
+                .background(RoundedRectangle(cornerRadius: GS.corner)
+                    .fill(Color.black.opacity(0.42)))
+                .overlay(RoundedRectangle(cornerRadius: GS.corner)
+                    .stroke(GS.line, lineWidth: 1))
+                .overlay(GSBrackets().stroke(GS.khaki.opacity(0.7), lineWidth: 1.5))
         }
     }
 
@@ -171,7 +172,7 @@ extension ExfilGuideBlocks {
                 .font(GS.din(17))
                 .foregroundStyle(GS.ink)
                 .frame(width: 28, height: 28)
-                .background(Circle().fill(GS.khaki))
+                .background(RoundedRectangle(cornerRadius: 2).fill(GS.khaki))
             VStack(alignment: .leading, spacing: 6) {
                 Text(title.uppercased())
                     .font(GS.din(18))
@@ -187,7 +188,7 @@ extension ExfilGuideBlocks {
 
     func tip(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            Circle().fill(GS.khaki).frame(width: 5, height: 5).padding(.top, 7)
+            Rectangle().fill(GS.khaki).frame(width: 5, height: 5).padding(.top, 7)
             Text(text)
                 .font(.subheadline)
                 .foregroundStyle(GS.bone.opacity(0.72))
@@ -203,8 +204,8 @@ extension ExfilGuideBlocks {
                 .foregroundStyle(filled ? GS.ink : GS.khaki)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .background(Capsule().fill(filled ? GS.khaki : GS.khaki.opacity(0.10)))
-                .overlay(Capsule().stroke(GS.khaki.opacity(filled ? 0 : 0.45), lineWidth: 0.75))
+                .background(RoundedRectangle(cornerRadius: 2).fill(filled ? GS.khaki : GS.khaki.opacity(0.10)))
+                .overlay(RoundedRectangle(cornerRadius: 2).stroke(GS.khaki.opacity(filled ? 0 : 0.45), lineWidth: 0.75))
         }
         .buttonStyle(.plain)
         .padding(.top, 4)
@@ -270,8 +271,8 @@ struct MouseKeyboardGuide: View, ExfilGuideBlocks {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(GS.bone)
                             .frame(width: 40, height: 40)
-                            .background(Circle().fill(Color.black.opacity(0.45)))
-                            .overlay(Circle().stroke(GS.khaki.opacity(0.28), lineWidth: 0.75))
+                            .background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.black.opacity(0.45)))
+                            .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke(GS.khaki.opacity(0.28), lineWidth: 1))
                     }
                     .accessibilityLabel("Close")
                 }

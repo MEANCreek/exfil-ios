@@ -105,6 +105,28 @@ static UIImageSymbolConfiguration* ExfilSymbolConfig(CGFloat size) {
 }
 @end
 
+/// Flat, near-square dark panel with corner brackets (dock, scroll strip, monitor)
+@interface ExfilPanelEffectView : UIVisualEffectView
+@end
+@implementation ExfilPanelEffectView
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    [Utils layoutExfilBrackets:self];
+}
+@end
+
+static UIVisualEffectView* ExfilPanelView(void) {
+    ExfilPanelEffectView* view = [[ExfilPanelEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+    view.contentView.backgroundColor = [UIColor colorWithRed:0.06 green:0.06 blue:0.052 alpha:0.72];
+    view.layer.cornerRadius = [Utils exfilCorner];
+    view.layer.cornerCurve = kCACornerCurveCircular;
+    view.layer.borderWidth = 1;
+    view.layer.borderColor = [Utils exfilLineColor].CGColor;
+    view.clipsToBounds = YES;
+    view.translatesAutoresizingMaskIntoConstraints = NO;
+    return view;
+}
+
 // Liquid Glass where available, frosted blur otherwise, tinted olive
 static UIVisualEffectView* ExfilGlassView(CGFloat cornerRadius) {
     UIVisualEffect* effect;
@@ -835,7 +857,7 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
 }
 
 - (void) buildEditBar {
-    UIVisualEffectView* bar = ExfilGlassView(24);
+    UIVisualEffectView* bar = ExfilPanelView();
     bar.translatesAutoresizingMaskIntoConstraints = YES;
     bar.hidden = YES;
 
@@ -861,7 +883,7 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
         button.titleLabel.font = [Utils exfilFontOfSize:18];
         [button setTitleColor:primary ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] : [Utils exfilBone] forState:UIControlStateNormal];
         button.backgroundColor = primary ? [Utils exfilKhaki] : [UIColor colorWithWhite:1 alpha:0.08];
-        button.layer.cornerRadius = 16;
+        button.layer.cornerRadius = 2;
         button.contentEdgeInsets = UIEdgeInsetsMake(6, 14, 6, 14);
         [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
         return button;
@@ -1346,7 +1368,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 
 - (instancetype) init {
     self = [super initWithFrame:CGRectZero];
-    _glass = ExfilGlassView(24);
+    _glass = ExfilPanelView();
     [self addSubview:_glass];
 
     _speedIndex = [Utils exfilScrollSpeedIndex];
@@ -1366,7 +1388,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 
     _thumb = [[UIView alloc] init];
     _thumb.backgroundColor = [Utils exfilKhaki];
-    _thumb.layer.cornerRadius = 14;
+    _thumb.layer.cornerRadius = 3;
     _thumb.layer.cornerCurve = kCACornerCurveContinuous;
     _thumb.userInteractionEnabled = NO;
     UIImageView* grip = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.up.chevron.down" withConfiguration:ExfilSymbolConfig(13)]];
@@ -1569,7 +1591,7 @@ static const CGFloat kExfilTrayHandle = 28;
         _addButton = [UIButton buttonWithType:UIButtonTypeCustom];
         [_addButton setImage:[UIImage systemImageNamed:@"plus" withConfiguration:ExfilSymbolConfig(17)] forState:UIControlStateNormal];
         _addButton.tintColor = [Utils exfilKhaki];
-        _addButton.layer.cornerRadius = 12;
+        _addButton.layer.cornerRadius = [Utils exfilCorner];
         _addButton.layer.cornerCurve = kCACornerCurveContinuous;
         _addButton.layer.borderWidth = 1;
         _addButton.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.45].CGColor;
@@ -1622,7 +1644,7 @@ static const CGFloat kExfilTrayHandle = 28;
     b.titleLabel.minimumScaleFactor = 0.6;
     [b setAttributedTitle:title forState:UIControlStateNormal];
     b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
-    b.layer.cornerRadius = 12;
+    b.layer.cornerRadius = [Utils exfilCorner];
     b.layer.cornerCurve = kCACornerCurveContinuous;
     b.layer.borderWidth = 0.75;
     b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:_editing ? 0.7 : 0.3].CGColor;
@@ -1987,6 +2009,7 @@ static const CGFloat kExfilTrayHandle = 28;
 
 
 
+
     [super viewDidLoad];
     
     [self.navigationController setNavigationBarHidden:YES animated:YES];
@@ -2323,7 +2346,7 @@ static const CGFloat kExfilTrayHandle = 28;
     exit.tintColor = red;
     UIView* disc = [[UIView alloc] init];
     disc.backgroundColor = [red colorWithAlphaComponent:0.16];
-    disc.layer.cornerRadius = 17;
+    disc.layer.cornerRadius = 2;
     disc.layer.borderWidth = 0.75;
     disc.layer.borderColor = [red colorWithAlphaComponent:0.35].CGColor;
     disc.userInteractionEnabled = NO;
@@ -2403,7 +2426,7 @@ static const CGFloat kExfilTrayHandle = 28;
     [self.view addSubview:_exfilTray];
 
     // Dock along the bottom: keyboard | touch / trackpad | hide, disconnect
-    UIVisualEffectView* dock = ExfilGlassView(28);
+    UIVisualEffectView* dock = ExfilPanelView();
     _exfilTouchButton = [self exfilButtonWithSymbol:@"hand.point.up.left" label:@"Touchscreen mode" action:@selector(exfilTouchTapped)];
     _exfilTrackpadButton = [self exfilButtonWithSymbol:@"rectangle.and.hand.point.up.left" label:@"Trackpad mode" action:@selector(exfilTrackpadTapped)];
 
@@ -2411,7 +2434,7 @@ static const CGFloat kExfilTrayHandle = 28;
     modes.spacing = 0;
     _exfilModeHighlight = [[UIView alloc] init];
     _exfilModeHighlight.backgroundColor = [Utils exfilKhaki];
-    _exfilModeHighlight.layer.cornerRadius = 19;
+    _exfilModeHighlight.layer.cornerRadius = 2;
     _exfilModeHighlight.layer.cornerCurve = kCACornerCurveContinuous;
     _exfilModeHighlight.layer.shadowColor = [Utils exfilKhaki].CGColor;
     _exfilModeHighlight.layer.shadowOpacity = 0.35;
@@ -2421,7 +2444,7 @@ static const CGFloat kExfilTrayHandle = 28;
     [modes insertSubview:_exfilModeHighlight atIndex:0];
 
     _exfilCombatButton = [self exfilButtonWithSymbol:@"scope" label:@"Combat controls" action:@selector(exfilCombatTapped)];
-    _exfilCombatButton.layer.cornerRadius = 19;
+    _exfilCombatButton.layer.cornerRadius = 2;
     UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[
         [self exfilButtonWithSymbol:@"keyboard" label:@"Keyboard" action:@selector(exfilKeyboardTapped)],
         (_exfilMonitorButton = [self exfilButtonWithSymbol:@"gauge.with.dots.needle.67percent" label:@"Connection monitor" action:@selector(exfilMonitorTapped)]),
@@ -2470,7 +2493,7 @@ static const CGFloat kExfilTrayHandle = 28;
     ]];
 
     // Small grabber that brings everything back when hidden
-    UIVisualEffectView* grabber = ExfilGlassView(15);
+    UIVisualEffectView* grabber = ExfilPanelView();
     UIButton* show = [UIButton buttonWithType:UIButtonTypeSystem];
     [show setImage:[UIImage systemImageNamed:@"chevron.compact.up" withConfiguration:ExfilSymbolConfig(17)] forState:UIControlStateNormal];
     show.tintColor = [Utils exfilKhaki];
@@ -2505,7 +2528,7 @@ static const CGFloat kExfilTrayHandle = 28;
     _exfilToast.textColor = [Utils exfilBone];
     _exfilToast.backgroundColor = [UIColor colorWithRed:0.06 green:0.065 blue:0.05 alpha:0.88];
     _exfilToast.textAlignment = NSTextAlignmentCenter;
-    _exfilToast.layer.cornerRadius = 17;
+    _exfilToast.layer.cornerRadius = [Utils exfilCorner];
     _exfilToast.layer.cornerCurve = kCACornerCurveContinuous;
     _exfilToast.layer.borderWidth = 0.75;
     _exfilToast.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35].CGColor;
@@ -2521,7 +2544,7 @@ static const CGFloat kExfilTrayHandle = 28;
     ]];
 
     // Connection monitor, top left (the Duo's camera is top right)
-    _exfilHud = ExfilGlassView(16);
+    _exfilHud = ExfilPanelView();
     _exfilHudLabel = [[UILabel alloc] init];
     _exfilHudLabel.numberOfLines = 2;
     _exfilHudLabel.translatesAutoresizingMaskIntoConstraints = NO;

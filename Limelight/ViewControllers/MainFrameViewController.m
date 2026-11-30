@@ -992,9 +992,16 @@ static NSMutableSet* hostList;
                                                                 target:self
                                                                 action:@selector(openGunsmith)];
     gunsmith.accessibilityLabel = @"Gunsmith";
+    gunsmith.tintColor = [Utils exfilKhaki];
     NSMutableArray* rightItems = [self.navigationItem.rightBarButtonItems mutableCopy] ?: [NSMutableArray array];
     [rightItems addObject:gunsmith];
     self.navigationItem.rightBarButtonItems = rightItems;
+    // Exfil: plain stencilled bar buttons, without iOS's rounded glass behind them
+    if (@available(iOS 26.0, *)) {
+        NSMutableArray* items = [NSMutableArray arrayWithArray:self.navigationItem.leftBarButtonItems ?: @[]];
+        [items addObjectsFromArray:self.navigationItem.rightBarButtonItems ?: @[]];
+        for (UIBarButtonItem* item in items) item.hidesSharedBackground = YES;
+    }
 
     // Exfil: the Tailscale guide's "Add my PC" button opens the Add PC prompt here
     [[NSNotificationCenter defaultCenter] addObserver:self
