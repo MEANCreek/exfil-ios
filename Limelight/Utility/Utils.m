@@ -238,6 +238,9 @@ static id ExfilDefault(NSString* key, id fallback) {
 + (BOOL) exfilAutoFadeControls { return [ExfilDefault(@"ExfilAutoFade", @YES) boolValue]; }
 + (void) setExfilAutoFadeControls:(BOOL)on { [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"ExfilAutoFade"]; }
 
++ (double) exfilLookSensitivity { return MIN(MAX([ExfilDefault(@"ExfilLookSensitivity", @1.0) doubleValue], 0.3), 3.0); }
++ (void) setExfilLookSensitivity:(double)value { [[NSUserDefaults standardUserDefaults] setDouble:value forKey:@"ExfilLookSensitivity"]; }
+
 + (void) exfilImpact:(UIImpactFeedbackStyle)style {
     if ([self exfilHapticsEnabled]) {
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:style] impactOccurred];

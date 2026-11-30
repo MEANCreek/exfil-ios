@@ -16,6 +16,16 @@
 
 #if !TARGET_OS_TV
 #include <Limelight.h>
+// On-screen combat controls for the unfolded, landscape screen: a floating
+// WASD joystick on the left (push fully forward to sprint), a look area on
+// the right, FIRE and ADS (held mouse buttons) plus jump, crouch, reload
+// and interact. Every held key and button is released when it goes away.
+@interface ExfilCombatOverlay : UIView
+@property (nonatomic, copy) void (^onInventory)(void);   // TAB tapped
+- (void) releaseAll;
+- (CGRect) tabButtonFrame;                                // in the overlay's coordinates
+@end
+
 @interface ExfilScrollStrip : UIView
 @property (nonatomic, copy) void (^onInteraction)(void);
 @property (nonatomic, readonly) BOOL isTracking;
@@ -74,6 +84,415 @@ static NSString* const kExfilScrollSpeedNames[] = { @"½×", @"1×", @"2×", @"3
 // A joystick-style scroll strip: drag the thumb up or down and the PC
 // scrolls continuously, faster the further you push it; let go and it
 // springs back. Tap the speed badge to cycle ½× / 1× / 2× / 3×.
+
+#pragma mark - Exfil combat overlay
+
+static const short kVK_W = 0x57, kVK_A = 0x41, kVK_S = 0x53, kVK_D = 0x44;
+static const short kVK_SHIFT = 0xA0, kVK_SPACE = 0x20, kVK_C = 0x43, kVK_R = 0x52, kVK_F = 0x46;
+
+typedef NS_ENUM(NSInteger, ExfilCombatRole) {
+    ExfilRoleNone, ExfilRoleStick, ExfilRoleLook, ExfilRoleFire, ExfilRoleFireLeft, ExfilRoleAds,
+    ExfilRoleJump, ExfilRoleCrouch, ExfilRoleReload, ExfilRoleInteract, ExfilRoleTab,
+};
+
+@implementation ExfilCombatOverlay {
+    UIView* _stickBase;
+    UIView* _stickKnob;
+    NSDictionary<NSNumber*, UIView*>* _buttons;   // role -> button view
+    NSMapTable<UITouch*, NSNumber*>* _roles;       // live touch -> role
+    NSMapTable<UITouch*, NSValue*>* _lastPoint;    // for look deltas
+    CGPoint _stickCenter;
+    NSMutableSet<NSNumber*>* _keysDown;
+    BOOL _sprinting;
+    CGPoint _lookRemainder;
+    NSInteger _fireCount;                          // fingers holding either FIRE button
+    BOOL _adsLatched;                              // ADS locked on by a quick tap
+    NSMapTable<UITouch*, NSNumber*>* _startTime;
+    NSMapTable<UITouch*, NSValue*>* _startPoint;
+    UIImageView* _adsLock;
+}
+
+static const CGFloat kStickRadius = 72;
+
+- (instancetype) initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    self.multipleTouchEnabled = YES;
+    self.backgroundColor = [UIColor clearColor];
+    _roles = [NSMapTable strongToStrongObjectsMapTable];
+    _lastPoint = [NSMapTable strongToStrongObjectsMapTable];
+    _keysDown = [NSMutableSet set];
+    _startTime = [NSMapTable strongToStrongObjectsMapTable];
+    _startPoint = [NSMapTable strongToStrongObjectsMapTable];
+
+    _stickBase = ExfilGlassView(kStickRadius);
+    _stickBase.translatesAutoresizingMaskIntoConstraints = YES;
+    _stickBase.userInteractionEnabled = NO;
+    _stickBase.bounds = CGRectMake(0, 0, kStickRadius * 2, kStickRadius * 2);
+    [self addSubview:_stickBase];
+    _stickKnob = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 62, 62)];
+    _stickKnob.backgroundColor = [Utils exfilKhaki];
+    _stickKnob.layer.cornerRadius = 31;
+    _stickKnob.userInteractionEnabled = NO;
+    [self addSubview:_stickKnob];
+
+    _buttons = @{
+        @(ExfilRoleFire):     [self buttonWithTitle:@"FIRE" symbol:nil radius:52],
+        @(ExfilRoleFireLeft): [self buttonWithTitle:@"FIRE" symbol:nil radius:38],
+        @(ExfilRoleAds):      [self buttonWithTitle:@"ADS" symbol:nil radius:38],
+        @(ExfilRoleJump):     [self buttonWithTitle:nil symbol:@"chevron.up.2" radius:30],
+        @(ExfilRoleCrouch):   [self buttonWithTitle:nil symbol:@"chevron.down.2" radius:30],
+        @(ExfilRoleReload):   [self buttonWithTitle:nil symbol:@"arrow.triangle.2.circlepath" radius:30],
+        @(ExfilRoleInteract): [self buttonWithTitle:nil symbol:@"hand.raised.fill" radius:28],
+        @(ExfilRoleTab):      [self buttonWithTitle:@"TAB" symbol:nil radius:28],
+    };
+    for (UIView* b in _buttons.allValues) {
+        [self addSubview:b];
+    }
+    // Lock badge shown while ADS is locked on
+    UIView* ads = _buttons[@(ExfilRoleAds)];
+    _adsLock = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"lock.fill" withConfiguration:ExfilSymbolConfig(11)]];
+    _adsLock.tintColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1];
+    _adsLock.backgroundColor = [Utils exfilFlare];
+    _adsLock.contentMode = UIViewContentModeCenter;
+    _adsLock.frame = CGRectMake(0, 0, 22, 22);
+    _adsLock.layer.cornerRadius = 11;
+    _adsLock.clipsToBounds = YES;
+    _adsLock.hidden = YES;
+    [self addSubview:_adsLock];
+    (void)ads;
+    return self;
+}
+
+- (UIView*) buttonWithTitle:(NSString*)title symbol:(NSString*)symbol radius:(CGFloat)r {
+    UIVisualEffectView* b = ExfilGlassView(r);
+    b.translatesAutoresizingMaskIntoConstraints = YES;
+    b.userInteractionEnabled = NO;
+    b.bounds = CGRectMake(0, 0, r * 2, r * 2);
+    UIView* fill = [[UIView alloc] initWithFrame:b.bounds];
+    fill.backgroundColor = [Utils exfilKhaki];
+    fill.alpha = 0;
+    fill.tag = 1;
+    [b.contentView addSubview:fill];
+    if (title != nil) {
+        UILabel* label = [[UILabel alloc] initWithFrame:b.bounds];
+        label.text = title;
+        label.font = [Utils exfilFontOfSize:r > 45 ? 24 : 19];
+        label.textColor = [Utils exfilBone];
+        label.textAlignment = NSTextAlignmentCenter;
+        label.tag = 2;
+        [b.contentView addSubview:label];
+    } else {
+        UIImageView* icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol withConfiguration:ExfilSymbolConfig(17)]];
+        icon.tintColor = [Utils exfilBone];
+        icon.contentMode = UIViewContentModeCenter;
+        icon.frame = b.bounds;
+        icon.tag = 2;
+        [b.contentView addSubview:icon];
+    }
+    return b;
+}
+
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+    UIEdgeInsets safe = self.safeAreaInsets;
+    CGFloat right = W - MAX(safe.right, 12), bottom = H - MAX(safe.bottom, 12);
+    _buttons[@(ExfilRoleFire)].center     = CGPointMake(right - 90,  bottom - 150);
+    _buttons[@(ExfilRoleAds)].center      = CGPointMake(right - 210, bottom - 90);
+    _buttons[@(ExfilRoleJump)].center     = CGPointMake(right - 40,  bottom - 270);
+    _buttons[@(ExfilRoleCrouch)].center   = CGPointMake(right - 40,  bottom - 40);
+    _buttons[@(ExfilRoleReload)].center   = CGPointMake(right - 210, bottom - 220);
+    _buttons[@(ExfilRoleInteract)].center = CGPointMake(right - 130, bottom - 290);
+    _buttons[@(ExfilRoleTab)].center      = CGPointMake(right - 40,  bottom - 370);
+    // Left FIRE sits above the joystick so the right thumb is free to look
+    _buttons[@(ExfilRoleFireLeft)].center = CGPointMake(MAX(safe.left, 12) + 70, bottom - 330);
+    UIView* ads = _buttons[@(ExfilRoleAds)];
+    _adsLock.center = CGPointMake(ads.center.x + 28, ads.center.y - 28);
+    if (![_roles.objectEnumerator.allObjects containsObject:@(ExfilRoleStick)]) {
+        [self restStick];
+    }
+}
+
+// Where the joystick waits when nobody is touching it
+- (void) restStick {
+    UIEdgeInsets safe = self.safeAreaInsets;
+    _stickCenter = CGPointMake(MAX(safe.left, 12) + 150, self.bounds.size.height - MAX(safe.bottom, 12) - 150);
+    _stickBase.center = _stickCenter;
+    _stickKnob.center = _stickCenter;
+    _stickBase.alpha = 0.55;
+    _stickKnob.alpha = 0.55;
+}
+
+- (ExfilCombatRole) roleForPoint:(CGPoint)p {
+    ExfilCombatRole best = ExfilRoleNone;
+    CGFloat bestDistance = CGFLOAT_MAX;
+    for (NSNumber* role in _buttons) {
+        UIView* b = _buttons[role];
+        CGFloat d = hypot(p.x - b.center.x, p.y - b.center.y);
+        if (d <= b.bounds.size.width / 2 + 10 && d < bestDistance) {
+            best = role.integerValue;
+            bestDistance = d;
+        }
+    }
+    if (best != ExfilRoleNone) return best;
+    // Left 42% moves, the rest looks around
+    return (p.x < self.bounds.size.width * 0.42) ? ExfilRoleStick : ExfilRoleLook;
+}
+
+#pragma mark Input
+
+- (void) key:(short)vk down:(BOOL)down {
+    NSNumber* k = @(vk);
+    if (down == [_keysDown containsObject:k]) return;
+    LiSendKeyboardEvent(vk, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, 0);
+    if (down) [_keysDown addObject:k]; else [_keysDown removeObject:k];
+}
+
+- (void) tapKey:(short)vk {
+    LiSendKeyboardEvent(vk, KEY_ACTION_DOWN, 0);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        LiSendKeyboardEvent(vk, KEY_ACTION_UP, 0);
+    });
+}
+
+- (void) setButton:(ExfilCombatRole)role pressed:(BOOL)pressed {
+    UIView* b = _buttons[@(role)];
+    UIView* fill = [b viewWithTag:1];
+    UIView* ink = [b viewWithTag:2];
+    UIColor* color = pressed ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] : [Utils exfilBone];
+    [UIView animateWithDuration:0.08 animations:^{
+        fill.alpha = pressed ? 1 : 0;
+        b.transform = pressed ? CGAffineTransformMakeScale(0.93, 0.93) : CGAffineTransformIdentity;
+    }];
+    if ([ink isKindOfClass:[UILabel class]]) ((UILabel*)ink).textColor = color; else ink.tintColor = color;
+}
+
+- (void) fireDown {
+    if (_fireCount++ == 0) {
+        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+    }
+}
+
+- (void) fireUp {
+    if (_fireCount > 0 && --_fireCount == 0) {
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+    }
+}
+
+- (void) setAdsLatched:(BOOL)latched {
+    _adsLatched = latched;
+    _adsLock.hidden = !latched;
+    [self setButton:ExfilRoleAds pressed:latched];
+    if (latched) {
+        _adsLock.transform = CGAffineTransformMakeScale(0.3, 0.3);
+        [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.8 options:0 animations:^{
+            self->_adsLock.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }
+}
+
+- (void) updateStickWithPoint:(CGPoint)p {
+    CGFloat dx = p.x - _stickCenter.x, dy = p.y - _stickCenter.y;
+    CGFloat dist = hypot(dx, dy);
+    CGFloat clamped = MIN(dist, kStickRadius);
+    CGFloat ux = dist > 0 ? dx / dist : 0, uy = dist > 0 ? dy / dist : 0;
+    _stickKnob.center = CGPointMake(_stickCenter.x + ux * clamped, _stickCenter.y + uy * clamped);
+
+    BOOL active = clamped > kStickRadius * 0.22;
+    [self key:kVK_W down:active && uy < -0.38];
+    [self key:kVK_S down:active && uy > 0.38];
+    [self key:kVK_A down:active && ux < -0.38];
+    [self key:kVK_D down:active && ux > 0.38];
+
+    // Push the stick fully forward to sprint
+    BOOL sprint = dist > kStickRadius * 1.05 && uy < -0.85;
+    if (sprint != _sprinting) {
+        _sprinting = sprint;
+        [self key:kVK_SHIFT down:sprint];
+        [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+        _stickBase.layer.borderColor = (sprint ? [Utils exfilFlare] : [[Utils exfilKhaki] colorWithAlphaComponent:0.35]).CGColor;
+        _stickBase.layer.borderWidth = sprint ? 2 : 0.5;
+    }
+}
+
+- (void) releaseStick {
+    for (NSNumber* k in @[@(kVK_W), @(kVK_A), @(kVK_S), @(kVK_D), @(kVK_SHIFT)]) {
+        [self key:k.shortValue down:NO];
+    }
+    _sprinting = NO;
+    _stickBase.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35].CGColor;
+    _stickBase.layer.borderWidth = 0.5;
+    [UIView animateWithDuration:0.2 animations:^{ [self restStick]; }];
+}
+
+- (void) look:(UITouch*)touch {
+    CGPoint now = [touch locationInView:self];
+    CGPoint last = [[_lastPoint objectForKey:touch] CGPointValue];
+    [_lastPoint setObject:[NSValue valueWithCGPoint:now] forKey:touch];
+    CGFloat gain = 2.2 * [Utils exfilLookSensitivity];
+    CGFloat x = (now.x - last.x) * gain + _lookRemainder.x;
+    CGFloat y = (now.y - last.y) * gain + _lookRemainder.y;
+    short sx = (short)x, sy = (short)y;
+    _lookRemainder = CGPointMake(x - sx, y - sy);
+    if (sx != 0 || sy != 0) {
+        LiSendMouseMoveEvent(sx, sy);
+    }
+}
+
+- (void) touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    for (UITouch* t in touches) {
+        CGPoint p = [t locationInView:self];
+        ExfilCombatRole role = [self roleForPoint:p];
+        // One finger per control (a second finger in the stick area looks instead)
+        if (role == ExfilRoleStick && [_roles.objectEnumerator.allObjects containsObject:@(ExfilRoleStick)]) {
+            role = ExfilRoleLook;
+        }
+        [_roles setObject:@(role) forKey:t];
+        [_lastPoint setObject:[NSValue valueWithCGPoint:p] forKey:t];
+        [_startPoint setObject:[NSValue valueWithCGPoint:p] forKey:t];
+        [_startTime setObject:@(CACurrentMediaTime()) forKey:t];
+        switch (role) {
+            case ExfilRoleStick:
+                _stickCenter = p;  // the stick appears under your thumb
+                _stickBase.center = p;
+                _stickKnob.center = p;
+                _stickBase.alpha = 1;
+                _stickKnob.alpha = 1;
+                break;
+            case ExfilRoleFire:
+            case ExfilRoleFireLeft:
+                [self fireDown];
+                [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+                [self setButton:role pressed:YES];
+                break;
+            case ExfilRoleAds:
+                if (_adsLatched) {
+                    // Tap again to unlock
+                    [self setAdsLatched:NO];
+                    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+                    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+                    [_roles setObject:@(ExfilRoleLook) forKey:t]; // the rest of this touch just looks
+                } else {
+                    LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
+                    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+                    [self setButton:role pressed:YES];
+                }
+                break;
+            case ExfilRoleCrouch:
+                [self key:kVK_C down:YES];
+                [Utils exfilImpact:UIImpactFeedbackStyleLight];
+                [self setButton:role pressed:YES];
+                break;
+            case ExfilRoleTab:
+                [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+                [self setButton:role pressed:YES];
+                break;
+            case ExfilRoleJump:
+            case ExfilRoleReload:
+            case ExfilRoleInteract:
+                [self tapKey:role == ExfilRoleJump ? kVK_SPACE : role == ExfilRoleReload ? kVK_R : kVK_F];
+                [Utils exfilImpact:UIImpactFeedbackStyleLight];
+                [self setButton:role pressed:YES];
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+- (void) touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    for (UITouch* t in touches) {
+        ExfilCombatRole role = [[_roles objectForKey:t] integerValue];
+        if (role == ExfilRoleStick) {
+            [self updateStickWithPoint:[t locationInView:self]];
+        } else if (role == ExfilRoleLook || role == ExfilRoleFire || role == ExfilRoleAds) {
+            // Drag FIRE or ADS to aim while shooting or aiming down sights
+            [self look:t];
+        }
+    }
+}
+
+- (void) endTouches:(NSSet<UITouch*>*)touches {
+    for (UITouch* t in touches) {
+        ExfilCombatRole role = [[_roles objectForKey:t] integerValue];
+        CFTimeInterval held = CACurrentMediaTime() - [[_startTime objectForKey:t] doubleValue];
+        CGPoint start = [[_startPoint objectForKey:t] CGPointValue];
+        CGPoint end = [t locationInView:self];
+        BOOL quickTap = held < 0.3 && hypot(end.x - start.x, end.y - start.y) < 12;
+        [_roles removeObjectForKey:t];
+        [_lastPoint removeObjectForKey:t];
+        [_startTime removeObjectForKey:t];
+        [_startPoint removeObjectForKey:t];
+        switch (role) {
+            case ExfilRoleStick:
+                [self releaseStick];
+                break;
+            case ExfilRoleFire:
+            case ExfilRoleFireLeft:
+                [self fireUp];
+                [self setButton:role pressed:NO];
+                break;
+            case ExfilRoleAds:
+                if (quickTap && t.phase != UITouchPhaseCancelled) {
+                    // A quick tap locks ADS on: keep holding the right button
+                    [self setAdsLatched:YES];
+                    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+                } else {
+                    // Press and hold: release when the finger lifts
+                    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+                    [self setButton:role pressed:NO];
+                }
+                break;
+            case ExfilRoleCrouch:
+                [self key:kVK_C down:NO];
+                [self setButton:role pressed:NO];
+                break;
+            case ExfilRoleJump:
+            case ExfilRoleReload:
+            case ExfilRoleInteract:
+                [self setButton:role pressed:NO];
+                break;
+            case ExfilRoleTab:
+                [self setButton:role pressed:NO];
+                if (t.phase != UITouchPhaseCancelled && self.onInventory) {
+                    dispatch_async(dispatch_get_main_queue(), self.onInventory);
+                }
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+- (void) touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { [self endTouches:touches]; }
+- (void) touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { [self endTouches:touches]; }
+
+- (CGRect) tabButtonFrame {
+    [self layoutIfNeeded];
+    UIView* tab = _buttons[@(ExfilRoleTab)];
+    return CGRectMake(tab.center.x - tab.bounds.size.width / 2, tab.center.y - tab.bounds.size.height / 2,
+                      tab.bounds.size.width, tab.bounds.size.height);
+}
+
+- (void) releaseAll {
+    NSMutableSet<UITouch*>* all = [NSMutableSet set];
+    for (UITouch* t in _roles.keyEnumerator) [all addObject:t];
+    [self endTouches:all];
+    if (_adsLatched) {
+        [self setAdsLatched:NO];
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+    }
+    if (_fireCount > 0) {
+        _fireCount = 0;
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+    }
+    for (NSNumber* k in [_keysDown copy]) {
+        [self key:k.shortValue down:NO];
+    }
+}
+
+@end
+
 @implementation ExfilScrollStrip {
     UIVisualEffectView* _glass;
     UIButton* _speedButton;
@@ -268,6 +687,11 @@ static NSString* const kExfilScrollSpeedNames[] = { @"½×", @"1×", @"2×", @"3
     UILabel *_exfilHudLabel;
     NSTimer *_exfilHudTimer;
     BOOL _exfilKeyboardUp;
+    ExfilCombatOverlay *_exfilCombat;
+    UIButton *_exfilCombatButton;
+    BOOL _exfilInventory;          // combat controls set aside while the inventory is open
+    UIView *_exfilBackToCombat;     // the TAB button kept on screen while the inventory is open
+    NSLayoutConstraint *_exfilStripCenterY;
 #endif
     NSTimer *_resizeTimer;
 
@@ -300,6 +724,10 @@ static NSString* const kExfilScrollSpeedNames[] = { @"½×", @"1×", @"2×", @"3
 
 - (void)viewDidLoad
 {
+
+
+
+
 
 
     [super viewDidLoad];
@@ -537,6 +965,7 @@ static NSString* const kExfilScrollSpeedNames[] = { @"½×", @"1×", @"2×", @"3
 
 - (void) returnToMainFrame {
 #if !TARGET_OS_TV
+    [_exfilCombat releaseAll];
     [_exfilFadeTimer invalidate];
     _exfilFadeTimer = nil;
     [_exfilHudTimer invalidate];
@@ -553,6 +982,10 @@ static NSString* const kExfilScrollSpeedNames[] = { @"½×", @"1×", @"2×", @"3
 
 // This will fire if the user opens control center or gets a low battery message
 - (void)applicationWillResignActive:(NSNotification *)notification {
+#if !TARGET_OS_TV
+    // Never leave a key or mouse button held while the app isn't in front
+    [_exfilCombat releaseAll];
+#endif
     if (_inactivityTimer != nil) {
         [_inactivityTimer invalidate];
     }
@@ -637,12 +1070,15 @@ static NSString* const kExfilScrollSpeedNames[] = { @"½×", @"1×", @"2×", @"3
     _exfilModeHighlight.userInteractionEnabled = NO;
     [modes insertSubview:_exfilModeHighlight atIndex:0];
 
+    _exfilCombatButton = [self exfilButtonWithSymbol:@"scope" label:@"Combat controls" action:@selector(exfilCombatTapped)];
+    _exfilCombatButton.layer.cornerRadius = 19;
     UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[
         [self exfilButtonWithSymbol:@"keyboard" label:@"Keyboard" action:@selector(exfilKeyboardTapped)],
         (_exfilMonitorButton = [self exfilButtonWithSymbol:@"gauge.with.dots.needle.67percent" label:@"Connection monitor" action:@selector(exfilMonitorTapped)]),
         [self exfilDivider],
         modes,
         [self exfilDivider],
+        _exfilCombatButton,
         [self exfilButtonWithSymbol:@"chevron.down.circle" label:@"Hide controls" action:@selector(exfilHideTapped)],
         [self exfilButtonWithSymbol:@"xmark" label:@"Disconnect" action:@selector(exfilExitTapped)],
     ]];
@@ -673,7 +1109,7 @@ static NSString* const kExfilScrollSpeedNames[] = { @"½×", @"1×", @"2×", @"3
     [self.view addSubview:_exfilScrollStrip];
     [NSLayoutConstraint activateConstraints:@[
         [_exfilScrollStrip.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-10],
-        [_exfilScrollStrip.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor constant:-30],
+        (_exfilStripCenterY = [_exfilScrollStrip.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor constant:-30]),
         [_exfilScrollStrip.widthAnchor constraintEqualToConstant:48],
         [_exfilScrollStrip.heightAnchor constraintEqualToConstant:250],
     ]];
@@ -753,6 +1189,14 @@ static NSString* const kExfilScrollSpeedNames[] = { @"½×", @"1×", @"2×", @"3
 }
 
 - (void) exfilKeyboardWillShow:(NSNotification*)note {
+    // Rotation and hardware keyboards also send this; only react when a
+    // keyboard really covers part of the screen
+    CGRect end = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect covered = CGRectIntersection([self.view convertRect:end fromView:nil], self.view.bounds);
+    if (CGRectIsNull(covered) || covered.size.height < 100) {
+        [self exfilKeyboardWillHide:note];
+        return;
+    }
     _exfilKeyboardUp = YES;
     [_exfilFadeTimer invalidate];
     [UIView animateWithDuration:0.2 animations:^{
@@ -850,11 +1294,13 @@ static NSString* const kExfilScrollSpeedNames[] = { @"½×", @"1×", @"2×", @"3
 }
 
 - (void) exfilBringControlsToFront {
+    if (_exfilCombat != nil) [self.view bringSubviewToFront:_exfilCombat];
     [self.view bringSubviewToFront:_exfilHud];
     [self.view bringSubviewToFront:_exfilScrollStrip];
     [self.view bringSubviewToFront:_exfilDock];
     [self.view bringSubviewToFront:_exfilGrabber];
     [self.view bringSubviewToFront:_exfilToast];
+    if (_exfilBackToCombat != nil) [self.view bringSubviewToFront:_exfilBackToCombat];
 }
 
 // Full strength while in use, then fade so they don't cover the game
@@ -933,6 +1379,131 @@ static NSString* const kExfilScrollSpeedNames[] = { @"½×", @"1×", @"2×", @"3
     [super viewDidLayoutSubviews];
     if (_exfilModeHighlight != nil) {
         [self applyExfilTouchMode:[_streamView isAbsoluteTouchMode] animated:NO];
+        [self updateExfilCombatAvailability];
+    }
+}
+
+#pragma mark - Exfil combat controls
+
+// TAB: open the inventory, put the combat controls away and hand touches back
+// to the normal mouse (touch or trackpad mode). "Back to combat" closes it.
+- (void) setExfilInventory:(BOOL)open {
+    [self setExfilInventory:open sendTab:YES];
+}
+
+- (void) setExfilInventory:(BOOL)open sendTab:(BOOL)sendTab {
+    if (open == _exfilInventory || _exfilCombat == nil) {
+        if (!open) { [_exfilBackToCombat removeFromSuperview]; _exfilBackToCombat = nil; _exfilInventory = NO; _exfilStripCenterY.constant = -30; }
+        return;
+    }
+    _exfilInventory = open;
+    if (sendTab) {
+        LiSendKeyboardEvent(0x09, KEY_ACTION_DOWN, 0);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            LiSendKeyboardEvent(0x09, KEY_ACTION_UP, 0);
+        });
+    }
+    if (open) {
+        [_exfilCombat releaseAll];
+        [UIView animateWithDuration:0.2 animations:^{ self->_exfilCombat.alpha = 0; } completion:^(BOOL f) {
+            if (self->_exfilInventory) self->_exfilCombat.hidden = YES;
+        }];
+        _exitSwipeRecognizer.enabled = YES;
+
+        // Keep a TAB button exactly where the combat one was; tapping it closes the inventory
+        CGRect tabFrame = [self.view convertRect:[_exfilCombat tabButtonFrame] fromView:_exfilCombat];
+        UIVisualEffectView* tab = ExfilGlassView(tabFrame.size.width / 2);
+        tab.translatesAutoresizingMaskIntoConstraints = YES;
+        tab.frame = tabFrame;
+        UIView* fill = [[UIView alloc] initWithFrame:tab.bounds];
+        fill.backgroundColor = [Utils exfilKhaki];
+        fill.userInteractionEnabled = NO;
+        [tab.contentView addSubview:fill];
+        UIButton* back = [UIButton buttonWithType:UIButtonTypeCustom];
+        back.frame = tab.bounds;
+        [back setTitle:@"TAB" forState:UIControlStateNormal];
+        back.titleLabel.font = [Utils exfilFontOfSize:19];
+        [back setTitleColor:[UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] forState:UIControlStateNormal];
+        back.accessibilityLabel = @"Close inventory";
+        [back addTarget:self action:@selector(exfilBackToCombatTapped) forControlEvents:UIControlEventTouchUpInside];
+        [tab.contentView addSubview:back];
+        [self.view addSubview:tab];
+        tab.alpha = 0;
+        [UIView animateWithDuration:0.2 animations:^{ tab.alpha = 1; }];
+        _exfilBackToCombat = tab;
+
+        // Scroll strip for the stash, always shown here, moved down clear of TAB
+        CGFloat stripTop = CGRectGetMaxY(tabFrame) + 14;
+        _exfilStripCenterY.constant = MAX(-30, stripTop + 125 - self.view.bounds.size.height / 2);
+        _exfilScrollStrip.hidden = NO;
+        _exfilScrollStrip.transform = CGAffineTransformIdentity;
+        _exfilScrollStrip.alpha = 1;
+        [self.view layoutIfNeeded];
+    } else {
+        _exfilCombat.hidden = NO;
+        [self exfilBringControlsToFront];
+        [UIView animateWithDuration:0.2 animations:^{ self->_exfilCombat.alpha = 1; }];
+        _exfilScrollStrip.hidden = YES;
+        _exfilStripCenterY.constant = -30;
+        _exitSwipeRecognizer.enabled = NO;
+        UIView* pill = _exfilBackToCombat;
+        _exfilBackToCombat = nil;
+        [UIView animateWithDuration:0.2 animations:^{ pill.alpha = 0; } completion:^(BOOL f) { [pill removeFromSuperview]; }];
+    }
+}
+
+- (void) exfilBackToCombatTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [self setExfilInventory:NO];
+}
+
+// Only on the big inner screen, in landscape
+- (BOOL) exfilCombatAvailable {
+    CGSize size = self.view.bounds.size;
+    return size.width >= 700 && size.width > size.height;
+}
+
+- (void) updateExfilCombatAvailability {
+    BOOL available = [self exfilCombatAvailable];
+    _exfilCombatButton.hidden = !available;
+    if (!available && _exfilCombat != nil) {
+        [self setExfilCombat:NO];
+    }
+}
+
+- (void) exfilCombatTapped {
+    [self wakeExfilControls];
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [self setExfilCombat:(_exfilCombat == nil)];
+}
+
+- (void) setExfilCombat:(BOOL)on {
+    if (on && _exfilCombat == nil && [self exfilCombatAvailable]) {
+        _exfilCombat = [[ExfilCombatOverlay alloc] initWithFrame:self.view.bounds];
+        _exfilCombat.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        __weak typeof(self) weakSelf = self;
+        _exfilCombat.onInventory = ^{ [weakSelf setExfilInventory:YES]; };
+        _exfilCombat.alpha = 0;
+        [self.view addSubview:_exfilCombat];
+        [self exfilBringControlsToFront];
+        [UIView animateWithDuration:0.25 animations:^{ self->_exfilCombat.alpha = 1; }];
+        _exfilScrollStrip.hidden = YES;
+        _exitSwipeRecognizer.enabled = NO; // the joystick sits near the left edge
+        _exfilCombatButton.backgroundColor = [Utils exfilKhaki];
+        _exfilCombatButton.tintColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1];
+        [self showExfilToast:@"COMBAT CONTROLS ON"];
+    }
+    else if (!on && _exfilCombat != nil) {
+        [self setExfilInventory:NO sendTab:NO];
+        [_exfilCombat releaseAll];
+        ExfilCombatOverlay* overlay = _exfilCombat;
+        _exfilCombat = nil;
+        [UIView animateWithDuration:0.2 animations:^{ overlay.alpha = 0; } completion:^(BOOL finished) { [overlay removeFromSuperview]; }];
+        _exfilScrollStrip.hidden = _exfilHidden;
+        _exitSwipeRecognizer.enabled = YES;
+        _exfilCombatButton.backgroundColor = [UIColor clearColor];
+        _exfilCombatButton.tintColor = [Utils exfilBone];
+        [self showExfilToast:@"COMBAT CONTROLS OFF"];
     }
 }
 
@@ -984,7 +1555,7 @@ static NSString* const kExfilScrollSpeedNames[] = { @"½×", @"1×", @"2×", @"3
     [Utils exfilImpact:UIImpactFeedbackStyleLight];
     _exfilHidden = NO;
     _exfilDock.hidden = NO;
-    _exfilScrollStrip.hidden = NO;
+    _exfilScrollStrip.hidden = (_exfilCombat != nil);
     [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:0 animations:^{
         self->_exfilDock.alpha = 1;
         self->_exfilDock.transform = CGAffineTransformIdentity;

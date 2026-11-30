@@ -67,6 +67,8 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (void) setExfilHapticsEnabled:(BOOL)on;
 + (BOOL) exfilAutoFadeControls;          // default YES
 + (void) setExfilAutoFadeControls:(BOOL)on;
++ (double) exfilLookSensitivity;         // combat look, 0.3 ... 3.0, default 1.0
++ (void) setExfilLookSensitivity:(double)value;
 + (void) exfilImpact:(UIImpactFeedbackStyle)style;
 + (void) exfilSelectionTick;
 #endif

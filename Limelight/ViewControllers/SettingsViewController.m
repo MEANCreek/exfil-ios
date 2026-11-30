@@ -21,6 +21,7 @@
     NSArray<UIView*>* _exfilRows; // the settings rows, top to bottom
     UILabel* _exfilResolutionLabel;
     UILabel* _exfilPointerLabel;
+    UILabel* _exfilLookLabel;
 }
 
 @dynamic overrideUserInterfaceStyle;
@@ -201,6 +202,16 @@ BOOL isCustomResolution(CGSize res) {
             label.minimumScaleFactor = 0.7;
             if ([label.text isEqualToString:@"RESOLUTION"]) {
                 _exfilResolutionLabel = label;
+            }
+            // Tarkov only takes mouse and keyboard, so Moonlight's gamepad options don't apply
+            NSDictionary<NSString*, UISegmentedControl*>* gamepadRows = @{
+                @"ON-SCREEN CONTROLS": self.onscreenControlSelector,
+                @"MULTI-CONTROLLER MODE": self.multiControllerSelector,
+                @"SWAP A/B AND X/Y BUTTONS": self.swapABXYButtonsSelector,
+            };
+            if (gamepadRows[label.text] != nil) {
+                label.hidden = YES;
+                gamepadRows[label.text].hidden = YES;
             }
             if ([label.text isEqualToString:@"STATISTICS OVERLAY"]) {
                 // Replaced by Exfil's connection monitor (in the Exfil section)
@@ -617,7 +628,11 @@ BOOL isCustomResolution(CGSize res) {
     NSInteger framerate = [self getChosenFrameRate];
     NSInteger height = [self getChosenStreamHeight];
     NSInteger width = [self getChosenStreamWidth];
+#if TARGET_OS_TV
     NSInteger onscreenControls = [self.onscreenControlSelector selectedSegmentIndex];
+#else
+    NSInteger onscreenControls = 0; // Exfil: no on-screen gamepad
+#endif
     BOOL optimizeGames = [self.optimizeSettingsSelector selectedSegmentIndex] == 1;
     BOOL multiController = [self.multiControllerSelector selectedSegmentIndex] == 1;
     BOOL swapABXYButtons = [self.swapABXYButtonsSelector selectedSegmentIndex] == 1;
@@ -698,6 +713,15 @@ BOOL isCustomResolution(CGSize res) {
     [pointer addTarget:self action:@selector(exfilPointerSpeedChanged:) forControlEvents:UIControlEventValueChanged];
     [self.scrollView addSubview:pointer];
 
+    _exfilLookLabel = [self exfilHeading:@""];
+    [self updateExfilLookLabel];
+    UISlider* look = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 200, 34)];
+    look.minimumValue = 0.3;
+    look.maximumValue = 3.0;
+    look.value = [Utils exfilLookSensitivity];
+    [look addTarget:self action:@selector(exfilLookChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:look];
+
     return @[
         section,
         _exfilPointerLabel, pointer,
@@ -705,6 +729,7 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPointerAcceleration] ? 1 : 0 action:@selector(exfilAccelerationChanged:)],
         [self exfilHeading:@"SCROLL STRIP SPEED"],
         [self exfilSegments:@[@"½×", @"1×", @"2×", @"3×"] selected:[Utils exfilScrollSpeedIndex] action:@selector(exfilScrollSpeedChanged:)],
+        _exfilLookLabel, look,
         [self exfilHeading:@"CONNECTION MONITOR"],
         [self exfilSegments:@[@"Off", @"Compact", @"Detailed"] selected:[Utils exfilConnectionMonitor] action:@selector(exfilMonitorChanged:)],
         [self exfilHeading:@"MATCH SCREEN RESOLUTION"],
@@ -728,6 +753,19 @@ BOOL isCustomResolution(CGSize res) {
     }
     [Utils setExfilPointerSpeed:snapped];
     [self updateExfilPointerLabel];
+}
+
+- (void) updateExfilLookLabel {
+    _exfilLookLabel.text = [NSString stringWithFormat:@"COMBAT LOOK SENSITIVITY: %.1f×", [Utils exfilLookSensitivity]];
+}
+
+- (void) exfilLookChanged:(UISlider*)slider {
+    double snapped = round(slider.value * 10) / 10.0;
+    if (snapped != [Utils exfilLookSensitivity]) {
+        [Utils exfilSelectionTick];
+    }
+    [Utils setExfilLookSensitivity:snapped];
+    [self updateExfilLookLabel];
 }
 
 - (void) exfilAccelerationChanged:(UISegmentedControl*)c { [Utils setExfilPointerAcceleration:c.selectedSegmentIndex == 1]; }

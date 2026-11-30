@@ -938,6 +938,16 @@ static NSMutableSet* hostList;
     [_settingsButton setTarget:self.revealViewController];
     [_settingsButton setAction:@selector(revealToggle:)];
 
+    // Exfil: Gunsmith button (works without connecting to a PC)
+    UIBarButtonItem* gunsmith = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"wrench.and.screwdriver.fill"]
+                                                                 style:UIBarButtonItemStylePlain
+                                                                target:self
+                                                                action:@selector(openGunsmith)];
+    gunsmith.accessibilityLabel = @"Gunsmith";
+    NSMutableArray* rightItems = [self.navigationItem.rightBarButtonItems mutableCopy] ?: [NSMutableArray array];
+    [rightItems addObject:gunsmith];
+    self.navigationItem.rightBarButtonItems = rightItems;
+
     // Exfil look (this screen is a collection view, so the background goes in its backgroundView)
     UIView* exfilBackground = [[UIView alloc] initWithFrame:self.view.bounds];
     [Utils applyExfilBackgroundToView:exfilBackground];
@@ -1459,6 +1469,12 @@ static NSMutableSet* hostList;
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     [Utils layoutExfilBackgroundInView:self.collectionView.backgroundView];
+}
+#endif
+
+#if !TARGET_OS_TV
+- (void)openGunsmith {
+    [self presentViewController:[GunsmithLauncher makeViewController] animated:YES completion:nil];
 }
 #endif
 
