@@ -14,6 +14,7 @@
 #import "RelativeTouchHandler.h"
 #import "AbsoluteTouchHandler.h"
 #import "KeyboardInputField.h"
+#import "Utils.h"
 
 static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 
@@ -352,43 +353,202 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
         [touchHandler touchesBegan:touches withEvent:event];
         
         if ([[event allTouches] count] == 3) {
-            if (isInputingText) {
-                Log(LOG_D, @"Closing the keyboard");
-                [keyInputField resignFirstResponder];
-                isInputingText = false;
-            } else {
-                Log(LOG_D, @"Opening the keyboard");
-                // Prepare the textbox used to capture keyboard events.
-                keyInputField.delegate = self;
-                keyInputField.text = @"0";
-#if !TARGET_OS_TV
-                // Prepare the toolbar above the keyboard for more options
-                UIToolbar *customToolbarView = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, self.bounds.size.width, 44)];
-                
-                UIBarButtonItem *doneBarButton = [self createButtonWithImageNamed:@"DoneIcon.png" backgroundColor:[UIColor clearColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x00 isToggleable:NO];
-                UIBarButtonItem *windowsBarButton = [self createButtonWithImageNamed:@"WindowsIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x5B isToggleable:YES];
-                UIBarButtonItem *tabBarButton = [self createButtonWithImageNamed:@"TabIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x09 isToggleable:NO];
-                UIBarButtonItem *shiftBarButton = [self createButtonWithImageNamed:@"ShiftIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0xA0 isToggleable:YES];
-                UIBarButtonItem *escapeBarButton = [self createButtonWithImageNamed:@"EscapeIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x1B isToggleable:NO];
-                UIBarButtonItem *controlBarButton = [self createButtonWithImageNamed:@"ControlIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0xA2 isToggleable:YES];
-                UIBarButtonItem *altBarButton = [self createButtonWithImageNamed:@"AltIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0xA4 isToggleable:YES];
-                UIBarButtonItem *deleteBarButton = [self createButtonWithImageNamed:@"DeleteIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x2E isToggleable:NO];
-                UIBarButtonItem *flexibleSpace = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
-                
-                [customToolbarView setItems:[NSArray arrayWithObjects:doneBarButton, windowsBarButton, escapeBarButton, tabBarButton, shiftBarButton, controlBarButton, altBarButton, deleteBarButton, flexibleSpace, nil]];
-                keyInputField.inputAccessoryView = customToolbarView;
-#endif
-                [keyInputField becomeFirstResponder];
-                [keyInputField addTarget:self action:@selector(onKeyboardPressed:) forControlEvents:UIControlEventEditingChanged];
-                
-                // Undo causes issues for our state management, so turn it off
-                [keyInputField.undoManager disableUndoRegistration];
-                
-                isInputingText = true;
-            }
+            [self toggleKeyboard];
         }
     }
 }
+
+- (void) toggleKeyboard {
+    if (isInputingText) {
+        Log(LOG_D, @"Closing the keyboard");
+        [keyInputField resignFirstResponder];
+        isInputingText = false;
+    } else {
+        Log(LOG_D, @"Opening the keyboard");
+        // Prepare the textbox used to capture keyboard events.
+        keyInputField.delegate = self;
+        keyInputField.text = @"0";
+#if !TARGET_OS_TV
+        // Exfil: a glass row of PC keys above the keyboard
+        keyInputField.inputAccessoryView = [self exfilKeyRow];
+#endif
+        [keyInputField becomeFirstResponder];
+        [keyInputField addTarget:self action:@selector(onKeyboardPressed:) forControlEvents:UIControlEventEditingChanged];
+        
+        // Undo causes issues for our state management, so turn it off
+        [keyInputField.undoManager disableUndoRegistration];
+        
+        isInputingText = true;
+    }
+}
+
+#if !TARGET_OS_TV
+- (BOOL) isAbsoluteTouchMode {
+    return [touchHandler isKindOfClass:[AbsoluteTouchHandler class]];
+}
+
+- (void) setAbsoluteTouchMode:(BOOL)absolute {
+    if (absolute == [self isAbsoluteTouchMode]) {
+        return;
+    }
+    if (absolute) {
+        touchHandler = [[AbsoluteTouchHandler alloc] initWithView:self];
+        // On-screen gamepad controls don't work in absolute mode
+        [onScreenControls setLevel:OnScreenControlsLevelOff];
+    }
+    else {
+        touchHandler = [[RelativeTouchHandler alloc] initWithView:self];
+    }
+}
+#endif
+
+#if !TARGET_OS_TV
+#pragma mark - Exfil key row
+
+static UIColor* ExfilKeyFill(void) { return [UIColor colorWithWhite:1 alpha:0.09]; }
+
+- (UIButton*) exfilKey:(NSString*)title symbol:(NSString*)symbol keyCode:(short)keyCode toggle:(BOOL)toggle {
+    UIButton* key = [UIButton buttonWithType:UIButtonTypeCustom];
+    if (symbol != nil) {
+        UIImageSymbolConfiguration* config = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
+        [key setImage:[UIImage systemImageNamed:symbol withConfiguration:config] forState:UIControlStateNormal];
+        key.tintColor = [Utils exfilBone];
+    }
+    if (title != nil) {
+        [key setTitle:title forState:UIControlStateNormal];
+        key.titleLabel.font = [Utils exfilFontOfSize:19];
+        [key setTitleColor:[Utils exfilBone] forState:UIControlStateNormal];
+    }
+    key.accessibilityLabel = title ?: symbol;
+    key.backgroundColor = ExfilKeyFill();
+    key.layer.cornerRadius = 9;
+    key.layer.cornerCurve = kCACornerCurveContinuous;
+    key.layer.borderWidth = 0.5;
+    key.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.25].CGColor;
+    key.contentEdgeInsets = UIEdgeInsetsMake(0, 12, 0, 12);
+    key.translatesAutoresizingMaskIntoConstraints = NO;
+    [key.heightAnchor constraintEqualToConstant:38].active = YES;
+    [key.widthAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    objc_setAssociatedObject(key, "keyCode", @(keyCode), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(key, "isToggleable", @(toggle), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(key, "isOn", @(NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [key addTarget:self action:@selector(exfilKeyTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [key addTarget:self action:@selector(exfilKeyPressedIn:) forControlEvents:UIControlEventTouchDown];
+    [key addTarget:self action:@selector(exfilKeyReleased:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    return key;
+}
+
+- (UIView*) exfilKeyGap {
+    UIView* gap = [[UIView alloc] init];
+    gap.translatesAutoresizingMaskIntoConstraints = NO;
+    [gap.widthAnchor constraintEqualToConstant:6].active = YES;
+    return gap;
+}
+
+- (UIView*) exfilKeyRow {
+    UIVisualEffectView* bar = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+    bar.frame = CGRectMake(0, 0, self.bounds.size.width, 54);
+    bar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    UIView* hairline = [[UIView alloc] initWithFrame:CGRectMake(0, 0, bar.bounds.size.width, 0.5)];
+    hairline.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.3];
+    hairline.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [bar.contentView addSubview:hairline];
+
+    NSMutableArray<UIView*>* keys = [NSMutableArray arrayWithArray:@[
+        [self exfilKey:nil symbol:@"keyboard.chevron.compact.down" keyCode:0 toggle:NO],
+        [self exfilKeyGap],
+        [self exfilKey:@"ESC" symbol:nil keyCode:0x1B toggle:NO],
+        [self exfilKey:@"TAB" symbol:nil keyCode:0x09 toggle:NO],
+        [self exfilKey:@"SHIFT" symbol:nil keyCode:0xA0 toggle:YES],
+        [self exfilKey:@"CTRL" symbol:nil keyCode:0xA2 toggle:YES],
+        [self exfilKey:@"ALT" symbol:nil keyCode:0xA4 toggle:YES],
+        [self exfilKey:nil symbol:@"squareshape.split.2x2" keyCode:0x5B toggle:YES],
+        [self exfilKey:@"DEL" symbol:nil keyCode:0x2E toggle:NO],
+        [self exfilKeyGap],
+        [self exfilKey:nil symbol:@"arrow.left" keyCode:0x25 toggle:NO],
+        [self exfilKey:nil symbol:@"arrow.up" keyCode:0x26 toggle:NO],
+        [self exfilKey:nil symbol:@"arrow.down" keyCode:0x28 toggle:NO],
+        [self exfilKey:nil symbol:@"arrow.right" keyCode:0x27 toggle:NO],
+        [self exfilKeyGap],
+    ]];
+    for (int i = 1; i <= 12; i++) {
+        [keys addObject:[self exfilKey:[NSString stringWithFormat:@"F%d", i] symbol:nil keyCode:(short)(0x6F + i) toggle:NO]];
+    }
+
+    UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:keys];
+    stack.axis = UILayoutConstraintAxisHorizontal;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 6;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIScrollView* scroller = [[UIScrollView alloc] init];
+    scroller.showsHorizontalScrollIndicator = NO;
+    scroller.alwaysBounceHorizontal = YES;
+    scroller.delaysContentTouches = NO;
+    scroller.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroller addSubview:stack];
+    [bar.contentView addSubview:scroller];
+    [NSLayoutConstraint activateConstraints:@[
+        [scroller.leadingAnchor constraintEqualToAnchor:bar.contentView.leadingAnchor],
+        [scroller.trailingAnchor constraintEqualToAnchor:bar.contentView.trailingAnchor],
+        [scroller.topAnchor constraintEqualToAnchor:bar.contentView.topAnchor],
+        [scroller.bottomAnchor constraintEqualToAnchor:bar.contentView.bottomAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:scroller.contentLayoutGuide.leadingAnchor constant:10],
+        [stack.trailingAnchor constraintEqualToAnchor:scroller.contentLayoutGuide.trailingAnchor constant:-10],
+        [stack.centerYAnchor constraintEqualToAnchor:scroller.frameLayoutGuide.centerYAnchor],
+        [stack.heightAnchor constraintEqualToConstant:38],
+    ]];
+    return bar;
+}
+
+- (void) exfilStyleKey:(UIButton*)key on:(BOOL)on {
+    UIColor* ink = on ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] : [Utils exfilBone];
+    key.backgroundColor = on ? [Utils exfilKhaki] : ExfilKeyFill();
+    [key setTitleColor:ink forState:UIControlStateNormal];
+    key.tintColor = ink;
+}
+
+- (void) exfilKeyPressedIn:(UIButton*)key {
+    [UIView animateWithDuration:0.08 animations:^{ key.transform = CGAffineTransformMakeScale(0.94, 0.94); }];
+    if (![objc_getAssociatedObject(key, "isOn") boolValue]) {
+        key.backgroundColor = [UIColor colorWithWhite:1 alpha:0.2];
+    }
+}
+
+- (void) exfilKeyReleased:(UIButton*)key {
+    [UIView animateWithDuration:0.15 animations:^{ key.transform = CGAffineTransformIdentity; }];
+    [self exfilStyleKey:key on:[objc_getAssociatedObject(key, "isOn") boolValue]];
+}
+
+- (void) exfilKeyTapped:(UIButton*)key {
+    [self exfilKeyReleased:key];
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    short keyCode = [objc_getAssociatedObject(key, "keyCode") shortValue];
+    if (keyCode == 0) {
+        [keyInputField resignFirstResponder];
+        isInputingText = false;
+        return;
+    }
+    if ([objc_getAssociatedObject(key, "isToggleable") boolValue]) {
+        // Modifiers stay held until tapped again
+        BOOL on = ![objc_getAssociatedObject(key, "isOn") boolValue];
+        objc_setAssociatedObject(key, "isOn", @(on), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [self exfilStyleKey:key on:on];
+        LiSendKeyboardEvent(keyCode, on ? KEY_ACTION_DOWN : KEY_ACTION_UP, 0);
+        if (on) {
+            [keysDown addObject:@(keyCode)];
+        } else {
+            [keysDown removeObject:@(keyCode)];
+        }
+    }
+    else {
+        LiSendKeyboardEvent(keyCode, KEY_ACTION_DOWN, 0);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            LiSendKeyboardEvent(keyCode, KEY_ACTION_UP, 0);
+        });
+    }
+}
+#endif
 
 - (UIBarButtonItem *)createButtonWithImageNamed:(NSString *)imageName backgroundColor:(UIColor *)backgroundColor target:(id)target action:(SEL)action keyCode:(NSInteger)keyCode isToggleable:(BOOL)isToggleable {
     UIImage *image = [UIImage imageNamed:imageName];

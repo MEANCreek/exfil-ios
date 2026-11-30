@@ -29,6 +29,12 @@
                   config:(StreamConfiguration*)streamConfig;
 - (void) showOnScreenControls;
 - (OnScreenControlsLevel) getCurrentOscState;
+- (void) toggleKeyboard;
+
+#if !TARGET_OS_TV
+- (BOOL) isAbsoluteTouchMode;
+- (void) setAbsoluteTouchMode:(BOOL)absolute;
+#endif
 
 #if !TARGET_OS_TV
 - (void) updateCursorLocation:(CGPoint)location isMouse:(BOOL)isMouse;

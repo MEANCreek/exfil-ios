@@ -147,6 +147,33 @@
     return TRUE;
 }
 
+- (NSDictionary*) exfilConnectionStats {
+    video_stats_t stats;
+    if (!_connection || ![_connection getVideoStats:&stats]) {
+        return nil;
+    }
+    float interval = stats.endTime - stats.startTime;
+    if (interval <= 0) {
+        return nil;
+    }
+    NSMutableDictionary* out = [NSMutableDictionary dictionary];
+    out[@"fps"] = @(stats.receivedFrames / interval);
+    out[@"mbps"] = @((stats.receivedBytes * 8.0) / interval / 1000000.0);
+    out[@"lossPercent"] = @(stats.totalFrames > 0 ? 100.0 * stats.networkDroppedFrames / stats.totalFrames : 0);
+    uint32_t rtt, variance;
+    if (LiGetEstimatedRttInfo(&rtt, &variance)) {
+        out[@"rttMs"] = @(rtt);
+        out[@"jitterMs"] = @(variance);
+    }
+    if (stats.framesWithHostProcessingLatency != 0) {
+        out[@"hostMs"] = @((float)stats.totalHostProcessingLatency / stats.framesWithHostProcessingLatency / 10.f);
+    }
+    out[@"codec"] = [_connection getActiveCodecName] ?: @"";
+    out[@"width"] = @(_config.width);
+    out[@"height"] = @(_config.height);
+    return out;
+}
+
 - (NSString*) getStatsOverlayText {
     video_stats_t stats;
     

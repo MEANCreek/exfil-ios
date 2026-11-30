@@ -21,6 +21,7 @@ typedef struct {
     int framesWithHostProcessingLatency;
     int maxHostProcessingLatency;
     int minHostProcessingLatency;
+    long long receivedBytes; // Exfil: video bytes received in this window, for the connection monitor
 } video_stats_t;
 
 @interface Connection : NSOperation <NSStreamDelegate>

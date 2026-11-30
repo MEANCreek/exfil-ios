@@ -92,6 +92,13 @@
     }];
 }
 
+- (void) saveAbsoluteTouchMode:(BOOL)absolute {
+    [_managedObjectContext performBlockAndWait:^{
+        [self retrieveSettings].absoluteTouchMode = absolute;
+        [self saveData];
+    }];
+}
+
 - (void) updateHost:(TemporaryHost *)host {
     [_managedObjectContext performBlockAndWait:^{
         // Add a new persistent managed object if one doesn't exist
@@ -149,17 +156,42 @@
 
 - (Settings*) retrieveSettings {
     NSArray* fetchedRecords = [self fetchRecords:@"Settings"];
+    Settings* settings;
     if (fetchedRecords.count == 0) {
         // create a new settings object with the default values
         NSEntityDescription* entity = [NSEntityDescription entityForName:@"Settings" inManagedObjectContext:_managedObjectContext];
-        Settings* settings = [[Settings alloc] initWithEntity:entity insertIntoManagedObjectContext:_managedObjectContext];
-        
-        return settings;
+        settings = [[Settings alloc] initWithEntity:entity insertIntoManagedObjectContext:_managedObjectContext];
     } else {
         // we should only ever have 1 settings object stored
-        return [fetchedRecords objectAtIndex:0];
+        settings = [fetchedRecords objectAtIndex:0];
     }
+#if !TARGET_OS_TV
+    [self applyExfilDefaultsTo:settings];
+#endif
+    return settings;
 }
+
+#if !TARGET_OS_TV
+// Exfil: Moonlight starts at 720p, 60 FPS and 10 Mbps. Once, replace that with
+// settings for a fast, sharp, high frame rate stream. Anything changed in
+// Settings afterwards is kept.
+- (void) applyExfilDefaultsTo:(Settings*)settings {
+    static NSString* const key = @"ExfilTunedDefaultsV1";
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:key]) {
+        return;
+    }
+    BOOL highRefresh = [UIScreen mainScreen].maximumFramesPerSecond > 62;
+    settings.framerate = @(highRefresh ? 120 : 60);
+    settings.bitrate = @(60000);              // 60 Mbps: sharp at the Duo's resolutions, fine on home Wi-Fi
+    settings.preferredCodec = CODEC_PREF_AUTO; // HEVC on this phone: efficient and hardware-decoded
+    settings.useFramePacing = NO;             // lowest latency rather than smoothest pacing
+    settings.enableHdr = NO;                  // 8-bit SDR decodes fastest
+    settings.absoluteTouchMode = YES;         // tap where you want to click
+    settings.onscreenControls = @0;           // no gamepad overlay
+    [self saveData];
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:key];
+}
+#endif
 
 - (void) removeApp:(TemporaryApp*)app {
     [_managedObjectContext performBlockAndWait:^{

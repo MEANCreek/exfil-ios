@@ -219,6 +219,38 @@ static NSString* const kExfilGradientName = @"ExfilGradient";
 }
 #endif
 
+#if !TARGET_OS_TV
+static id ExfilDefault(NSString* key, id fallback) {
+    id value = [[NSUserDefaults standardUserDefaults] objectForKey:key];
+    return value ?: fallback;
+}
+
++ (double) exfilPointerSpeed { return MIN(MAX([ExfilDefault(@"ExfilPointerSpeed", @1.0) doubleValue], 0.5), 2.0); }
++ (void) setExfilPointerSpeed:(double)speed { [[NSUserDefaults standardUserDefaults] setDouble:speed forKey:@"ExfilPointerSpeed"]; }
++ (BOOL) exfilPointerAcceleration { return [ExfilDefault(@"ExfilPointerAcceleration", @YES) boolValue]; }
++ (void) setExfilPointerAcceleration:(BOOL)on { [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"ExfilPointerAcceleration"]; }
++ (NSInteger) exfilScrollSpeedIndex { return MIN(MAX([ExfilDefault(@"ExfilScrollSpeedIndex", @1) integerValue], 0), 3); }
++ (void) setExfilScrollSpeedIndex:(NSInteger)index { [[NSUserDefaults standardUserDefaults] setInteger:index forKey:@"ExfilScrollSpeedIndex"]; }
++ (NSInteger) exfilConnectionMonitor { return MIN(MAX([ExfilDefault(@"ExfilConnectionMonitor", @1) integerValue], 0), 2); }
++ (void) setExfilConnectionMonitor:(NSInteger)mode { [[NSUserDefaults standardUserDefaults] setInteger:mode forKey:@"ExfilConnectionMonitor"]; }
++ (BOOL) exfilHapticsEnabled { return [ExfilDefault(@"ExfilHaptics", @YES) boolValue]; }
++ (void) setExfilHapticsEnabled:(BOOL)on { [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"ExfilHaptics"]; }
++ (BOOL) exfilAutoFadeControls { return [ExfilDefault(@"ExfilAutoFade", @YES) boolValue]; }
++ (void) setExfilAutoFadeControls:(BOOL)on { [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"ExfilAutoFade"]; }
+
++ (void) exfilImpact:(UIImpactFeedbackStyle)style {
+    if ([self exfilHapticsEnabled]) {
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:style] impactOccurred];
+    }
+}
+
++ (void) exfilSelectionTick {
+    if ([self exfilHapticsEnabled]) {
+        [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+    }
+}
+#endif
+
 + (void) addHelpOptionToDialog:(UIAlertController*)dialog {
 #if !TARGET_OS_TV
     // tvOS doesn't have a browser

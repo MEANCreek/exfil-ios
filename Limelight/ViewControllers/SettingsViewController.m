@@ -9,6 +9,8 @@
 #import "SettingsViewController.h"
 #import "TemporarySettings.h"
 #import "DataManager.h"
+#import "Utils.h"
+#import "SWRevealViewController.h"
 
 #import <VideoToolbox/VideoToolbox.h>
 #import <AVFoundation/AVFoundation.h>
@@ -16,11 +18,14 @@
 @implementation SettingsViewController {
     NSInteger _bitrate;
     NSInteger _lastSelectedResolutionIndex;
+    NSArray<UIView*>* _exfilRows; // the settings rows, top to bottom
+    UILabel* _exfilResolutionLabel;
+    UILabel* _exfilPointerLabel;
 }
 
 @dynamic overrideUserInterfaceStyle;
 
-static NSString* bitrateFormat = @"Bitrate: %.1f Mbps";
+static NSString* bitrateFormat = @"BITRATE: %.1f MBPS";
 static const int bitrateTable[] = {
     500,
     1000,
@@ -69,7 +74,49 @@ CGSize resolutionTable[RESOLUTION_TABLE_SIZE];
 
 // This view is rooted at a ScrollView. To make it scrollable,
 // we'll update content size here.
+// Exfil: lay the rows out in one column that fits the visible part of the
+// panel, instead of the storyboard's fixed frames (which ran off the side
+// of the iPhone Duo's screens).
+- (void) layoutExfilRows {
+    if (_exfilRows == nil) {
+        return;
+    }
+    CGFloat visibleWidth = self.view.bounds.size.width;
+    if (self.view.window != nil) {
+        // The panel can be wider than the screen it's shown on
+        visibleWidth = MIN(visibleWidth, self.view.window.bounds.size.width);
+    }
+#if !TARGET_OS_TV
+    SWRevealViewController* reveal = self.revealViewController;
+    if (reveal != nil && reveal.rearViewRevealWidth > 0) {
+        visibleWidth = MIN(visibleWidth, reveal.rearViewRevealWidth);
+    }
+#endif
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    CGFloat left = MAX(20, safe.left + 12);
+    CGFloat width = MAX(120, visibleWidth - left - 20);
+    CGFloat y = MAX(20, safe.top + 8);
+
+    for (UIView* row in _exfilRows) {
+        if (row.hidden) {
+            continue;
+        }
+        CGFloat height = row.frame.size.height;
+        if ([row isKindOfClass:[UILabel class]]) {
+            height = MAX(height, 24);
+        }
+        row.frame = CGRectMake(left, y, width, height);
+        y += height + ([row isKindOfClass:[UILabel class]] ? 8 : 22);
+    }
+}
+
 -(void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self layoutExfilRows];
+    if (!self.resolutionDisplayView.hidden) {
+        [self updateResolutionDisplayViewText];
+    }
+
     CGFloat highestViewY = 0;
     
     // Enumerate the scroll view's subviews looking for the
@@ -100,16 +147,10 @@ CGSize resolutionTable[RESOLUTION_TABLE_SIZE];
 - (void)viewSafeAreaInsetsDidChange {
     [super viewSafeAreaInsetsDidChange];
     
-    if (@available(iOS 11.0, *)) {
-        for (UIView* view in self.view.subviews) {
-            // HACK: The official safe area is much too large for our purposes
-            // so we'll just use the presence of any safe area to indicate we should
-            // pad by 20.
-            if (self.view.safeAreaInsets.left >= 20 || self.view.safeAreaInsets.right >= 20) {
-                view.frame = CGRectMake(view.frame.origin.x + 20, view.frame.origin.y, view.frame.size.width, view.frame.size.height);
-            }
-        }
-    }
+    // Exfil: the old fix here shifted every row 20 points right each time it
+    // ran, which pushed Settings off the screen after a fold or rotation.
+    // layoutExfilRows accounts for the safe area instead.
+    [self.view setNeedsLayout];
 }
 
 BOOL isCustomResolution(CGSize res) {
@@ -133,6 +174,45 @@ BOOL isCustomResolution(CGSize res) {
     if (@available(iOS 13.0, tvOS 13.0, *)) {
         self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     }
+
+    // Exfil: remember the rows in their storyboard order and restyle the headings
+    NSMutableArray<UIView*>* rows = [NSMutableArray array];
+    for (UIView* view in self.scrollView.subviews) {
+        if ([view isKindOfClass:[UILabel class]] ||
+            [view isKindOfClass:[UISegmentedControl class]] ||
+            [view isKindOfClass:[UISlider class]] ||
+            view == self.resolutionDisplayView) {
+            [rows addObject:view];
+        }
+    }
+    [rows sortUsingComparator:^NSComparisonResult(UIView* a, UIView* b) {
+        return a.frame.origin.y < b.frame.origin.y ? NSOrderedAscending :
+               a.frame.origin.y > b.frame.origin.y ? NSOrderedDescending : NSOrderedSame;
+    }];
+    _exfilRows = rows;
+#if !TARGET_OS_TV
+    for (UIView* row in rows) {
+        if ([row isKindOfClass:[UILabel class]]) {
+            UILabel* label = (UILabel*)row;
+            label.text = label.text.uppercaseString;
+            label.font = [Utils exfilFontOfSize:21];
+            label.textColor = [Utils exfilKhaki];
+            label.adjustsFontSizeToFitWidth = YES;
+            label.minimumScaleFactor = 0.7;
+            if ([label.text isEqualToString:@"RESOLUTION"]) {
+                _exfilResolutionLabel = label;
+            }
+            if ([label.text isEqualToString:@"STATISTICS OVERLAY"]) {
+                // Replaced by Exfil's connection monitor (in the Exfil section)
+                label.hidden = YES;
+                self.statsOverlaySelector.hidden = YES;
+                [self.statsOverlaySelector setSelectedSegmentIndex:0];
+            }
+        }
+    }
+    [self updateExfilResolutionRow];
+    _exfilRows = [[self exfilRows] arrayByAddingObjectsFromArray:_exfilRows];
+#endif
     
     DataManager* dataMan = [[DataManager alloc] init];
     TemporarySettings* currentSettings = [dataMan getSettings];
@@ -503,6 +583,11 @@ BOOL isCustomResolution(CGSize res) {
 }
 
 - (NSInteger) getChosenStreamHeight {
+#if !TARGET_OS_TV
+    if ([Utils matchScreenEnabled]) {
+        return (NSInteger)[self exfilScreenStreamSize].height;
+    }
+#endif
     // because the 4k resolution can be removed
     BOOL lastSegmentSelected = [self.resolutionSelector selectedSegmentIndex] + 1 == [self.resolutionSelector numberOfSegments];
     if (lastSegmentSelected) {
@@ -513,6 +598,11 @@ BOOL isCustomResolution(CGSize res) {
 }
 
 - (NSInteger) getChosenStreamWidth {
+#if !TARGET_OS_TV
+    if ([Utils matchScreenEnabled]) {
+        return (NSInteger)[self exfilScreenStreamSize].width;
+    }
+#endif
     // because the 4k resolution can be removed
     BOOL lastSegmentSelected = [self.resolutionSelector selectedSegmentIndex] + 1 == [self.resolutionSelector numberOfSegments];
     if (lastSegmentSelected) {
@@ -561,6 +651,111 @@ BOOL isCustomResolution(CGSize res) {
     // Dispose of any resources that can be recreated.
 }
 
+
+#if !TARGET_OS_TV
+- (CGSize) exfilScreenStreamSize {
+    UIWindow* window = self.view.window ?: UIApplication.sharedApplication.windows.firstObject;
+    return [Utils streamSizeForBounds:window.bounds.size scale:window.screen.scale];
+}
+#endif
+
+#if !TARGET_OS_TV
+#pragma mark - Exfil settings
+
+- (UILabel*) exfilHeading:(NSString*)text {
+    UILabel* label = [[UILabel alloc] init];
+    label.text = text;
+    label.font = [Utils exfilFontOfSize:21];
+    label.textColor = [Utils exfilKhaki];
+    label.adjustsFontSizeToFitWidth = YES;
+    label.minimumScaleFactor = 0.7;
+    label.frame = CGRectMake(0, 0, 200, 24);
+    [self.scrollView addSubview:label];
+    return label;
+}
+
+- (UISegmentedControl*) exfilSegments:(NSArray<NSString*>*)titles selected:(NSInteger)index action:(SEL)action {
+    UISegmentedControl* control = [[UISegmentedControl alloc] initWithItems:titles];
+    control.selectedSegmentIndex = index;
+    control.frame = CGRectMake(0, 0, 200, 32);
+    [control addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:control];
+    return control;
+}
+
+- (NSArray<UIView*>*) exfilRows {
+    UILabel* section = [self exfilHeading:@"EXFIL"];
+    section.font = [Utils exfilFontOfSize:28];
+    section.textColor = [Utils exfilBone];
+    section.frame = CGRectMake(0, 0, 200, 32);
+
+    _exfilPointerLabel = [self exfilHeading:@""];
+    [self updateExfilPointerLabel];
+    UISlider* pointer = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 200, 34)];
+    pointer.minimumValue = 0.5;
+    pointer.maximumValue = 2.0;
+    pointer.value = [Utils exfilPointerSpeed];
+    [pointer addTarget:self action:@selector(exfilPointerSpeedChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:pointer];
+
+    return @[
+        section,
+        _exfilPointerLabel, pointer,
+        [self exfilHeading:@"POINTER ACCELERATION"],
+        [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPointerAcceleration] ? 1 : 0 action:@selector(exfilAccelerationChanged:)],
+        [self exfilHeading:@"SCROLL STRIP SPEED"],
+        [self exfilSegments:@[@"½×", @"1×", @"2×", @"3×"] selected:[Utils exfilScrollSpeedIndex] action:@selector(exfilScrollSpeedChanged:)],
+        [self exfilHeading:@"CONNECTION MONITOR"],
+        [self exfilSegments:@[@"Off", @"Compact", @"Detailed"] selected:[Utils exfilConnectionMonitor] action:@selector(exfilMonitorChanged:)],
+        [self exfilHeading:@"MATCH SCREEN RESOLUTION"],
+        [self exfilSegments:@[@"Off", @"On"] selected:[Utils matchScreenEnabled] ? 1 : 0 action:@selector(exfilMatchScreenChanged:)],
+        [self exfilHeading:@"HAPTICS"],
+        [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilHapticsEnabled] ? 1 : 0 action:@selector(exfilHapticsChanged:)],
+        [self exfilHeading:@"FADE CONTROLS WHEN IDLE"],
+        [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilAutoFadeControls] ? 1 : 0 action:@selector(exfilAutoFadeChanged:)],
+        [self exfilHeading:@"STREAM"],
+    ];
+}
+
+- (void) updateExfilPointerLabel {
+    _exfilPointerLabel.text = [NSString stringWithFormat:@"TRACKPAD POINTER SPEED: %.1f×", [Utils exfilPointerSpeed]];
+}
+
+- (void) exfilPointerSpeedChanged:(UISlider*)slider {
+    double snapped = round(slider.value * 10) / 10.0;
+    if (snapped != [Utils exfilPointerSpeed]) {
+        [Utils exfilSelectionTick];
+    }
+    [Utils setExfilPointerSpeed:snapped];
+    [self updateExfilPointerLabel];
+}
+
+- (void) exfilAccelerationChanged:(UISegmentedControl*)c { [Utils setExfilPointerAcceleration:c.selectedSegmentIndex == 1]; }
+- (void) exfilScrollSpeedChanged:(UISegmentedControl*)c { [Utils setExfilScrollSpeedIndex:c.selectedSegmentIndex]; }
+- (void) exfilMonitorChanged:(UISegmentedControl*)c { [Utils setExfilConnectionMonitor:c.selectedSegmentIndex]; }
+- (void) exfilHapticsChanged:(UISegmentedControl*)c { [Utils setExfilHapticsEnabled:c.selectedSegmentIndex == 1]; }
+- (void) exfilAutoFadeChanged:(UISegmentedControl*)c { [Utils setExfilAutoFadeControls:c.selectedSegmentIndex == 1]; }
+
+- (void) exfilMatchScreenChanged:(UISegmentedControl*)c {
+    [Utils setMatchScreenEnabled:c.selectedSegmentIndex == 1];
+    [self updateExfilResolutionRow];
+    [self updateBitrate];
+    [self.view setNeedsLayout];
+}
+
+- (void) updateExfilResolutionRow {
+    BOOL match = [Utils matchScreenEnabled];
+    if (match) {
+        // The stream follows the screen (and the fold), so there's nothing to pick
+        CGSize size = [self exfilScreenStreamSize];
+        _exfilResolutionLabel.text = [NSString stringWithFormat:@"RESOLUTION: MATCHES SCREEN (%d×%d NOW)", (int)size.width, (int)size.height];
+    } else {
+        _exfilResolutionLabel.text = @"RESOLUTION";
+    }
+    self.resolutionSelector.hidden = match;
+    self.resolutionDisplayView.hidden = match;
+}
+#endif
 
 #pragma mark - Navigation
 

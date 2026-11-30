@@ -53,6 +53,22 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (void) applyExfilBackgroundToView:(UIView*)view;
 + (void) layoutExfilBackgroundInView:(UIView*)view;
 + (UIImage*) exfilTintedImage:(UIImage*)image;
+
+// Exfil preferences (Settings → Exfil rows)
++ (double) exfilPointerSpeed;            // 0.5 ... 2.0, default 1.0
++ (void) setExfilPointerSpeed:(double)speed;
++ (BOOL) exfilPointerAcceleration;       // default YES
++ (void) setExfilPointerAcceleration:(BOOL)on;
++ (NSInteger) exfilScrollSpeedIndex;     // 0 = ½×, 1 = 1×, 2 = 2×, 3 = 3×; default 1
++ (void) setExfilScrollSpeedIndex:(NSInteger)index;
++ (NSInteger) exfilConnectionMonitor;    // 0 = off, 1 = compact, 2 = detailed; default 1
++ (void) setExfilConnectionMonitor:(NSInteger)mode;
++ (BOOL) exfilHapticsEnabled;            // default YES
++ (void) setExfilHapticsEnabled:(BOOL)on;
++ (BOOL) exfilAutoFadeControls;          // default YES
++ (void) setExfilAutoFadeControls:(BOOL)on;
++ (void) exfilImpact:(UIImpactFeedbackStyle)style;
++ (void) exfilSelectionTick;
 #endif
 
 @end

@@ -41,4 +41,7 @@
 - (void) updateUniqueId:(NSString*)uniqueId;
 - (NSString*) getUniqueId;
 
+// Exfil: remember the touch mode picked from the stream's control bar
+- (void) saveAbsoluteTouchMode:(BOOL)absolute;
+
 @end

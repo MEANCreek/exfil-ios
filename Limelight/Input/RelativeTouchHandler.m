@@ -9,12 +9,20 @@
 #import "RelativeTouchHandler.h"
 
 #include <Limelight.h>
+#import "Utils.h"
 
 static const int REFERENCE_WIDTH = 1280;
 static const int REFERENCE_HEIGHT = 720;
 
 @implementation RelativeTouchHandler {
     CGPoint touchLocation, originalLocation;
+#if !TARGET_OS_TV
+    // Exfil: sub-pixel leftovers and finger speed for smooth, accelerated movement
+    CGPoint moveRemainder;
+    CFTimeInterval lastMoveTime;
+    CGFloat smoothedSpeed;
+    UIImpactFeedbackGenerator* haptic;
+#endif
     BOOL touchMoved;
     BOOL isDragging;
     NSTimer* dragTimer;
@@ -55,8 +63,49 @@ static const int REFERENCE_HEIGHT = 720;
     if (!touchMoved && !isDragging){
         isDragging = true;
         LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+#if !TARGET_OS_TV
+        // A firm tap so you can feel the item being picked up
+        [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+#endif
     }
 }
+
+#if !TARGET_OS_TV
+// Exfil: move the pointer the same amount in both directions (Moonlight
+// scaled X and Y separately, so on a tall phone screen sideways moves were
+// ~2.5x faster), keep fractions of a pixel instead of dropping them, and
+// speed up fast swipes while keeping slow moves precise, like a laptop trackpad.
+- (void)sendPointerMoveFrom:(CGPoint)from to:(CGPoint)to {
+    CFTimeInterval now = CACurrentMediaTime();
+    CGFloat dx = to.x - from.x;
+    CGFloat dy = to.y - from.y;
+    CGFloat distance = hypot(dx, dy);
+    CFTimeInterval dt = MAX(now - lastMoveTime, 1.0 / 240.0);
+    if (now - lastMoveTime > 0.1) {
+        smoothedSpeed = 0; // first movement after a pause
+    }
+    smoothedSpeed = smoothedSpeed * 0.6 + (distance / dt) * 0.4; // points per second
+    lastMoveTime = now;
+
+    // Stream pixels per screen point: the stream matches the screen, so this is its scale
+    // (0.55 of the screen scale: the full scale tracked too fast)
+    CGFloat base = 0.55 * (view.window.screen.scale > 0 ? view.window.screen.scale : 3.0);
+    CGFloat t = MIN(MAX((smoothedSpeed - 120.0) / 1400.0, 0.0), 1.0);
+    base *= [Utils exfilPointerSpeed];
+    CGFloat gain = [Utils exfilPointerAcceleration]
+        ? base * (0.75 + 1.15 * t * t * (3 - 2 * t)) // smoothstep: 0.75x slow to 1.9x fast
+        : base * 1.1;
+
+    CGFloat outX = dx * gain + moveRemainder.x;
+    CGFloat outY = dy * gain + moveRemainder.y;
+    int sendX = (int)outX;
+    int sendY = (int)outY;
+    moveRemainder = CGPointMake(outX - sendX, outY - sendY);
+    if (sendX != 0 || sendY != 0) {
+        LiSendMouseMoveEvent(sendX, sendY);
+    }
+}
+#endif
 
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
     touchMoved = false;
@@ -64,8 +113,11 @@ static const int REFERENCE_HEIGHT = 720;
     if ([[event allTouches] count] == 1) {
         UITouch *touch = [[event allTouches] anyObject];
         originalLocation = touchLocation = [touch locationInView:view];
+#if !TARGET_OS_TV
+        moveRemainder = CGPointZero;
+#endif
         if (!isDragging) {
-            dragTimer = [NSTimer scheduledTimerWithTimeInterval:0.650
+            dragTimer = [NSTimer scheduledTimerWithTimeInterval:0.450
                                                      target:self
                                                    selector:@selector(onDragStart:)
                                                    userInfo:nil
@@ -88,6 +140,7 @@ static const int REFERENCE_HEIGHT = 720;
         if (touchLocation.x != currentLocation.x ||
             touchLocation.y != currentLocation.y)
         {
+#if TARGET_OS_TV
             int deltaX = (currentLocation.x - touchLocation.x) * (REFERENCE_WIDTH / view.bounds.size.width);
             int deltaY = (currentLocation.y - touchLocation.y) * (REFERENCE_HEIGHT / view.bounds.size.height);
             
@@ -101,6 +154,13 @@ static const int REFERENCE_HEIGHT = 720;
                     touchMoved = true;
                 }
             }
+#else
+            [self sendPointerMoveFrom:touchLocation to:currentLocation];
+            touchLocation = currentLocation;
+            if ([self isConfirmedMove:touchLocation from:originalLocation]) {
+                touchMoved = true;
+            }
+#endif
         }
     } else if ([[event allTouches] count] == 2) {
         CGPoint firstLocation = [[[[event allTouches] allObjects] objectAtIndex:0] locationInView:view];
@@ -129,6 +189,9 @@ static const int REFERENCE_HEIGHT = 720;
         LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
     } else if (!touchMoved) {
         if (peakTouchCount == 2) {
+#if !TARGET_OS_TV
+            [Utils exfilImpact:UIImpactFeedbackStyleLight];
+#endif
             dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
                 Log(LOG_D, @"Sending right mouse button press");
                 
