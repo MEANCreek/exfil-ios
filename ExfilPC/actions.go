@@ -109,6 +109,10 @@ func (a *App) runAction(id string) error {
 		"device.unpair":    {"Removing a paired device", func(l func(string, ...any)) error { return a.doUnpair(l, arg) }},
 		"self.install":     {"Installing Exfil PC", doInstallSelf},
 		"self.update":      {"Updating Exfil PC", a.doUpdate},
+		"hags.on":          {"Turning on GPU scheduling", a.doHAGS},
+		"gamemode.on":      {"Turning on Game Mode", doGameMode},
+		"power.high":       {"Changing the power plan", doPowerPlan},
+		"speedtest.allow":  {"Allowing the speed test", doSpeedTestRule},
 		"self.check":       {"Checking for updates", a.doCheckUpdate},
 	}
 	j, ok := jobs[id]
@@ -372,6 +376,29 @@ func (a *App) doSetupAll(logf func(string, ...any)) error {
 			return err
 		}
 	}
+	lat := readLatencyFacts()
+	if lat.powerErr == nil && !fastPowerPlan(lat.powerGUID, lat.powerName) {
+		if err := step("Setting the power plan to High performance", func(l func(string, ...any)) error { return doPowerPlan(l) }); err != nil {
+			logf("Skipped: %v", err)
+		}
+		// The new plan has its own sleep setting
+		sleepMin, sleepErr = sysSleepTimeoutAC()
+	}
+	if lat.gameErr == nil && !lat.gameMode {
+		if err := step("Turning on Game Mode", doGameMode); err != nil {
+			logf("Skipped: %v", err)
+		}
+	}
+	if lat.hagsErr == nil && !lat.hags {
+		if err := step("Turning on GPU scheduling", a.doHAGS); err != nil {
+			logf("Skipped: %v", err)
+		}
+	}
+	if countEnabledInbound(lat.speedRules) < 2 {
+		if err := step("Allowing the phone's speed test through the firewall", doSpeedTestRule); err != nil {
+			logf("Skipped: %v", err)
+		}
+	}
 	if sleepErr == nil && sleepMin != 0 {
 		if err := step("Keeping this PC awake", doSleep); err != nil {
 			logf("Skipped: %v", err)
@@ -400,6 +427,12 @@ func (a *App) doSetupAll(logf func(string, ...any)) error {
 		}
 	}
 	logf("If a browser tab from Apollo asks you to sign in, close it. Everything is done from here.")
+	a.mu.Lock()
+	restart := a.hagsRestart
+	a.mu.Unlock()
+	if restart {
+		logf("Restart the PC when it suits you: GPU scheduling turns on at the next start.")
+	}
 	logf("Last step: pair your phone. In Exfil, tap this PC and type the PIN it shows into Pair a phone.")
 	return nil
 }

@@ -156,12 +156,16 @@ type Profile struct {
 	Title      string `json:"title"`
 	Detail     string `json:"detail"`
 	MaxBitrate int    `json:"maxBitrate"` // Kbps, 0 = no cap
+	// FEC is Apollo's fec_percentage: repair data sent with each frame, so a few
+	// lost packets (common on cellular) are rebuilt instead of freezing the
+	// picture until a new full frame arrives. 0 = Apollo's default (20).
+	FEC int `json:"fec"`
 }
 
 var profiles = []Profile{
-	{"balanced", "Balanced", "Caps the stream at 50 Mbps. Good on home Wi-Fi and 5G.", 50000},
-	{"mobile", "Mobile data", "Caps the stream at 20 Mbps to save data and ride out weak signal.", 20000},
-	{"lan", "No cap", "The phone's own bitrate setting decides. Best picture on strong Wi-Fi.", 0},
+	{"balanced", "Balanced", "Caps the stream at 50 Mbps. Good on home Wi-Fi, 5G and away from home.", 50000, 0},
+	{"mobile", "Mobile data", "Caps the stream at 20 Mbps to save data, and sends twice Apollo's usual repair data so lost packets on weak signal don't freeze the picture.", 20000, 40},
+	{"lan", "No cap", "The phone's own bitrate setting decides. Best picture on strong Wi-Fi.", 0, 0},
 }
 
 func profileByID(id string) Profile {
@@ -173,7 +177,11 @@ func profileByID(id string) Profile {
 	return profiles[0]
 }
 
-// desiredConf is the set of sunshine.conf keys Exfil PC manages.
+// desiredConf is the set of sunshine.conf keys Exfil PC manages: the stream
+// profile's caps, and the lowest-latency encoder settings for the card Apollo
+// encodes on. Names and values were checked against Apollo's src/config.cpp
+// and docs/configuration.md (master, Dec 2026); an empty value removes the
+// key so Apollo's default applies.
 func desiredConf(p Profile, gpus []GPU) map[string]string {
 	set := map[string]string{
 		"max_bitrate": fmt.Sprint(p.MaxBitrate),
@@ -181,12 +189,41 @@ func desiredConf(p Profile, gpus []GPU) map[string]string {
 	if p.MaxBitrate == 0 {
 		set["max_bitrate"] = "" // remove the key: Apollo's default is no cap
 	}
-	for _, g := range gpus {
-		if g.Vendor == "nvidia" {
-			set["nvenc_preset"] = "1" // P1: fastest, lowest latency
-		}
+	set["fec_percentage"] = "" // remove the key: Apollo's default (20)
+	if p.FEC > 0 {
+		set["fec_percentage"] = fmt.Sprint(p.FEC)
+	}
+	main := mainGPU(gpus)
+	if main == nil {
+		return set
+	}
+	for k, v := range encoderConf[main.Vendor] {
+		set[k] = v
 	}
 	return set
+}
+
+// encoderConf holds the lowest-latency settings per GPU maker. Booleans are
+// written "enabled"/"disabled" (Apollo reads true/yes/enable(d)/on as true).
+var encoderConf = map[string]map[string]string{
+	"nvidia": {
+		"nvenc_preset":             "1",        // P1, fastest (1-7; higher = more encode latency)
+		"nvenc_twopass":            "disabled", // default quarter_res adds a pre-pass per frame
+		"nvenc_spatial_aq":         "disabled", // default; docs: "may reduce performance"
+		"nvenc_vbv_increase":       "0",        // default: single-frame VBV, no frame-size bursts
+		"nvenc_realtime_hags":      "enabled",  // default: realtime GPU priority when HAGS is on
+		"nvenc_latency_over_power": "enabled",  // default: high power mode; off "can lead to significantly increased encoding latency"
+	},
+	"amd": {
+		"amd_usage":       "ultralowlatency", // default, fastest usage
+		"amd_quality":     "speed",           // default balanced
+		"amd_preanalysis": "disabled",        // default; docs: costs latency
+		"amd_vbaq":        "disabled",        // default enabled; skips per-block quality analysis
+		// amd_rc stays at Apollo's default vbr_latency: its docs say it "generally works best"
+	},
+	"intel": {
+		"qsv_preset": "veryfast", // default medium
+	},
 }
 
 // tuningDiff lists which managed keys differ from what we want.

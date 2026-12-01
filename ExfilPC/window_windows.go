@@ -21,7 +21,7 @@ func showWindow(url string) bool {
 			Title:  "Exfil PC",
 			Width:  1180,
 			Height: 820,
-			IconId: 0, // default icon
+			IconId: 1, // the Exfil logo (winres/winres.json, RT_GROUP_ICON #1)
 			Center: true,
 		},
 	})

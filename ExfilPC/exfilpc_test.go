@@ -31,18 +31,31 @@ func TestMergeConfRemovesEmpty(t *testing.T) {
 func TestTuningDiff(t *testing.T) {
 	gpus := []GPU{{Name: "NVIDIA GeForce RTX 4070", Vendor: "nvidia"}}
 	want := desiredConf(profileByID("balanced"), gpus)
-	if d := tuningDiff(map[string]string{}, want); len(d) != 2 {
-		t.Fatalf("fresh conf should need 2 keys, got %v", d)
+	if d := tuningDiff(map[string]string{}, want); len(d) != 7 {
+		t.Fatalf("fresh conf should need max_bitrate and 6 NVENC keys, got %v", d)
 	}
-	if d := tuningDiff(map[string]string{"max_bitrate": "50000", "nvenc_preset": "1"}, want); len(d) != 0 {
+	applied := map[string]string{"max_bitrate": "50000"}
+	for k, v := range encoderConf["nvidia"] {
+		applied[k] = v
+	}
+	if d := tuningDiff(applied, want); len(d) != 0 {
 		t.Fatalf("applied conf should match, got %v", d)
 	}
-	if d := tuningDiff(map[string]string{"max_bitrate": "50000", "nvenc_preset": "1", "hevc_mode": "1"}, want); len(d) != 1 {
+	applied["fec_percentage"] = "30" // v0.2.1's Balanced: back to Apollo's default
+	if d := tuningDiff(applied, want); len(d) != 1 {
+		t.Fatalf("old repair-data setting should be flagged, got %v", d)
+	}
+	delete(applied, "fec_percentage")
+	applied["hevc_mode"] = "1"
+	if d := tuningDiff(applied, want); len(d) != 1 {
 		t.Fatalf("hevc off should be flagged, got %v", d)
 	}
 	lan := desiredConf(profileByID("lan"), nil)
 	if d := tuningDiff(map[string]string{}, lan); len(d) != 0 {
 		t.Fatalf("no-cap on a default conf should match, got %v", d)
+	}
+	if d := tuningDiff(map[string]string{"fec_percentage": "40"}, lan); len(d) != 1 || d[0] != "fec_percentage" {
+		t.Fatalf("no-cap should put repair data back to Apollo's default, got %v", d)
 	}
 }
 

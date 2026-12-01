@@ -108,7 +108,9 @@ type App struct {
 	sleepMin    int
 	sleepErr    error
 	regCount    int
+	latency     latencyFacts
 	slowAt      time.Time
+	hagsRestart bool // turned GPU scheduling on; Windows applies it at the next start
 
 	// Stream sampling
 	lastSent   uint64
@@ -164,6 +166,7 @@ func (a *App) refreshSlow() {
 	fw, ferr := sysFirewallRules("Apollo")
 	vd := sysDevicePresent("SudoVDA") || sysDevicePresent("SudoMaker")
 	sm, serr := sysSleepTimeoutAC()
+	lat := readLatencyFacts()
 	rc := 0
 	for _, k := range displayCacheKeys {
 		n, _ := sysRegistrySubkeyCount(k)
@@ -172,6 +175,7 @@ func (a *App) refreshSlow() {
 	a.slowMu.Lock()
 	a.gpus, a.gpuErr, a.firewall, a.firewallErr = gpus, gerr, fw, ferr
 	a.vdisplayPnP, a.sleepMin, a.sleepErr, a.regCount = vd, sm, serr, rc
+	a.latency = lat
 	a.slowAt = time.Now()
 	a.slowMu.Unlock()
 }
@@ -226,7 +230,9 @@ var displayCacheKeys = []string{
 func (a *App) refresh() {
 	a.slowMu.Lock()
 	gpus, gpuErr, fw, vdPnP, sleepMin, sleepErr, regCount := a.gpus, a.gpuErr, a.firewall, a.vdisplayPnP, a.sleepMin, a.sleepErr, a.regCount
+	lat := a.latency
 	a.slowMu.Unlock()
+	latChecks := a.latencyChecks(lat) // GPU scheduling, Game Mode, power plan, speed test
 
 	st := Status{Profiles: profiles, Profile: getSettings().Profile, Mock: isMock, Version: version, Updated: time.Now()}
 	st.PC = PCInfo{Name: sysComputerName(), Windows: sysWindowsVersion(), LAN: lanAddresses()}
@@ -261,6 +267,9 @@ func (a *App) refresh() {
 
 	// 2. Graphics
 	add(gpuCheck(gpus, gpuErr, &st.PC))
+	for _, c := range latChecks[:3] {
+		add(c)
+	}
 
 	// 3. Apollo installed
 	ap := Check{ID: "apollo", Group: "Streaming host", Title: "Apollo streaming host"}
@@ -380,6 +389,7 @@ func (a *App) refresh() {
 		fwc.Actions = []Action{{ID: "firewall.add", Label: "Allow Apollo", Primary: true}}
 	}
 	add(fwc)
+	add(latChecks[3])
 
 	// 9. Tailscale
 	add(a.tailscaleCheck(&st.PC))

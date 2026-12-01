@@ -7,6 +7,8 @@ One program for the gaming PC. It takes a fresh Windows PC to "ready to stream t
 | Installs **Apollo**, the streaming host | Downloads the latest `Apollo-x.y.z.exe` from Apollo's GitHub releases and runs it silently (`/S`). Apollo's installer also adds its SudoVDA virtual display driver, firewall rules and the `ApolloService` service. If Sunshine is installed, Exfil PC turns it off, because the two use the same ports. |
 | Creates Apollo's login and remembers it | Makes the user `exfil` with a random password, saved encrypted with Windows DPAPI in `%ProgramData%\Exfil PC\settings.json`. Or type an existing login, or reset a forgotten one (`sunshine.exe --creds`). |
 | Applies Exfil settings | Writes `max_bitrate` (by stream profile) and, on NVIDIA, `nvenc_preset = 1` into `C:\Program Files\Apollo\config\sunshine.conf`, keeps every other line, backs up the old file, and turns HEVC back on if it was off. Profiles: **Balanced** (50 Mbps cap), **Mobile data** (20 Mbps), **No cap**. |
+| Tunes for the lowest latency | Writes the fastest encoder settings for the card Apollo encodes on (checked against Apollo's `src/config.cpp` and docs). NVIDIA: `nvenc_preset = 1`, `nvenc_twopass = disabled`, `nvenc_spatial_aq = disabled`, `nvenc_vbv_increase = 0`, `nvenc_realtime_hags = enabled`, `nvenc_latency_over_power = enabled`. AMD: `amd_usage = ultralowlatency`, `amd_quality = speed`, `amd_preanalysis = disabled`, `amd_vbaq = disabled` (`amd_rc` stays at Apollo's default `vbr_latency`, which its docs recommend). Intel: `qsv_preset = veryfast`. Checks Windows' hardware-accelerated GPU scheduling, Game Mode and power plan, each with a fix button. |
+| Speed test for the phone | Plain HTTP on TCP 47920, all interfaces, while Exfil PC runs: `GET /exfil/speedtest/ping` → 204; `GET /exfil/speedtest/download?bytes=N` → N random bytes (capped at 64 MB; 429 when 4 are running). Firewall rule "Exfil PC speed test" allows it from the local subnet (private networks) and Tailscale addresses. |
 | Pairs the phone | You type the 4-digit PIN Exfil shows into the app (Apollo's `/api/pin`). Lists paired devices, shows which one is streaming, removes them. |
 | Sets up **Tailscale** | Installs the latest MSI from pkgs.tailscale.com (`TS_UNATTENDEDMODE=always`), runs `tailscale up --unattended`, opens the sign-in page, and shows the PC's `100.x` address with a Copy button. |
 | Checks the PC | Graphics card and driver age, the Apollo service, virtual display driver, Windows Firewall rules for `sunshine.exe`, and whether the PC goes to sleep when plugged in (a sleeping PC can't be reached). Each problem has a button that fixes it. |
@@ -17,11 +19,11 @@ One program for the gaming PC. It takes a fresh Windows PC to "ready to stream t
 
 ## Install it on a PC
 
-1. Copy `ExfilPC.exe` to the PC (`ExfilPC-arm64.exe` for Windows on ARM).
-2. Right-click it → **Run as administrator**. It needs admin rights to install programs, change the firewall and service, and fix the registry.
-3. Windows SmartScreen will say it's from an unknown publisher because the exe isn't code-signed: **More info → Run anyway**.
-4. Press **Set up this PC**, then pair the phone.
-5. Optional: **Install Exfil PC on this PC** (top right) copies it to `C:\Program Files\Exfil PC` and adds it to the Start menu.
+1. Download **ExfilPC-Setup.exe** from https://github.com/MEANCreek/exfil-pc/releases/latest and open it. It asks for admin (UAC), installs it to `C:\Program Files\Exfil PC`, adds Start menu and desktop shortcuts and a Settings > Apps entry with an uninstaller, then opens Exfil PC.
+2. Windows SmartScreen will say it's from an unknown publisher because it isn't code-signed: **More info > Run anyway**.
+3. Press **Set up this PC**, then pair the phone.
+
+The installer is `installer/exfilpc.nsi` (NSIS; `release.sh` builds it). Its icon comes from `go run ./tools/genicon installer/exfilpc.ico`. The plain exe still works on its own too (`ExfilPC.zip`), and **Install Exfil PC on this PC** copies it into Program Files.
 
 It needs Windows 10 or 11 with the WebView2 runtime, which Windows 11 and up-to-date Windows 10 already have. Without WebView2 it opens in the default browser instead.
 
@@ -35,7 +37,9 @@ To publish a new version (needs the GitHub CLI signed in to MEANCreek):
 ./release.sh 0.2.1 "What changed, in a sentence"
 ```
 
-It runs the tests, builds both exes, and creates the GitHub release with `ExfilPC.exe`, `ExfilPC-arm64.exe`, `ExfilPC.zip` and `SHA256SUMS.txt`. The version must be higher than the last one. New people always download from https://github.com/MEANCreek/exfil-pc/releases/latest/download/ExfilPC.zip
+It runs the tests, builds the exe and the installer, and creates the GitHub release with `ExfilPC-Setup.exe`, `ExfilPC.exe`, `ExfilPC.zip` and `SHA256SUMS.txt`. The version must be higher than the last one. New people always download from https://github.com/MEANCreek/exfil-pc/releases/latest/download/ExfilPC-Setup.exe
+
+Only x64 (Intel/AMD) PCs are supported: Apollo has no ARM version, and the installer says so on an ARM PC.
 
 ## Build it (on a Mac or anywhere with Go)
 
@@ -75,7 +79,7 @@ go run . -browser
 ## Limits and known gaps
 
 - **Not tested on a real Windows PC yet.** See *Test status* below.
-- No exe icon or admin manifest yet: it doesn't ask for admin by itself, so it must be started with **Run as administrator**, and it shows a "needs administrator rights" check otherwise.
+- The exe's icon and admin request come from `rsrc_windows_*.syso`, made with `go run github.com/tc-hib/go-winres@v0.3.3 make --in winres/winres.json --out rsrc` (config in `winres/`). Without those files the exe has no icon and doesn't ask for admin by itself: opening it from the installer's Finish page runs it as admin, but the shortcuts need **Run as administrator**.
 - Not code-signed, so SmartScreen warns on first run.
 - Apollo keeps a single web login session. While Exfil PC is open, signing in to Apollo's own page in a browser and Exfil PC will keep signing each other out. Close one of them.
 - Apollo has no stream-stats API, so upload Mbps is the whole PC's network upload and encoder load is the GPU's video-encode engine (Windows performance counters, English names only).
@@ -85,7 +89,7 @@ go run . -browser
 
 | What | Tested? |
 |---|---|
-| Builds for Windows x64 and ARM64 (cross-compiled on macOS), `go vet` for Windows | Yes |
+| Builds for Windows x64 (cross-compiled on macOS), `go vet` for Windows | Yes |
 | Unit tests: `sunshine.conf` merge, settings diff, 16:9 detection, Tailscale JSON, GPU vendor, Apollo asset name | Yes, on macOS |
 | Whole UI and setup flow against the pretend PC (fresh install → Set up this PC → pair → unfix override → 4:3 repair) | Yes, in a browser on macOS |
 | Anything on real Windows: WebView2 window, Apollo/Tailscale installs, firewall, registry, services, Apollo's API | **No** |

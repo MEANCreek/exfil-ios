@@ -37,6 +37,7 @@ func main() {
 	loadSettings()
 	logLine("Exfil PC " + version + " started")
 	go sysCleanupOldExe()
+	startSpeedTest()
 	app := newApp()
 	go app.run()
 

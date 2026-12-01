@@ -39,7 +39,11 @@ var mock = struct {
 	clients         []ApolloClient
 	sent            uint64
 	secretsReversed bool
-}{services: map[string]*ServiceInfo{}, sleepMin: 30, tsState: "NeedsLogin", regCount: 7}
+	hags            bool
+	gameMode        bool
+	power           string
+	speedRule       bool
+}{services: map[string]*ServiceInfo{}, sleepMin: 30, tsState: "NeedsLogin", regCount: 7, gameMode: true, power: powerBalanced}
 
 func init() {
 	mock.root = filepath.Join(os.TempDir(), "exfilpc-mock")
@@ -51,10 +55,12 @@ func init() {
 		mockInstallApollo()
 		mock.services[apolloServiceName].Running = true
 		mock.firewall, mock.sleepMin, mock.tsInstalled, mock.tsState = true, 0, true, "Running"
+		mock.hags, mock.power, mock.speedRule = true, powerHigh, true
 		_ = os.MkdirAll(filepath.Dir(tailscaleExe()), 0o755)
 		_ = os.WriteFile(tailscaleExe(), []byte("pretend"), 0o755)
 		_ = os.WriteFile(apolloStatePath(), []byte(`{"username":"exfil","password":"demo-password"}`), 0o644)
-		_ = os.WriteFile(apolloConfPath(), []byte("max_bitrate = 50000\nnvenc_preset = 1\n"), 0o644)
+		gpus, _ := sysGPUs()
+		_ = os.WriteFile(apolloConfPath(), []byte(mergeConf("", desiredConf(profiles[0], gpus))), 0o644)
 		settings.ApolloUser = "exfil"
 		blob, _ := sysProtect([]byte("demo-password"))
 		settings.ApolloPassword = base64.StdEncoding.EncodeToString(blob)
@@ -153,10 +159,16 @@ func sysRun(exe string, args ...string) (string, error) {
 
 func sysPowerShell(script string) (string, error) { return "", nil }
 
-func sysFirewallRules(string) ([]FirewallRule, error) {
+func sysFirewallRules(name string) ([]FirewallRule, error) {
 	mockDelay(200 * time.Millisecond)
 	mock.Lock()
 	defer mock.Unlock()
+	if name == speedTestRuleName {
+		if !mock.speedRule {
+			return nil, nil
+		}
+		return []FirewallRule{{name, true, true, true, "Any"}, {name, true, true, true, "Any"}}, nil
+	}
 	if !mock.firewall {
 		return nil, nil
 	}
@@ -363,3 +375,55 @@ func sysReplaceSelfAndRestart(newExe string) error {
 }
 
 func sysCleanupOldExe() {}
+
+func sysHAGS() (bool, error) {
+	mock.Lock()
+	defer mock.Unlock()
+	return mock.hags, nil
+}
+
+func sysSetHAGS(on bool) error {
+	mockDelay(300 * time.Millisecond)
+	mock.Lock()
+	mock.hags = on
+	mock.Unlock()
+	return nil
+}
+
+func sysGameMode() (bool, error) {
+	mock.Lock()
+	defer mock.Unlock()
+	return mock.gameMode, nil
+}
+
+func sysSetGameMode(on bool) error {
+	mock.Lock()
+	mock.gameMode = on
+	mock.Unlock()
+	return nil
+}
+
+func sysPowerScheme() (string, string, error) {
+	mock.Lock()
+	defer mock.Unlock()
+	if mock.power == powerHigh {
+		return powerHigh, "High performance", nil
+	}
+	return mock.power, "Balanced", nil
+}
+
+func sysSetPowerScheme(guid string) error {
+	mockDelay(300 * time.Millisecond)
+	mock.Lock()
+	mock.power = guid
+	mock.Unlock()
+	return nil
+}
+
+func sysAddPortRule(name string, port int) error {
+	mockDelay(300 * time.Millisecond)
+	mock.Lock()
+	mock.speedRule = true
+	mock.Unlock()
+	return nil
+}

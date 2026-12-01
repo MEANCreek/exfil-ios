@@ -1,8 +1,8 @@
 package main
 
 // Self-update. New versions are published as GitHub releases on updateRepo:
-// a tag like v0.2.0 with the assets ExfilPC.exe, ExfilPC-arm64.exe and
-// SHA256SUMS.txt (release.sh makes all of them). Exfil PC checks the latest
+// a tag like v0.2.0 with the assets ExfilPC.exe and SHA256SUMS.txt
+// (release.sh makes them). Windows PCs only: Apollo has no ARM version. Exfil PC checks the latest
 // release at start and every few hours; "Update now" downloads the exe for this
 // PC, checks it against SHA256SUMS.txt, swaps it in for the running exe and
 // restarts.
@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -46,12 +45,7 @@ type ghFullRelease struct {
 	} `json:"assets"`
 }
 
-func updateAssetName() string {
-	if runtime.GOARCH == "arm64" {
-		return "ExfilPC-arm64.exe"
-	}
-	return "ExfilPC.exe"
-}
+func updateAssetName() string { return "ExfilPC.exe" }
 
 // parseVersion turns "v1.2.3" or "1.2" into numbers; ok is false for anything else.
 func parseVersion(s string) (v [3]int, ok bool) {

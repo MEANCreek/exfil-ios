@@ -453,3 +453,120 @@ func sysCleanupOldExe() {
 		time.Sleep(time.Second) // the old process may still be exiting
 	}
 }
+
+// ---------------------------------------------------------------- latency settings
+
+const graphicsDriversKey = `SYSTEM\CurrentControlSet\Control\GraphicsDrivers`
+
+// sysHAGS reports Hardware-accelerated GPU scheduling (Settings → Display →
+// Graphics). HwSchMode 2 = on, 1 = off; missing means Windows' default (off).
+func sysHAGS() (bool, error) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, graphicsDriversKey, registry.QUERY_VALUE)
+	if err != nil {
+		return false, err
+	}
+	defer k.Close()
+	v, _, err := k.GetIntegerValue("HwSchMode")
+	if errors.Is(err, registry.ErrNotExist) {
+		return false, nil
+	}
+	return v == 2, err
+}
+
+func sysSetHAGS(on bool) error {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, graphicsDriversKey, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	v := uint32(1)
+	if on {
+		v = 2
+	}
+	return k.SetDWordValue("HwSchMode", v)
+}
+
+const gameBarKey = `Software\Microsoft\GameBar`
+
+// sysGameMode reports Game Mode (Settings → Gaming). AutoGameModeEnabled
+// missing means on, Windows' default.
+func sysGameMode() (bool, error) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, gameBarKey, registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer k.Close()
+	v, _, err := k.GetIntegerValue("AutoGameModeEnabled")
+	if errors.Is(err, registry.ErrNotExist) {
+		return true, nil
+	}
+	return v != 0, err
+}
+
+func sysSetGameMode(on bool) error {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, gameBarKey, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	v := uint32(0)
+	if on {
+		v = 1
+	}
+	return k.SetDWordValue("AutoGameModeEnabled", v)
+}
+
+var powerSchemeRe = regexp.MustCompile(`([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s*\(([^)]*)\)`)
+
+// sysPowerScheme returns the active power plan's GUID and name.
+func sysPowerScheme() (string, string, error) {
+	out, err := sysRun("powercfg", "/getactivescheme")
+	if err != nil {
+		return "", "", fmt.Errorf("powercfg: %v", err)
+	}
+	m := powerSchemeRe.FindStringSubmatch(out)
+	if m == nil {
+		return "", "", fmt.Errorf("couldn't read the power plan: %s", strings.TrimSpace(out))
+	}
+	return strings.ToLower(m[1]), m[2], nil
+}
+
+// sysSetPowerScheme makes guid the active plan. If Windows hides that plan
+// (PCs with Modern Standby only list Balanced), it adds a copy and uses that.
+func sysSetPowerScheme(guid string) error {
+	if _, err := sysRun("powercfg", "/setactive", guid); err == nil {
+		return nil
+	}
+	out, err := sysRun("powercfg", "-duplicatescheme", guid)
+	if err != nil {
+		return fmt.Errorf("Windows doesn't offer that power plan on this PC: %s", strings.TrimSpace(out))
+	}
+	m := powerSchemeRe.FindStringSubmatch(out)
+	if m == nil {
+		return fmt.Errorf("powercfg: %s", strings.TrimSpace(out))
+	}
+	if out, err := sysRun("powercfg", "/setactive", m[1]); err != nil {
+		return fmt.Errorf("powercfg: %v %s", err, strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// sysAddPortRule allows inbound TCP on port from the home network (private
+// profile, local subnet) and from Tailscale addresses on any profile.
+func sysAddPortRule(name string, port int) error {
+	rules := [][]string{
+		{"profile=private", "remoteip=LocalSubnet"},
+		{"profile=any", "remoteip=100.64.0.0/10,fd7a:115c:a1e0::/48"},
+	}
+	for _, r := range rules {
+		args := append([]string{"advfirewall", "firewall", "add", "rule", "name=" + name, "dir=in", "action=allow",
+			"protocol=TCP", "localport=" + strconv.Itoa(port), "enable=yes"}, r...)
+		if out, err := sysRun("netsh", args...); err != nil {
+			return fmt.Errorf("netsh: %v %s", err, strings.TrimSpace(out))
+		}
+	}
+	return nil
+}
