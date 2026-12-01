@@ -93,10 +93,10 @@ static NSString* const kMatchScreenKey = @"ExfilMatchScreen";
     int height = ((int)lround(points.height * scale)) & ~1;
 
 #if !TARGET_OS_TV
-    // On cellular, cap the picture size: fewer pixels to encode, send and decode
-    if ([self exfilCellularActive]) {
-        int capLong = [self exfilCellularMode] == 2 ? 1280 : 1920;
-        int capShort = [self exfilCellularMode] == 2 ? 720 : 1080;
+    // On cellular or away from home, cap the picture size: fewer pixels to encode, send and decode
+    if ([self exfilLightModeActive]) {
+        int capLong = [self exfilLightMode] == 2 ? 1280 : 1920;
+        int capShort = [self exfilLightMode] == 2 ? 720 : 1080;
         BOOL landscape = width > height;
         int maxW = landscape ? capLong : capShort, maxH = landscape ? capShort : capLong;
         if (width > maxW || height > maxH) {
@@ -430,9 +430,71 @@ static volatile BOOL sExfilCellular = NO;
 + (BOOL) exfilOnCellular { return sExfilCellular; }
 + (NSInteger) exfilCellularMode { return MIN(MAX([ExfilDefault(@"ExfilCellularMode", @1) integerValue], 0), 2); }
 + (void) setExfilCellularMode:(NSInteger)mode { [[NSUserDefaults standardUserDefaults] setInteger:mode forKey:@"ExfilCellularMode"]; }
-+ (BOOL) exfilCellularActive { return sExfilCellular && [self exfilCellularMode] > 0; }
-+ (int) exfilCellularBitrateKbps {
-    switch ([self exfilCellularMode]) {
+
+// Away from home: the stream goes to the PC's Tailscale (or internet) address
+// rather than its address on the home network, e.g. on someone else's Wi-Fi
+static volatile BOOL sExfilAway = NO;
+static NSInteger sExfilSessionMode = -1;   // picked from the weak-connection banner, -1 = none
+
+static BOOL ExfilIsHomeAddress(const struct sockaddr* sa) {
+    if (sa->sa_family == AF_INET) {
+        uint32_t a = ntohl(((const struct sockaddr_in*)sa)->sin_addr.s_addr);
+        return (a & 0xFF000000) == 0x0A000000      // 10/8
+            || (a & 0xFFF00000) == 0xAC100000      // 172.16/12
+            || (a & 0xFFFF0000) == 0xC0A80000      // 192.168/16
+            || (a & 0xFFFF0000) == 0xA9FE0000      // 169.254/16
+            || (a & 0xFF000000) == 0x7F000000;     // 127/8
+        // 100.64/10 is Tailscale (or a carrier's NAT): away
+    }
+    if (sa->sa_family == AF_INET6) {
+        const uint8_t* b = ((const struct sockaddr_in6*)sa)->sin6_addr.s6_addr;
+        static const uint8_t tailscale[6] = { 0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0 };   // fd7a:115c:a1e0::/48
+        if (memcmp(b, tailscale, 6) == 0) return NO;
+        return (b[0] & 0xFE) == 0xFC                     // fc00::/7 unique local
+            || (b[0] == 0xFE && (b[1] & 0xC0) == 0x80);   // fe80::/10 link local
+    }
+    return NO;
+}
+
++ (void) exfilSetStreamAddress:(NSString*)address {
+    sExfilSessionMode = -1;
+    NSString* host = address;
+    // Strip a port: "[v6]:port" or "v4-or-name:port"
+    if ([host hasPrefix:@"["]) {
+        NSRange end = [host rangeOfString:@"]"];
+        if (end.location != NSNotFound) host = [host substringWithRange:NSMakeRange(1, end.location - 1)];
+    } else if ([host componentsSeparatedByString:@":"].count == 2) {
+        host = [host componentsSeparatedByString:@":"][0];
+    }
+    if (host.length == 0 || [host.lowercaseString hasSuffix:@".local"]) {
+        sExfilAway = NO;
+        return;
+    }
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host.UTF8String, NULL, &hints, &res) != 0 || res == NULL) {
+        sExfilAway = NO;   // can't tell: keep full quality
+        return;
+    }
+    sExfilAway = !ExfilIsHomeAddress(res->ai_addr);
+    freeaddrinfo(res);
+}
+
++ (BOOL) exfilAway { return sExfilAway; }
++ (NSInteger) exfilAwayMode { return MIN(MAX([ExfilDefault(@"ExfilAwayMode", @1) integerValue], 0), 2); }
++ (void) setExfilAwayMode:(NSInteger)mode { [[NSUserDefaults standardUserDefaults] setInteger:mode forKey:@"ExfilAwayMode"]; }
++ (void) setExfilSessionMode:(NSInteger)mode { sExfilSessionMode = mode; }
+
++ (NSInteger) exfilLightMode {
+    if (sExfilSessionMode >= 0) return sExfilSessionMode;
+    if (sExfilCellular) return [self exfilCellularMode];
+    if (sExfilAway) return [self exfilAwayMode];
+    return 0;
+}
++ (BOOL) exfilLightModeActive { return [self exfilLightMode] > 0; }
++ (int) exfilLightBitrateKbps {
+    switch ([self exfilLightMode]) {
         case 1: return 20000;  // balanced
         case 2: return 10000;  // light
         default: return 0;

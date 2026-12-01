@@ -100,8 +100,17 @@ FOUNDATION_EXPORT NSString *const deviceName;
 /// The part of the window the stream picture gets: all of it, minus the tray in portrait
 + (CGSize) exfilStreamAreaForWindowSize:(CGSize)size safeBottom:(CGFloat)safeBottom;
 + (void) setExfilCellularMode:(NSInteger)mode;
-+ (int) exfilCellularBitrateKbps;         // cap for the current mode (0 = no cap)
-+ (BOOL) exfilCellularActive;             // on cellular and a lighter mode is chosen
+// Away from home (streaming to the PC's Tailscale/internet address, not its home address)
++ (void) exfilSetStreamAddress:(NSString*)address;   // call when a stream starts
++ (BOOL) exfilAway;
++ (NSInteger) exfilAwayMode;              // 0 = full quality, 1 = balanced, 2 = light; default 1
++ (void) setExfilAwayMode:(NSInteger)mode;
+// The quality in effect for this stream: the weak-connection banner's pick,
+// else the cellular choice on cellular, else the away choice away from home
++ (NSInteger) exfilLightMode;
++ (void) setExfilSessionMode:(NSInteger)mode;
++ (BOOL) exfilLightModeActive;            // a lighter mode is in effect
++ (int) exfilLightBitrateKbps;            // cap for that mode (0 = no cap)
 + (BOOL) exfilAutoFadeControls;          // default YES
 + (void) setExfilAutoFadeControls:(BOOL)on;
 + (double) exfilLookSensitivity;         // combat look, 0.3 ... 3.0, default 1.0

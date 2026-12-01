@@ -642,6 +642,9 @@ static NSMutableSet* hostList;
 - (void) prepareToStreamApp:(TemporaryApp *)app {
     _streamConfig = [[StreamConfiguration alloc] init];
     _streamConfig.host = app.host.activeAddress;
+#if !TARGET_OS_TV
+    [Utils exfilSetStreamAddress:_streamConfig.host];   // home or away, before sizing the stream
+#endif
     _streamConfig.httpsPort = app.host.httpsPort;
     _streamConfig.appID = app.id;
     _streamConfig.appName = app.name;
@@ -691,13 +694,13 @@ static NSMutableSet* hostList;
     
     _streamConfig.bitRate = [streamSettings.bitrate intValue];
 #if !TARGET_OS_TV
-    if ([Utils exfilCellularActive]) {
-        // Cellular: stay well under what the link carries so packets don't queue
-        // up (queueing is what makes input feel laggy), and 60 FPS halves the frames
-        _streamConfig.bitRate = MIN(_streamConfig.bitRate, [Utils exfilCellularBitrateKbps]);
+    if ([Utils exfilLightModeActive]) {
+        // Cellular or away from home: stay well under what the link carries so packets
+        // don't queue up (queueing is what makes input feel laggy), and 60 FPS halves the frames
+        _streamConfig.bitRate = MIN(_streamConfig.bitRate, [Utils exfilLightBitrateKbps]);
         _streamConfig.frameRate = MIN(_streamConfig.frameRate, 60);
-        Log(LOG_I, @"Cellular: %dx%d at %d FPS, %d kbps", _streamConfig.width, _streamConfig.height,
-            _streamConfig.frameRate, _streamConfig.bitRate);
+        Log(LOG_I, @"Lighter stream (%@, mode %ld): %dx%d at %d FPS, %d kbps", [Utils exfilOnCellular] ? @"cellular" : @"away",
+            (long)[Utils exfilLightMode], _streamConfig.width, _streamConfig.height, _streamConfig.frameRate, _streamConfig.bitRate);
     }
 #endif
 #if !TARGET_OS_TV
@@ -714,6 +717,10 @@ static NSMutableSet* hostList;
     _streamConfig.playAudioOnPC = streamSettings.playAudioOnPC;
 #endif
     _streamConfig.useFramePacing = streamSettings.useFramePacing;
+#if !TARGET_OS_TV
+    // Frame pacing holds back a frame to smooth motion; on a weak link responsiveness matters more
+    if ([Utils exfilLightModeActive]) _streamConfig.useFramePacing = NO;
+#endif
     _streamConfig.swapABXYButtons = streamSettings.swapABXYButtons;
     
     // multiController must be set before calling getConnectedGamepadMask

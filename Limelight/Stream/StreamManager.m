@@ -190,6 +190,21 @@
     if (stats.framesWithHostProcessingLatency != 0) {
         out[@"hostMs"] = @((float)stats.totalHostProcessingLatency / stats.framesWithHostProcessingLatency / 10.f);
     }
+    // Estimated input-to-screen latency: the input travels to the PC and the frame
+    // comes back (one round trip), plus the PC's capture + encode, the time to
+    // receive the frame, the wait before it's handed to the screen, then decode
+    // and display (about 1.5 refreshes on average, plus ~2 ms hardware decode)
+    if (stats.framesWithTiming != 0) {
+        double receiveMs = stats.totalReceiveUs / 1000.0 / stats.framesWithTiming;
+        double queueMs = stats.totalQueueUs / 1000.0 / stats.framesWithTiming;
+        double hz = MAX(30, (double)[UIScreen mainScreen].maximumFramesPerSecond);
+        double phoneMs = queueMs + 2.0 + 1.5 * 1000.0 / hz;
+        out[@"receiveMs"] = @(receiveMs);
+        out[@"phoneMs"] = @(phoneMs);
+        if (out[@"rttMs"] != nil) {
+            out[@"latencyMs"] = @([out[@"rttMs"] doubleValue] + [out[@"hostMs"] doubleValue] + receiveMs + phoneMs);
+        }
+    }
     out[@"codec"] = [_connection getActiveCodecName] ?: @"";
     out[@"width"] = @(_config.width);
     out[@"height"] = @(_config.height);

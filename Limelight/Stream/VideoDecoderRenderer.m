@@ -8,6 +8,7 @@
 
 #import "VideoDecoderRenderer.h"
 #import "StreamView.h"
+#include <pthread.h>
 
 #include <libavcodec/avcodec.h>
 #include <libavcodec/cbs.h>
@@ -35,6 +36,14 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     
     CADisplayLink* _displayLink;
     BOOL framePacing;
+
+    // Exfil: with frame pacing off, a dedicated thread hands each frame to the
+    // display layer the moment it's assembled, instead of waiting for the next
+    // display-link tick on the main thread (which touches can also delay)
+    NSThread* _videoThread;
+    dispatch_semaphore_t _videoThreadDone;
+    volatile BOOL _videoThreadStop;
+    volatile BOOL _reinitPending;
 }
 
 - (void)reinitializeDisplayLayer
@@ -101,6 +110,16 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
 
 - (void)start
 {
+    if (!framePacing) {
+        _videoThreadStop = NO;
+        _videoThreadDone = dispatch_semaphore_create(0);
+        _videoThread = [[NSThread alloc] initWithTarget:self selector:@selector(videoThreadMain) object:nil];
+        _videoThread.name = @"Exfil video";
+        _videoThread.qualityOfService = NSQualityOfServiceUserInteractive;
+        [_videoThread start];
+        return;
+    }
+
     _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(displayLinkCallback:)];
     if (@available(iOS 15.0, tvOS 15.0, *)) {
         _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(self->frameRate, self->frameRate, self->frameRate);
@@ -108,11 +127,28 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     else {
         _displayLink.preferredFramesPerSecond = self->frameRate;
     }
-    [_displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSDefaultRunLoopMode];
+    // Common modes: keep pulling frames while a touch or scroll is being tracked
+    [_displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 }
 
 // TODO: Refactor this
 int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+
+- (void)videoThreadMain
+{
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    while (!_videoThreadStop) {
+        VIDEO_FRAME_HANDLE handle;
+        PDECODE_UNIT du;
+        if (LiWaitForNextVideoFrame(&handle, &du)) {
+            LiCompleteVideoFrame(handle, DrSubmitDecodeUnit(du));
+        }
+        else if (!_videoThreadStop) {
+            usleep(1000);   // woken without a frame (e.g. the stream is ending)
+        }
+    }
+    dispatch_semaphore_signal(_videoThreadDone);
+}
 
 - (void)displayLinkCallback:(CADisplayLink *)sender
 {
@@ -143,6 +179,12 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
 - (void)stop
 {
     [_displayLink invalidate];
+    if (_videoThread != nil) {
+        _videoThreadStop = YES;
+        LiWakeWaitForVideoFrame();
+        dispatch_semaphore_wait(_videoThreadDone, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
+        _videoThread = nil;
+    }
 }
 
 #define NALU_START_PREFIX_SIZE 3
@@ -519,9 +561,17 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
     if (displayLayer.status == AVQueuedSampleBufferRenderingStatusFailed) {
         Log(LOG_E, @"Display layer rendering failed: %@", displayLayer.error);
         
-        // Recreate the display layer. We are already on the main thread,
-        // so this is safe to do right here.
-        [self reinitializeDisplayLayer];
+        // Recreate the display layer, on the main thread (frames may arrive on the video thread)
+        if ([NSThread isMainThread]) {
+            [self reinitializeDisplayLayer];
+        }
+        else if (!_reinitPending) {
+            _reinitPending = YES;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self reinitializeDisplayLayer];
+                self->_reinitPending = NO;
+            });
+        }
         
         // Request an IDR frame to initialize the new decoder
         free(data);
@@ -594,15 +644,25 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
         return DR_NEED_IDR;
     }
 
-    // Enqueue the next frame
+    // Show it as soon as it's decoded, not at a presentation time
+    CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, YES);
+    if (attachments != NULL && CFArrayGetCount(attachments) > 0) {
+        CFMutableDictionaryRef dict = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
+        CFDictionarySetValue(dict, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
+    }
+
+    // Enqueue the next frame (AVSampleBufferDisplayLayer accepts frames from any thread)
     [self->displayLayer enqueueSampleBuffer:sampleBuffer];
     
     if (du->frameType == FRAME_TYPE_IDR) {
-        // Ensure the layer is visible now
-        self->displayLayer.hidden = NO;
-        
-        // Tell our parent VC to hide the progress indicator
-        [self->_callbacks videoContentShown];
+        void (^shown)(void) = ^{
+            // Ensure the layer is visible now
+            self->displayLayer.hidden = NO;
+            
+            // Tell our parent VC to hide the progress indicator
+            [self->_callbacks videoContentShown];
+        };
+        if ([NSThread isMainThread]) shown(); else dispatch_async(dispatch_get_main_queue(), shown);
     }
     
     // Dereference the buffers

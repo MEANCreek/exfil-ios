@@ -2157,9 +2157,13 @@ static const CGFloat kExfilTrayHandle = 28;
     NSString* _exfilRestartText;
     BOOL _exfilResumeOnRestart;
     UIButton* _exfilOutputButton;
-    UIButton* _exfilClipboardButton;              // while the bar is being dragged, else 0
+    UIButton* _exfilClipboardButton;
+    BOOL _exfilSpeedTestRunning;              // while the bar is being dragged, else 0
     UIButton* _exfilScreensButton;             // pick which PC monitor the stream shows
     NSInteger _exfilShownScreen;               // 1-based monitor picked this session, 0 = Apollo's default
+    UIView* _exfilWeakBanner;                  // "Weak connection" with lighter-stream choices
+    NSDate* _exfilWeakShownAt;
+    BOOL _exfilWeakDismissed;                  // closed with ✕: don't ask again this stream
 #endif
     NSTimer *_resizeTimer;
 
@@ -2698,6 +2702,116 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [self showExfilToast:@"MOVED WINDOW TO NEXT SCREEN"];
 }
 
+#pragma mark - Exfil weak connection
+
+/// When the stream starts losing frames, offer lighter qualities. The person
+/// picks; nothing changes on its own. A pick lasts until they leave the stream.
+- (void) exfilMaybeShowWeakBanner {
+    NSInteger current = [Utils exfilLightMode];
+    if (_exfilWeakDismissed || _restarting || _streamMan == nil || _exfilWeakBanner != nil || current >= 2) return;
+    if (_exfilWeakShownAt != nil && [[NSDate date] timeIntervalSinceDate:_exfilWeakShownAt] < 60) return;
+    _exfilWeakShownAt = [NSDate date];
+
+    UIVisualEffectView* panel = ExfilPanelView();
+    UILabel* title = [[UILabel alloc] init];
+    title.attributedText = [[NSAttributedString alloc] initWithString:@"WEAK CONNECTION" attributes:@{
+        NSKernAttributeName: @1.5, NSFontAttributeName: [Utils exfilFontOfSize:16], NSForegroundColorAttributeName: [Utils exfilBone] }];
+    UILabel* sub = [[UILabel alloc] init];
+    sub.text = @"A lighter stream lags less";
+    sub.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    sub.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.6];
+    UIStackView* text = [[UIStackView alloc] initWithArrangedSubviews:@[title, sub]];
+    text.axis = UILayoutConstraintAxisVertical;
+    text.spacing = 1;
+
+    NSMutableArray* views = [NSMutableArray arrayWithObject:text];
+    NSArray* names = @[@"FULL", @"BALANCED", @"LIGHT"];
+    for (NSInteger m = current + 1; m <= 2; m++) {
+        UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
+        [b setAttributedTitle:[[NSAttributedString alloc] initWithString:names[m] attributes:@{
+            NSKernAttributeName: @1.2, NSFontAttributeName: [Utils exfilFontOfSize:15],
+            NSForegroundColorAttributeName: [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] }] forState:UIControlStateNormal];
+        b.backgroundColor = [Utils exfilKhaki];
+        b.layer.cornerRadius = 2;
+        b.tag = m;
+        b.accessibilityLabel = [NSString stringWithFormat:@"Switch to %@ stream", [names[m] lowercaseString]];
+        [b addTarget:self action:@selector(exfilWeakModeTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [b.widthAnchor constraintGreaterThanOrEqualToConstant:84].active = YES;
+        [b.heightAnchor constraintEqualToConstant:34].active = YES;
+        [views addObject:b];
+    }
+    UIButton* close = [UIButton buttonWithType:UIButtonTypeSystem];
+    [close setImage:[UIImage systemImageNamed:@"xmark" withConfiguration:ExfilSymbolConfig(14)] forState:UIControlStateNormal];
+    close.tintColor = [[Utils exfilBone] colorWithAlphaComponent:0.7];
+    close.accessibilityLabel = @"Keep this quality";
+    [close addTarget:self action:@selector(exfilWeakCloseTapped) forControlEvents:UIControlEventTouchUpInside];
+    [close.widthAnchor constraintEqualToConstant:34].active = YES;
+    [views addObject:close];
+
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:views];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 8;
+    [row setCustomSpacing:14 afterView:text];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [panel.contentView addSubview:row];
+    [self.view addSubview:panel];
+    UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [row.topAnchor constraintEqualToAnchor:panel.contentView.topAnchor constant:8],
+        [row.bottomAnchor constraintEqualToAnchor:panel.contentView.bottomAnchor constant:-8],
+        [row.leadingAnchor constraintEqualToAnchor:panel.contentView.leadingAnchor constant:14],
+        [row.trailingAnchor constraintEqualToAnchor:panel.contentView.trailingAnchor constant:-6],
+        [panel.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:10],
+        [panel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-20],
+    ]];
+    _exfilWeakBanner = panel;
+    panel.alpha = 0;
+    panel.transform = CGAffineTransformMakeTranslation(0, -16);
+    [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.5 options:0 animations:^{
+        panel.alpha = 1;
+        panel.transform = CGAffineTransformIdentity;
+    } completion:nil];
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+
+    // Leaves on its own if ignored
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        typeof(self) me = weakSelf;
+        if (me != nil && me->_exfilWeakBanner == panel) [me hideExfilWeakBanner];
+    });
+}
+
+- (void) hideExfilWeakBanner {
+    UIView* banner = _exfilWeakBanner;
+    _exfilWeakBanner = nil;
+    [UIView animateWithDuration:0.25 animations:^{ banner.alpha = 0; } completion:^(BOOL f) { [banner removeFromSuperview]; }];
+}
+
+- (void) exfilWeakCloseTapped {
+    _exfilWeakDismissed = YES;
+    [self hideExfilWeakBanner];
+}
+
+- (void) exfilWeakModeTapped:(UIButton*)sender {
+    [self hideExfilWeakBanner];
+    if (![self exfilCanRestartNow]) return;
+    NSInteger mode = sender.tag;
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [Utils setExfilSessionMode:mode];
+    self.streamConfig.bitRate = MIN(self.streamConfig.bitRate, [Utils exfilLightBitrateKbps]);
+    self.streamConfig.frameRate = MIN(self.streamConfig.frameRate, 60);
+    self.streamConfig.useFramePacing = NO;
+    UIWindow* window = self.view.window;
+    CGSize size = [Utils exfilMirrorPCScreen] ? [Utils exfilMirrorStreamSize]
+        : [Utils matchScreenEnabled] && window != nil
+        ? [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale]
+        : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
+    _exfilRestartText = mode == 2 ? @"Switching to a light stream..." : @"Switching to a balanced stream...";
+    [self restartStreamWithSize:size];
+}
+
 #pragma mark Clipboard
 
 /// Clipboard: copied text goes between the phone and the PC through Apollo's
@@ -3036,8 +3150,22 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [_exfilHud.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12],
         [_exfilHud.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
     ]];
-    UITapGestureRecognizer* hudTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(exfilHudTapped)];
-    [_exfilHud addGestureRecognizer:hudTap];
+    // Tapping the monitor opens its menu: compact / detailed, and the speed test
+    UIButton* hudMenu = [UIButton buttonWithType:UIButtonTypeCustom];
+    hudMenu.translatesAutoresizingMaskIntoConstraints = NO;
+    hudMenu.showsMenuAsPrimaryAction = YES;
+    hudMenu.accessibilityLabel = @"Connection monitor";
+    __weak typeof(self) weakHudSelf = self;
+    hudMenu.menu = [UIMenu menuWithTitle:@"" children:@[[UIDeferredMenuElement elementWithUncachedProvider:^(void (^provide)(NSArray<UIMenuElement*>*)) {
+        provide([weakHudSelf exfilHudMenuItems] ?: @[]);
+    }]]];
+    [_exfilHud.contentView addSubview:hudMenu];
+    [NSLayoutConstraint activateConstraints:@[
+        [hudMenu.topAnchor constraintEqualToAnchor:_exfilHud.contentView.topAnchor],
+        [hudMenu.bottomAnchor constraintEqualToAnchor:_exfilHud.contentView.bottomAnchor],
+        [hudMenu.leadingAnchor constraintEqualToAnchor:_exfilHud.contentView.leadingAnchor],
+        [hudMenu.trailingAnchor constraintEqualToAnchor:_exfilHud.contentView.trailingAnchor],
+    ]];
     [self updateExfilHud];
 
     // Tuck the dock and scroll strip away while the keyboard is up
@@ -3094,13 +3222,14 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     }
 
     double rtt = [stats[@"rttMs"] doubleValue];
+    double latency = stats[@"latencyMs"] != nil ? [stats[@"latencyMs"] doubleValue] : rtt;
     double loss = [stats[@"lossPercent"] doubleValue];
     double fps = [stats[@"fps"] doubleValue];
     double target = MAX(1, self.streamConfig.frameRate);
     UIColor* dot;
-    if (stats[@"rttMs"] != nil && rtt <= 25 && loss < 1 && fps >= target * 0.9) {
+    if (stats[@"rttMs"] != nil && latency <= 45 && loss < 1 && fps >= target * 0.9) {
         dot = [Utils exfilFlare];                                         // great
-    } else if ((stats[@"rttMs"] == nil || rtt <= 60) && loss < 5 && fps >= target * 0.6) {
+    } else if ((stats[@"rttMs"] == nil || latency <= 90) && loss < 5 && fps >= target * 0.6) {
         dot = [UIColor colorWithRed:0.95 green:0.75 blue:0.25 alpha:1]; // okay
     } else {
         dot = [UIColor colorWithRed:0.95 green:0.33 blue:0.28 alpha:1]; // poor
@@ -3111,21 +3240,39 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [text appendAttributedString:[[NSAttributedString alloc] initWithString:value attributes:bone]];
         [text appendAttributedString:[[NSAttributedString alloc] initWithString:unit attributes:dim]];
     };
-    add(stats[@"rttMs"] != nil ? [NSString stringWithFormat:@"%.0f", rtt] : @"–", @" MS   ");
+    // Estimated input-to-screen latency (network round trip + PC + phone)
+    add(stats[@"rttMs"] != nil ? [NSString stringWithFormat:@"%.0f", latency] : @"–", @" MS LATENCY   ");
     add([NSString stringWithFormat:@"%.0f", fps], @" FPS   ");
     add([NSString stringWithFormat:@"%.1f", [stats[@"mbps"] doubleValue]], @" MBPS   ");
     add([NSString stringWithFormat:@"%.1f%%", loss], @" LOSS");
-    if ([Utils exfilOnCellular]) {
-        [text appendAttributedString:[[NSAttributedString alloc] initWithString:
-            [Utils exfilCellularActive] ? @"   CELL" : @"   CELL · FULL" attributes:@{ NSFontAttributeName: big, NSForegroundColorAttributeName: [Utils exfilKhaki] }]];
+    if ([Utils exfilOnCellular] || [Utils exfilAway]) {
+        NSString* where = [Utils exfilOnCellular] ? @"CELL" : @"AWAY";
+        NSString* mode = @[@"FULL", @"BALANCED", @"LIGHT"][[Utils exfilLightMode]];
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"   %@ · %@", where, mode]
+            attributes:@{ NSFontAttributeName: big, NSForegroundColorAttributeName: [Utils exfilKhaki] }]];
+    }
+    // Things on the phone that cost frames: Low Power Mode caps the screen at 60 Hz,
+    // and a hot phone slows down
+    NSString* warning = nil;
+    if ([NSProcessInfo processInfo].lowPowerModeEnabled && self.streamConfig.frameRate > 60) {
+        warning = @"LOW POWER MODE: 60 HZ";
+    } else if ([NSProcessInfo processInfo].thermalState >= NSProcessInfoThermalStateSerious) {
+        warning = @"PHONE IS HOT";
+    }
+    if (warning != nil) {
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:[@"   " stringByAppendingString:warning]
+            attributes:@{ NSFontAttributeName: big, NSForegroundColorAttributeName: [UIColor colorWithRed:0.95 green:0.33 blue:0.28 alpha:1] }]];
     }
 
     if ([Utils exfilConnectionMonitor] == 2) {
         NSMutableArray* parts = [NSMutableArray array];
         if ([stats[@"codec"] length] > 0) [parts addObject:stats[@"codec"]];
         [parts addObject:[NSString stringWithFormat:@"%@×%@", stats[@"width"], stats[@"height"]]];
+        if (stats[@"rttMs"] != nil) [parts addObject:[NSString stringWithFormat:@"network %.0f ms", rtt]];
         if (stats[@"jitterMs"] != nil) [parts addObject:[NSString stringWithFormat:@"jitter %@ ms", stats[@"jitterMs"]]];
-        if (stats[@"hostMs"] != nil) [parts addObject:[NSString stringWithFormat:@"PC encode %.1f ms", [stats[@"hostMs"] doubleValue]]];
+        if (stats[@"hostMs"] != nil) [parts addObject:[NSString stringWithFormat:@"PC %.1f ms", [stats[@"hostMs"] doubleValue]]];
+        if (stats[@"receiveMs"] != nil) [parts addObject:[NSString stringWithFormat:@"receive %.1f ms", [stats[@"receiveMs"] doubleValue]]];
+        if (stats[@"phoneMs"] != nil) [parts addObject:[NSString stringWithFormat:@"phone %.1f ms", [stats[@"phoneMs"] doubleValue]]];
         [parts addObject:[NSString stringWithFormat:@"target %d Mbps", self.streamConfig.bitRate / 1000]];
         NSString* line = [@"\n" stringByAppendingString:[parts componentsJoinedByString:@"  ·  "]];
         [text appendAttributedString:[[NSAttributedString alloc] initWithString:line attributes:@{ NSFontAttributeName: small, NSForegroundColorAttributeName: [[Utils exfilBone] colorWithAlphaComponent:0.7] }]];
@@ -3149,6 +3296,113 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [Utils setExfilConnectionMonitor:mode];
     [self updateExfilHud];
     [self showExfilToast:@[@"CONNECTION MONITOR OFF", @"CONNECTION MONITOR", @"CONNECTION MONITOR · DETAILED"][mode]];
+}
+
+- (NSArray<UIMenuElement*>*) exfilHudMenuItems {
+    __weak typeof(self) weakSelf = self;
+    NSInteger mode = [Utils exfilConnectionMonitor];
+    UIAction* compact = [UIAction actionWithTitle:@"Compact" image:[UIImage systemImageNamed:@"rectangle.compress.vertical"] identifier:nil handler:^(UIAction* a) {
+        [Utils setExfilConnectionMonitor:1];
+        [weakSelf updateExfilHud];
+    }];
+    compact.state = mode == 1 ? UIMenuElementStateOn : UIMenuElementStateOff;
+    UIAction* detailed = [UIAction actionWithTitle:@"Detailed" image:[UIImage systemImageNamed:@"list.bullet.rectangle"] identifier:nil handler:^(UIAction* a) {
+        [Utils setExfilConnectionMonitor:2];
+        [weakSelf updateExfilHud];
+    }];
+    detailed.subtitle = @"Where the latency comes from";
+    detailed.state = mode == 2 ? UIMenuElementStateOn : UIMenuElementStateOff;
+    UIAction* speed = [UIAction actionWithTitle:_exfilSpeedTestRunning ? @"Speed test running…" : @"Run speed test"
+                                          image:[UIImage systemImageNamed:@"speedometer"] identifier:nil handler:^(UIAction* a) {
+        [weakSelf exfilRunSpeedTest];
+    }];
+    speed.subtitle = @"Checks this connection to your PC";
+    if (_exfilSpeedTestRunning) speed.attributes = UIMenuElementAttributesDisabled;
+    UIAction* off = [UIAction actionWithTitle:@"Hide monitor" image:[UIImage systemImageNamed:@"eye.slash"] identifier:nil handler:^(UIAction* a) {
+        [Utils setExfilConnectionMonitor:0];
+        [weakSelf updateExfilHud];
+    }];
+    return @[
+        [UIMenu menuWithTitle:@"MONITOR" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[compact, detailed]],
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[speed]],
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[off]],
+    ];
+}
+
+#pragma mark Speed test
+
+- (void) exfilRunSpeedTest {
+    if (_exfilSpeedTestRunning) return;
+    StreamConfiguration* config = self.streamConfig;
+    if (config.host == nil) {
+        [self showExfilToast:@"STILL CONNECTING, TRY AGAIN IN A MOMENT"];
+        return;
+    }
+    // What the stream itself is using right now, so the result counts the whole link
+    double streamMbps = [[_streamMan exfilConnectionStats][@"mbps"] doubleValue];
+    _exfilSpeedTestRunning = YES;
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [self showExfilToast:@"SPEED TEST · ABOUT 8 SECONDS, THE STREAM MAY STUTTER"];
+    __weak typeof(self) weakSelf = self;
+    [ExfilSpeedTest runWithAddress:config.host httpsPort:config.httpsPort completion:^(ExfilSpeedResult* result) {
+        typeof(self) me = weakSelf;
+        if (me == nil) return;
+        me->_exfilSpeedTestRunning = NO;
+        [me exfilShowSpeedResult:result streamMbps:streamMbps];
+    }];
+}
+
+- (void) exfilShowSpeedResult:(ExfilSpeedResult*)r streamMbps:(double)streamMbps {
+    if (r.pingMs < 0) {
+        [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
+        [self exfilPresentSpeedAlert:@"SPEED TEST" message:@"Your PC didn't answer. Check it's on and that Tailscale is connected on both."];
+        return;
+    }
+    [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+    NSMutableArray<NSString*>* lines = [NSMutableArray array];
+    [lines addObject:[NSString stringWithFormat:@"Ping %.0f ms · jitter %.0f ms", r.pingMs, MAX(0, r.jitterMs)]];
+
+    // The stream's own traffic shared the link while testing, so add it back
+    double capacity = r.downloadMbps >= 0 ? r.downloadMbps + streamMbps : -1;
+    if (capacity >= 0) {
+        [lines addObject:[NSString stringWithFormat:@"Download %.0f Mbps (PC → phone)", capacity]];
+    } else {
+        [lines addObject:@"Download: open Exfil PC on your PC to measure it"];
+    }
+
+    // What to expect: stream at ~60% of the link so packets never queue up
+    int maxFps = [UIScreen mainScreen].maximumFramesPerSecond > 62 ? 120 : 60;
+    BOOL steady = r.jitterMs <= 8 && r.pingMs <= 60;
+    int fps = (steady && (capacity < 0 || capacity >= 25)) ? maxFps : 60;
+    double latency = r.pingMs + 4 + 1.5 * 1000.0 / [UIScreen mainScreen].maximumFramesPerSecond + 2;
+    NSString* verdict;
+    if (r.pingMs <= 15 && r.jitterMs <= 4 && (capacity < 0 || capacity >= 60)) verdict = @"EXCELLENT";
+    else if (r.pingMs <= 35 && r.jitterMs <= 8 && (capacity < 0 || capacity >= 30)) verdict = @"GOOD";
+    else if (r.pingMs <= 70 && r.jitterMs <= 20 && (capacity < 0 || capacity >= 12)) verdict = @"PLAYABLE";
+    else verdict = @"WEAK";
+
+    [lines addObject:@""];
+    if (capacity >= 0) {
+        int bitrate = (int)floor(capacity * 0.6);
+        [lines addObject:[NSString stringWithFormat:@"Expect about %.0f ms latency at %d FPS, with the stream up to %d Mbps.", latency, fps, MAX(bitrate, 1)]];
+        int target = self.streamConfig.bitRate / 1000;
+        if (target > bitrate) {
+            [lines addObject:[NSString stringWithFormat:@"The stream asks for %d Mbps, more than this connection carries smoothly. Lower it in Settings, or pick Balanced or Light for away from home.", target]];
+        }
+    } else {
+        [lines addObject:[NSString stringWithFormat:@"Expect about %.0f ms latency at %d FPS.", latency, fps]];
+    }
+    if (r.jitterMs > 8) {
+        [lines addObject:@"Jitter is high: other devices or a busy Wi-Fi can cause hitches. 5 GHz Wi-Fi or a cable to the PC helps."];
+    }
+    [self exfilPresentSpeedAlert:[NSString stringWithFormat:@"CONNECTION: %@", verdict] message:[lines componentsJoinedByString:@"\n"]];
+}
+
+- (void) exfilPresentSpeedAlert:(NSString*)title message:(NSString*)message {
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    alert.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void) exfilHudTapped {
@@ -3552,6 +3806,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         // A new session starts on Apollo's default monitor again
         self->_exfilShownScreen = 0;
         [self refreshExfilScreensMenu];
+        self->_exfilWeakShownAt = [NSDate date];   // give a new stream a moment to settle
 #endif
         if (self->_settings.statsOverlay) {
             self->_statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1.0f
@@ -3865,6 +4120,11 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
 - (void)connectionStatusUpdate:(int)status {
     Log(LOG_W, @"Connection status update: %d", status);
+#if !TARGET_OS_TV
+    if (status == CONN_STATUS_POOR) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self exfilMaybeShowWeakBanner]; });
+    }
+#endif
 
     // The stats overlay takes precedence over these warnings
     if (_statsUpdateTimer != nil) {

@@ -1062,6 +1062,8 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils matchScreenEnabled] ? 1 : 0 action:@selector(exfilMatchScreenChanged:)],
         [self exfilHeading:@"ON CELLULAR"],
         [self exfilSegments:@[@"Full", @"Balanced", @"Light"] selected:[Utils exfilCellularMode] action:@selector(exfilCellularChanged:)],
+        [self exfilHeading:@"AWAY FROM HOME (OTHER WI-FI)"],
+        [self exfilSegments:@[@"Full", @"Balanced", @"Light"] selected:[Utils exfilAwayMode] action:@selector(exfilAwayChanged:)],
         [self exfilHeading:@"LANDSCAPE SHAPE"],
         [self exfilSegments:@[@"16:9 (games)", @"Match screen"] selected:[Utils exfilLandscape169] ? 0 : 1 action:@selector(exfilShapeChanged:)],
         [self exfilSection:@"FEEL"],
@@ -1200,6 +1202,7 @@ BOOL isCustomResolution(CGSize res) {
 - (void) exfilScrollSpeedChanged:(UISegmentedControl*)c { [Utils setExfilScrollSpeedIndex:c.selectedSegmentIndex]; }
 - (void) exfilMonitorChanged:(UISegmentedControl*)c { [Utils setExfilConnectionMonitor:c.selectedSegmentIndex]; }
 - (void) exfilCellularChanged:(UISegmentedControl*)c { [Utils setExfilCellularMode:c.selectedSegmentIndex]; }
+- (void) exfilAwayChanged:(UISegmentedControl*)c { [Utils setExfilAwayMode:c.selectedSegmentIndex]; }
 - (void) exfilShapeChanged:(UISegmentedControl*)c {
     [Utils setExfilLandscape169:c.selectedSegmentIndex == 0];
     [self updateExfilResolutionRow];

@@ -15,6 +15,7 @@
 #import <SDL.h>
 
 #include "Limelight.h"
+#include <arpa/inet.h>
 #include "opus_multistream.h"
 
 @implementation Connection {
@@ -129,6 +130,35 @@ void DrStop(void)
     }
 }
 
+// Exfil: a private home-network address (or a .local name), not Tailscale's 100.64/10
+static BOOL ExfilIsLanAddress(NSString* hostPort)
+{
+    NSString* host = hostPort;
+    if ([host hasPrefix:@"["]) {
+        NSRange end = [host rangeOfString:@"]"];
+        if (end.location != NSNotFound) host = [host substringWithRange:NSMakeRange(1, end.location - 1)];
+    } else if ([host componentsSeparatedByString:@":"].count == 2) {
+        host = [host componentsSeparatedByString:@":"][0];
+    }
+    if ([host.lowercaseString hasSuffix:@".local"]) return YES;
+    struct in_addr v4;
+    if (inet_pton(AF_INET, host.UTF8String, &v4) == 1) {
+        uint32_t ip = ntohl(v4.s_addr);
+        return (ip & 0xFF000000) == 0x0A000000      // 10/8
+            || (ip & 0xFFF00000) == 0xAC100000      // 172.16/12
+            || (ip & 0xFFFF0000) == 0xC0A80000      // 192.168/16
+            || (ip & 0xFFFF0000) == 0xA9FE0000;     // 169.254/16
+    }
+    struct in6_addr v6;
+    if (inet_pton(AF_INET6, host.UTF8String, &v6) == 1) {
+        static const uint8_t tailscale[6] = {0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0};   // fd7a:115c:a1e0::/48
+        if (memcmp(v6.s6_addr, tailscale, sizeof(tailscale)) == 0) return NO;
+        return (v6.s6_addr[0] & 0xFE) == 0xFC                              // fc00::/7 unique local
+            || (v6.s6_addr[0] == 0xFE && (v6.s6_addr[1] & 0xC0) == 0x80);  // fe80::/10 link local
+    }
+    return NO;
+}
+
 int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
 {
     int offset = 0;
@@ -176,6 +206,15 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
         currentVideoStats.totalHostProcessingLatency += decodeUnit->frameHostProcessingLatency;
     }
     
+    if (decodeUnit->receiveTimeUs != 0 && decodeUnit->enqueueTimeUs >= decodeUnit->receiveTimeUs) {
+        uint64_t nowUs = LiGetMicroseconds();
+        currentVideoStats.totalReceiveUs += decodeUnit->enqueueTimeUs - decodeUnit->receiveTimeUs;
+        if (nowUs >= decodeUnit->enqueueTimeUs) {
+            currentVideoStats.totalQueueUs += nowUs - decodeUnit->enqueueTimeUs;
+        }
+        currentVideoStats.framesWithTiming++;
+    }
+
     currentVideoStats.receivedFrames++;
     currentVideoStats.totalFrames++;
     currentVideoStats.receivedBytes += decodeUnit->fullLength;
@@ -218,6 +257,7 @@ int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, v
         return -1;
     }
         
+    [[AVAudioSession sharedInstance] setPreferredIOBufferDuration:0.005 error:nil];
     SDL_zero(want);
     want.freq = opusConfig->sampleRate;
     want.format = AUDIO_S16;
@@ -257,6 +297,9 @@ int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, v
     
     // Disable lowering volume of other audio streams (SDL sets AVAudioSessionCategoryOptionDuckOthers by default)
     [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+    // Exfil: ask iOS for a 5 ms output buffer instead of its default (about 20 ms), so
+    // footsteps and shots reach the ears sooner
+    [[AVAudioSession sharedInstance] setPreferredIOBufferDuration:0.005 error:nil];
     
     return 0;
 }
@@ -290,9 +333,9 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
         return;
     }
 
-    // Don't queue if there's already more than 30 ms of audio data waiting
-    // in Moonlight's audio queue.
-    if (LiGetPendingAudioDuration() > 30) {
+    // Don't queue if there's already more than 20 ms of audio data waiting
+    // in Moonlight's audio queue (Exfil: was 30 ms; skip ahead rather than lag)
+    if (LiGetPendingAudioDuration() > 20) {
         return;
     }
     
@@ -301,7 +344,10 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
     if (decodeLen > 0) {
         // Provide backpressure on the queue to ensure too many frames don't build up
         // in SDL's audio queue.
-        while (SDL_GetQueuedAudioSize(audioDevice) / audioFrameSize > 10) {
+        // Exfil: hold at most ~25 ms here (Moonlight allowed 10 frames, up to 50-100 ms)
+        int frameMs = MAX(1, audioConfig.samplesPerFrame * 1000 / audioConfig.sampleRate);
+        int maxQueuedFrames = MAX(2, 25 / frameMs);
+        while (SDL_GetQueuedAudioSize(audioDevice) / audioFrameSize > maxQueuedFrames) {
             SDL_Delay(1);
         }
         
@@ -454,8 +500,11 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
     // need to check for that here.
     _streamConfig.encryptionFlags = ENCFLG_ALL;
     
-    if ([Utils isActiveNetworkVPN]) {
+    if ([Utils isActiveNetworkVPN] && !ExfilIsLanAddress(config.host)) {
         // Force remote streaming mode when a VPN is connected
+        // (Exfil: unless the PC is reached on the home network directly. Tailscale
+        // stays on at home, and its tunnel isn't used for LAN addresses, so full-size
+        // packets and local mode are fine there.)
         _streamConfig.streamingRemotely = STREAM_CFG_REMOTE;
         _streamConfig.packetSize = 1024;
     }
