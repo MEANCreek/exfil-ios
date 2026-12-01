@@ -30,6 +30,10 @@
 - (NSURLRequest*) newQuitAppRequest;
 - (NSURLRequest*) newAppAssetRequestWithAppId:(NSString*)appId;
 - (void) executeRequestSynchronously:(HttpRequest*)request;
+/// Apollo's clipboard sync (needs an active stream and the client's Clipboard
+/// Read/Set permissions). Pass text to set the PC clipboard, nil to read it.
+/// Blocks; status is the HTTP status, or a negative NSURLError code.
+- (NSInteger) exfilClipboardSetText:(NSString*)text result:(NSString**)result;
 
 @end
 

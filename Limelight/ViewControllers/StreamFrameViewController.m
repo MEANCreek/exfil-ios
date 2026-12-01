@@ -10,6 +10,7 @@
 #import "MainFrameViewController.h"
 #import "VideoDecoderRenderer.h"
 #import "StreamManager.h"
+#import "HttpManager.h"
 #import "ControllerSupport.h"
 #import "ExfilGamepad.h"
 #import "DataManager.h"
@@ -2155,7 +2156,8 @@ static const CGFloat kExfilTrayHandle = 28;
     CGFloat _exfilTrayLiveHeight;
     NSString* _exfilRestartText;
     BOOL _exfilResumeOnRestart;
-    UIButton* _exfilOutputButton;              // while the bar is being dragged, else 0
+    UIButton* _exfilOutputButton;
+    UIButton* _exfilClipboardButton;              // while the bar is being dragged, else 0
     UIButton* _exfilScreensButton;             // pick which PC monitor the stream shows
     NSInteger _exfilShownScreen;               // 1-based monitor picked this session, 0 = Apollo's default
 #endif
@@ -2574,6 +2576,7 @@ static const CGFloat kExfilTrayHandle = 28;
         [UIMenu menuWithTitle:@"SOUND PLAYS ON" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:soundItems],
         [UIMenu menuWithTitle:@"SCREEN" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[own, mirrorAction]],
         [UIMenu menuWithTitle:@"PC screens" image:[UIImage systemImageNamed:@"display.2"] identifier:nil options:0 children:[self exfilScreensMenuItems]],
+        [UIMenu menuWithTitle:@"Clipboard" image:[UIImage systemImageNamed:@"doc.on.clipboard"] identifier:nil options:0 children:[self exfilClipboardMenuItems]],
     ]];
     NSString* symbol = audio == 1 ? @"desktopcomputer" : audio == 2 ? @"hifispeaker.2" : @"speaker.wave.2";
     [_exfilOutputButton setImage:[[UIImage systemImageNamed:symbol withConfiguration:ExfilSymbolConfig(19)] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
@@ -2667,6 +2670,7 @@ static const CGFloat kExfilTrayHandle = 28;
 - (void) updateExfilScreensButton {
     // Upright on a phone the bar has no room for it; Sound and screen has the same items
     _exfilScreensButton.hidden = self.view.bounds.size.width < 460;
+    _exfilClipboardButton.hidden = self.view.bounds.size.width < 520;
 }
 
 // Presses a key combination on the PC: holds each of `held`, taps `vk`, lets go
@@ -2692,6 +2696,121 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [Utils exfilImpact:UIImpactFeedbackStyleLight];
     ExfilSendChord(@[@0x5B, @0xA0], 0x27, MODIFIER_META | MODIFIER_SHIFT);   // Win+Shift+Right
     [self showExfilToast:@"MOVED WINDOW TO NEXT SCREEN"];
+}
+
+#pragma mark Clipboard
+
+/// Clipboard: copied text goes between the phone and the PC through Apollo's
+/// clipboard sync. Apollo only allows it during a stream, and only for clients
+/// given the Clipboard Read / Clipboard Set permissions in its web UI.
+- (UIButton*) exfilClipboardButton {
+    _exfilClipboardButton = [self exfilButtonWithSymbol:@"doc.on.clipboard" label:@"Clipboard" action:@selector(exfilClipboardTapped)];
+    _exfilClipboardButton.showsMenuAsPrimaryAction = YES;
+    _exfilClipboardButton.menu = [UIMenu menuWithTitle:@"" children:[self exfilClipboardMenuItems]];
+    return _exfilClipboardButton;
+}
+
+- (void) exfilClipboardTapped {
+    [self wakeExfilControls];
+}
+
+- (NSArray<UIMenuElement*>*) exfilClipboardMenuItems {
+    __weak typeof(self) weakSelf = self;
+    UIAction* paste = [UIAction actionWithTitle:@"Paste on PC" image:[UIImage systemImageNamed:@"arrow.up.doc.on.clipboard"] identifier:nil handler:^(UIAction* x) {
+        [weakSelf exfilSendClipboardToPC:YES];
+    }];
+    paste.subtitle = @"Types what you copied on the phone into the PC";
+    UIAction* send = [UIAction actionWithTitle:@"Send phone clipboard to PC" image:[UIImage systemImageNamed:@"iphone.and.arrow.forward"] identifier:nil handler:^(UIAction* x) {
+        [weakSelf exfilSendClipboardToPC:NO];
+    }];
+    send.subtitle = @"Then paste it on the PC with Ctrl+V";
+    UIAction* get = [UIAction actionWithTitle:@"Copy PC clipboard to phone" image:[UIImage systemImageNamed:@"arrow.down.doc"] identifier:nil handler:^(UIAction* x) {
+        [weakSelf exfilGetClipboardFromPC];
+    }];
+    get.subtitle = @"Copy on the PC first (Ctrl+C)";
+    return @[
+        [UIMenu menuWithTitle:@"PHONE → PC" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[paste, send]],
+        [UIMenu menuWithTitle:@"PC → PHONE" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[get]],
+    ];
+}
+
+- (HttpManager*) exfilHttpManager {
+    StreamConfiguration* config = self.streamConfig;
+    if (config.host == nil || config.serverCert == nil) return nil;
+    return [[HttpManager alloc] initWithAddress:config.host httpsPort:config.httpsPort serverCert:config.serverCert];
+}
+
+- (NSString*) exfilClipboardError:(NSInteger)status {
+    switch (status) {
+        case 401: return @"ALLOW CLIPBOARD FOR THIS PHONE IN APOLLO";
+        case 403: return @"CLIPBOARD WORKS ONLY WHILE STREAMING";
+        case 404: return @"CLIPBOARD NEEDS APOLLO ON THE PC";
+        case 400: return @"PC COULDN'T READ ITS CLIPBOARD";
+        default:  return status >= 500 ? @"PC COULDN'T SET ITS CLIPBOARD" : @"COULDN'T REACH THE PC";
+    }
+}
+
+- (void) exfilSendClipboardToPC:(BOOL)pasteToo {
+    [self wakeExfilControls];
+    UIPasteboard* board = UIPasteboard.generalPasteboard;
+    if (!board.hasStrings) {
+        [self showExfilToast:@"NOTHING TO SEND · COPY SOME TEXT FIRST"];
+        return;
+    }
+    NSString* text = board.string;
+    HttpManager* hMan = [self exfilHttpManager];
+    if (text.length == 0 || hMan == nil) {
+        [self showExfilToast:text.length == 0 ? @"NOTHING TO SEND · COPY SOME TEXT FIRST" : @"STILL CONNECTING, TRY AGAIN IN A MOMENT"];
+        return;
+    }
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSInteger status = [hMan exfilClipboardSetText:text result:NULL];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) me = weakSelf;
+            if (me == nil) return;
+            if (status != 200) {
+                [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
+                [me showExfilToast:[me exfilClipboardError:status]];
+                return;
+            }
+            if (pasteToo) {
+                ExfilSendChord(@[@0xA2], 0x56, MODIFIER_CTRL);   // Ctrl+V
+                [me showExfilToast:@"PASTED ON PC"];
+            } else {
+                [me showExfilToast:@"SENT · PRESS CTRL+V ON THE PC"];
+            }
+        });
+    });
+}
+
+- (void) exfilGetClipboardFromPC {
+    [self wakeExfilControls];
+    HttpManager* hMan = [self exfilHttpManager];
+    if (hMan == nil) {
+        [self showExfilToast:@"STILL CONNECTING, TRY AGAIN IN A MOMENT"];
+        return;
+    }
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString* text = nil;
+        NSInteger status = [hMan exfilClipboardSetText:nil result:&text];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) me = weakSelf;
+            if (me == nil) return;
+            if (status != 200) {
+                [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
+                [me showExfilToast:[me exfilClipboardError:status]];
+            } else if (text.length == 0) {
+                [me showExfilToast:@"PC CLIPBOARD IS EMPTY · COPY TEXT ON THE PC FIRST"];
+            } else {
+                UIPasteboard.generalPasteboard.string = text;
+                [me showExfilToast:[NSString stringWithFormat:@"COPIED %lu CHARACTERS FROM PC", (unsigned long)text.length]];
+            }
+        });
+    });
 }
 
 /// Disconnect: a small red-tinted disc so it never reads like the others
@@ -2806,6 +2925,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         (_exfilMonitorButton = [self exfilButtonWithSymbol:@"gauge.with.dots.needle.67percent" label:@"Connection monitor" action:@selector(exfilMonitorTapped)]),
         [self exfilOutputButton],
         [self exfilScreensButton],
+        [self exfilClipboardButton],
         [self exfilDivider],
         modes,
         [self exfilDivider],
