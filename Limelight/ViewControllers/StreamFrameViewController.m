@@ -2156,6 +2156,8 @@ static const CGFloat kExfilTrayHandle = 28;
     NSString* _exfilRestartText;
     BOOL _exfilResumeOnRestart;
     UIButton* _exfilOutputButton;              // while the bar is being dragged, else 0
+    UIButton* _exfilScreensButton;             // pick which PC monitor the stream shows
+    NSInteger _exfilShownScreen;               // 1-based monitor picked this session, 0 = Apollo's default
 #endif
     NSTimer *_resizeTimer;
 
@@ -2571,6 +2573,7 @@ static const CGFloat kExfilTrayHandle = 28;
     _exfilOutputButton.menu = [UIMenu menuWithTitle:@"" children:@[
         [UIMenu menuWithTitle:@"SOUND PLAYS ON" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:soundItems],
         [UIMenu menuWithTitle:@"SCREEN" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[own, mirrorAction]],
+        [UIMenu menuWithTitle:@"PC screens" image:[UIImage systemImageNamed:@"display.2"] identifier:nil options:0 children:[self exfilScreensMenuItems]],
     ]];
     NSString* symbol = audio == 1 ? @"desktopcomputer" : audio == 2 ? @"hifispeaker.2" : @"speaker.wave.2";
     [_exfilOutputButton setImage:[[UIImage systemImageNamed:symbol withConfiguration:ExfilSymbolConfig(19)] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
@@ -2618,6 +2621,77 @@ static const CGFloat kExfilTrayHandle = 28;
         : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
     _exfilRestartText = mirror ? @"Switching to your PC's screen..." : @"Giving the phone its own screen...";
     [self restartStreamWithSize:size];
+}
+
+/// PC screens: for PCs with more than one monitor. Apollo switches which
+/// monitor it streams on Ctrl+Alt+Shift+F1…F13 (F1 = its first display), and
+/// Windows moves the active window to the next monitor on Win+Shift+Right.
+- (UIButton*) exfilScreensButton {
+    _exfilScreensButton = [self exfilButtonWithSymbol:@"display.2" label:@"PC screens" action:@selector(exfilScreensTapped)];
+    _exfilScreensButton.showsMenuAsPrimaryAction = YES;
+    _exfilScreensButton.menu = [UIMenu menuWithTitle:@"" children:[self exfilScreensMenuItems]];
+    return _exfilScreensButton;
+}
+
+- (void) exfilScreensTapped {
+    [self wakeExfilControls];
+}
+
+// The screen picker's items; also a submenu of Sound and screen, for when the
+// bar is too narrow to show the PC screens button
+- (NSArray<UIMenuElement*>*) exfilScreensMenuItems {
+    __weak typeof(self) weakSelf = self;
+    NSMutableArray* screens = [NSMutableArray array];
+    for (NSInteger i = 1; i <= 4; i++) {
+        UIAction* a = [UIAction actionWithTitle:[NSString stringWithFormat:@"Screen %ld", (long)i]
+                                          image:[UIImage systemImageNamed:[NSString stringWithFormat:@"%ld.square", (long)i]]
+                                     identifier:nil handler:^(UIAction* x) { [weakSelf exfilShowScreen:i]; }];
+        a.state = _exfilShownScreen == i ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [screens addObject:a];
+    }
+    UIAction* move = [UIAction actionWithTitle:@"Move window to next screen" image:[UIImage systemImageNamed:@"macwindow.on.rectangle"] identifier:nil handler:^(UIAction* x) {
+        [weakSelf exfilMoveWindowToNextScreen];
+    }];
+    move.subtitle = @"Brings the window you're using onto another monitor";
+    return @[
+        [UIMenu menuWithTitle:@"SHOW PC SCREEN" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:screens],
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[move]],
+    ];
+}
+
+- (void) refreshExfilScreensMenu {
+    _exfilScreensButton.menu = [UIMenu menuWithTitle:@"" children:[self exfilScreensMenuItems]];
+    [self refreshExfilOutputMenu];
+}
+
+- (void) updateExfilScreensButton {
+    // Upright on a phone the bar has no room for it; Sound and screen has the same items
+    _exfilScreensButton.hidden = self.view.bounds.size.width < 460;
+}
+
+// Presses a key combination on the PC: holds each of `held`, taps `vk`, lets go
+static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
+    for (NSNumber* k in held) LiSendKeyboardEvent(k.shortValue, KEY_ACTION_DOWN, 0);
+    LiSendKeyboardEvent(vk, KEY_ACTION_DOWN, mods);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        LiSendKeyboardEvent(vk, KEY_ACTION_UP, mods);
+        for (NSNumber* k in held.reverseObjectEnumerator) LiSendKeyboardEvent(k.shortValue, KEY_ACTION_UP, 0);
+    });
+}
+
+- (void) exfilShowScreen:(NSInteger)screen {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    // Ctrl+Alt+Shift+F<n>: Apollo's shortcut, it never reaches Windows
+    ExfilSendChord(@[@0xA2, @0xA4, @0xA0], (short)(0x70 + screen - 1), MODIFIER_CTRL | MODIFIER_ALT | MODIFIER_SHIFT);
+    _exfilShownScreen = screen;
+    [self refreshExfilScreensMenu];
+    [self showExfilToast:[NSString stringWithFormat:@"SHOWING PC SCREEN %ld", (long)screen]];
+}
+
+- (void) exfilMoveWindowToNextScreen {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    ExfilSendChord(@[@0x5B, @0xA0], 0x27, MODIFIER_META | MODIFIER_SHIFT);   // Win+Shift+Right
+    [self showExfilToast:@"MOVED WINDOW TO NEXT SCREEN"];
 }
 
 /// Disconnect: a small red-tinted disc so it never reads like the others
@@ -2731,6 +2805,7 @@ static const CGFloat kExfilTrayHandle = 28;
         [self exfilButtonWithSymbol:@"keyboard" label:@"Keyboard" action:@selector(exfilKeyboardTapped)],
         (_exfilMonitorButton = [self exfilButtonWithSymbol:@"gauge.with.dots.needle.67percent" label:@"Connection monitor" action:@selector(exfilMonitorTapped)]),
         [self exfilOutputButton],
+        [self exfilScreensButton],
         [self exfilDivider],
         modes,
         [self exfilDivider],
@@ -3182,6 +3257,7 @@ static const CGFloat kExfilTrayHandle = 28;
 - (void) updateExfilCombatAvailability {
     BOOL available = [self exfilCombatAvailable];
     _exfilCombatButton.hidden = !available;
+    [self updateExfilScreensButton];
     _exfilLayoutButton.hidden = (_exfilCombat == nil || _exfilInventory);
     if (!available && _exfilCombat != nil) {
         [self setExfilCombat:NO];
@@ -3353,6 +3429,9 @@ static const CGFloat kExfilTrayHandle = 28;
         
 #if !TARGET_OS_TV
         [self startExfilHudTimer];
+        // A new session starts on Apollo's default monitor again
+        self->_exfilShownScreen = 0;
+        [self refreshExfilScreensMenu];
 #endif
         if (self->_settings.statsOverlay) {
             self->_statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1.0f
