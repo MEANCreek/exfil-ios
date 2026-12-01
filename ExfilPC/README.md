@@ -25,6 +25,18 @@ One program for the gaming PC. It takes a fresh Windows PC to "ready to stream t
 
 It needs Windows 10 or 11 with the WebView2 runtime, which Windows 11 and up-to-date Windows 10 already have. Without WebView2 it opens in the default browser instead.
 
+## Updates
+
+Exfil PC checks `https://github.com/MEANCreek/exfil-pc` (the `updateRepo` in `update.go`) for a newer release when it starts and every 6 hours. When there is one, an **Update to vX** button appears at the top. It downloads the exe for that PC, checks it against the release's `SHA256SUMS.txt`, swaps it in for the running exe (the old one is renamed `ExfilPC.exe.old` and deleted at the next start) and restarts. **Tools → Check for updates** checks right away.
+
+To publish a new version (needs the GitHub CLI signed in to MEANCreek):
+
+```bash
+./release.sh 0.2.1 "What changed, in a sentence"
+```
+
+It runs the tests, builds both exes, and creates the GitHub release with `ExfilPC.exe`, `ExfilPC-arm64.exe`, `ExfilPC.zip` and `SHA256SUMS.txt`. The version must be higher than the last one. New people always download from https://github.com/MEANCreek/exfil-pc/releases/latest/download/ExfilPC.zip
+
 ## Build it (on a Mac or anywhere with Go)
 
 Go cross-compiles a Windows exe without any Windows tools:

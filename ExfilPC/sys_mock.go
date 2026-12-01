@@ -356,3 +356,10 @@ func (mockApollo) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	return reply(404, map[string]any{"error": "Not Found"})
 }
+
+func sysReplaceSelfAndRestart(newExe string) error {
+	mockDelay(time.Second)
+	return errors.New("the pretend PC can't restart itself; on Windows Exfil PC would now restart as the new version")
+}
+
+func sysCleanupOldExe() {}

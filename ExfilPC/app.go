@@ -70,21 +70,22 @@ type PCInfo struct {
 }
 
 type Status struct {
-	PC        PCInfo    `json:"pc"`
-	Ready     bool      `json:"ready"`
-	Headline  string    `json:"headline"`
-	Subline   string    `json:"subline"`
-	Checks    []Check   `json:"checks"`
-	Devices   []Device  `json:"devices"`
-	CanPair   bool      `json:"canPair"`
-	Stream    Stream    `json:"stream"`
-	Job       *Job      `json:"job,omitempty"`
-	Profiles  []Profile `json:"profiles"`
-	Profile   string    `json:"profile"`
-	Installed bool      `json:"installed"`
-	Mock      bool      `json:"mock"`
-	Version   string    `json:"version"`
-	Updated   time.Time `json:"updated"`
+	PC        PCInfo      `json:"pc"`
+	Ready     bool        `json:"ready"`
+	Headline  string      `json:"headline"`
+	Subline   string      `json:"subline"`
+	Checks    []Check     `json:"checks"`
+	Devices   []Device    `json:"devices"`
+	CanPair   bool        `json:"canPair"`
+	Stream    Stream      `json:"stream"`
+	Job       *Job        `json:"job,omitempty"`
+	Profiles  []Profile   `json:"profiles"`
+	Profile   string      `json:"profile"`
+	Installed bool        `json:"installed"`
+	Mock      bool        `json:"mock"`
+	Version   string      `json:"version"`
+	Update    *UpdateInfo `json:"update,omitempty"`
+	Updated   time.Time   `json:"updated"`
 }
 
 // ---------------------------------------------------------------- the app
@@ -95,6 +96,7 @@ type App struct {
 	mu     sync.Mutex
 	status Status
 	job    *Job
+	update *UpdateInfo
 
 	// Slow facts (PowerShell) are cached and refreshed less often.
 	slowMu      sync.Mutex
@@ -130,6 +132,7 @@ func (a *App) run() {
 	a.refreshSlow()
 	a.refresh()
 	go a.sampler()
+	go a.updateLoop()
 	t := time.NewTicker(3 * time.Second)
 	for {
 		select {
@@ -314,6 +317,7 @@ func (a *App) refresh() {
 	case loginOK:
 		u, _ := loadApolloCreds()
 		lg.State, lg.Summary = "ok", "Signed in as "+u
+		lg.Detail = "Exfil PC made this login and signs in for you, so there's no Apollo account to create. If Apollo's own page in your browser asks you to sign in, you can close it, or sign in with username " + u + " and the password from Show password."
 		lg.Actions = []Action{{ID: "login.show", Label: "Show password", Form: "show-password"}, {ID: "open.apollo", Label: "Open Apollo's page"}}
 	default:
 		lg.State, lg.Summary = "todo", "Exfil PC needs your Apollo login"
@@ -480,6 +484,7 @@ func (a *App) refresh() {
 	st.Installed = strings.HasPrefix(exe, strings.ToLower(filepath.Join(sysProgramFiles(), "Exfil PC")))
 
 	a.mu.Lock()
+	st.Update = a.update
 	a.status = st
 	a.mu.Unlock()
 }
@@ -493,7 +498,7 @@ func plural(n int) string {
 
 func profileDetail(p Profile, gpus []GPU) string {
 	enc := "the graphics card's video encoder"
-	for _, g := range gpus {
+	if g := mainGPU(gpus); g != nil {
 		switch g.Vendor {
 		case "nvidia":
 			enc = "NVENC at its lowest-latency preset"
@@ -502,11 +507,51 @@ func profileDetail(p Profile, gpus []GPU) string {
 		case "intel":
 			enc = "Intel Quick Sync"
 		}
-		if g.Vendor != "other" && g.Vendor != "microsoft" {
-			break
-		}
 	}
 	return p.Detail + " Encodes with " + enc + "; HEVC (H.265) is offered to the phone, which uses about a third less data than H.264."
+}
+
+// gpuIntegrated reports graphics built into the CPU, such as the Radeon
+// graphics in Ryzen 7000/9000 chips or Intel UHD/Iris, which sit next to
+// the gaming card in Windows' list.
+func gpuIntegrated(g GPU) bool {
+	n := strings.ToLower(g.Name)
+	switch g.Vendor {
+	case "amd":
+		// Discrete Radeon cards are named "Radeon RX …" or "Radeon Pro …";
+		// the built-in ones are "AMD Radeon(TM) Graphics", "Radeon 780M Graphics", "Vega 8 Graphics".
+		return !strings.Contains(n, " rx ") && !strings.Contains(n, "radeon pro") && !strings.Contains(n, "radeon vii")
+	case "intel":
+		return !strings.Contains(n, "arc")
+	}
+	return false
+}
+
+// mainGPU picks the card Apollo should encode on: a dedicated card over
+// graphics built into the CPU, and NVIDIA first among dedicated cards.
+func mainGPU(gpus []GPU) *GPU {
+	score := func(g GPU) int {
+		s := 0
+		switch g.Vendor {
+		case "nvidia":
+			s = 3
+		case "amd", "intel":
+			s = 2
+		default:
+			return 0
+		}
+		if gpuIntegrated(g) {
+			s -= 2
+		}
+		return s + 1
+	}
+	var best *GPU
+	for i := range gpus {
+		if sc := score(gpus[i]); sc > 0 && (best == nil || sc > score(*best)) {
+			best = &gpus[i]
+		}
+	}
+	return best
 }
 
 func countRules(rules []FirewallRule, program string) int {
@@ -542,14 +587,7 @@ var driverURLs = map[string]string{
 
 func gpuCheck(gpus []GPU, err error, pc *PCInfo) Check {
 	c := Check{ID: "gpu", Group: "PC", Title: "Graphics card"}
-	var main *GPU
-	for i := range gpus {
-		if v := gpus[i].Vendor; v == "nvidia" || v == "amd" || v == "intel" {
-			if main == nil || (main.Vendor == "intel" && v != "intel") { // prefer the discrete card
-				main = &gpus[i]
-			}
-		}
-	}
+	main := mainGPU(gpus)
 	switch {
 	case err != nil:
 		c.State, c.Summary = "warn", "Couldn't read the graphics card"

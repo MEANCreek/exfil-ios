@@ -245,6 +245,12 @@ function render(s) {
   $("pcName").textContent = s.pc.name;
   $("pairPC").textContent = s.pc.name;
   $("installSelf").hidden = s.installed;
+  $("updateBtn").hidden = !s.update;
+  if (s.update) {
+    $("updateBtn").textContent = "Update to v" + s.update.version;
+    $("updateBtn").title = s.update.notes || "";
+    $("updateBtn").disabled = !!(s.job && s.job.running);
+  }
 
   const hero = $("hero");
   hero.className = "hero " + (s.stream.active ? "streaming" : s.ready ? "ready" : "todo");
@@ -286,6 +292,8 @@ async function refresh() {
 
 $("setupAll").onclick = () => runAction({ id: "setup" });
 $("installSelf").onclick = () => runAction({ id: "self.install" });
+$("updateBtn").onclick = () => runAction({ id: "self.update", label: $("updateBtn").textContent,
+  confirm: "Install Exfil PC v" + status.update.version + "? Exfil PC restarts; Apollo and any stream keep running." + (status.update.notes ? " What's new: " + status.update.notes : "") });
 $("jobClose").onclick = async () => { await api("/api/dismiss", {}); refresh(); };
 $("copyTS").onclick = async () => {
   try { await navigator.clipboard.writeText(status.pc.tailscaleIP); toast("Copied " + status.pc.tailscaleIP); } catch { toast(status.pc.tailscaleIP); }

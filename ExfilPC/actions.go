@@ -76,11 +76,8 @@ func (a *App) runAction(id string) error {
 		a.slowMu.Lock()
 		gpus := a.gpus
 		a.slowMu.Unlock()
-		for _, g := range gpus {
-			if u := driverURLs[g.Vendor]; u != "" {
-				sysOpenURL(u)
-				return nil
-			}
+		if g := mainGPU(gpus); g != nil && driverURLs[g.Vendor] != "" {
+			sysOpenURL(driverURLs[g.Vendor])
 		}
 		return nil
 	case "open.backups":
@@ -111,6 +108,8 @@ func (a *App) runAction(id string) error {
 		"display.clear":    {"Removing the fixed screen size", func(l func(string, ...any)) error { return a.doClearOverride(l, arg) }},
 		"device.unpair":    {"Removing a paired device", func(l func(string, ...any)) error { return a.doUnpair(l, arg) }},
 		"self.install":     {"Installing Exfil PC", doInstallSelf},
+		"self.update":      {"Updating Exfil PC", a.doUpdate},
+		"self.check":       {"Checking for updates", a.doCheckUpdate},
 	}
 	j, ok := jobs[id]
 	if !ok {
@@ -202,7 +201,8 @@ func (a *App) doCreateLogin(logf func(string, ...any)) error {
 	if err := storeApolloCreds(user, pass); err != nil {
 		return fmt.Errorf("Apollo login made, but saving it failed: %w", err)
 	}
-	logf("Saved. Exfil PC signs in for you; to open Apollo's own page, use username exfil and the password shown under Apollo login → Show password.")
+	logf("Saved. You don't need to make an Apollo account: Exfil PC made one and signs in for you.")
+	logf("If Apollo opened its own page in your browser asking you to sign in, just close it. (To use that page anyway: username exfil, password under Apollo login → Show password.)")
 	return nil
 }
 
@@ -399,6 +399,7 @@ func (a *App) doSetupAll(logf func(string, ...any)) error {
 			logf("Tailscale: %v", err)
 		}
 	}
+	logf("If a browser tab from Apollo asks you to sign in, close it. Everything is done from here.")
 	logf("Last step: pair your phone. In Exfil, tap this PC and type the PIN it shows into Pair a phone.")
 	return nil
 }

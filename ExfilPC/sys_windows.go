@@ -419,3 +419,37 @@ func sysStartDetached(exe string, args ...string) error {
 func apolloTransport(cfg *tls.Config) http.RoundTripper {
 	return &http.Transport{TLSClientConfig: cfg, Proxy: nil}
 }
+
+// sysReplaceSelfAndRestart swaps newExe in for the running exe and starts it.
+// Windows won't overwrite a running exe but does allow renaming it, so the old
+// one becomes ExfilPC.exe.old (deleted by the next start).
+func sysReplaceSelfAndRestart(newExe string) error {
+	cur := sysExePath()
+	old := cur + ".old"
+	_ = os.Remove(old)
+	if err := os.Rename(cur, old); err != nil {
+		return fmt.Errorf("couldn't move the old version aside: %w", err)
+	}
+	if err := copyFile(newExe, cur); err != nil {
+		_ = os.Rename(old, cur) // put the old one back
+		return fmt.Errorf("couldn't put the new version in place: %w", err)
+	}
+	_ = os.Remove(newExe)
+	if err := exec.Command(cur, os.Args[1:]...).Start(); err != nil {
+		return fmt.Errorf("installed, but couldn't restart. Open Exfil PC again: %w", err)
+	}
+	logLine("updated; restarting")
+	os.Exit(0)
+	return nil
+}
+
+// sysCleanupOldExe removes the exe left behind by an update.
+func sysCleanupOldExe() {
+	old := sysExePath() + ".old"
+	for i := 0; i < 10; i++ {
+		if err := os.Remove(old); err == nil || os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(time.Second) // the old process may still be exiting
+	}
+}

@@ -36,6 +36,7 @@ func main() {
 
 	loadSettings()
 	logLine("Exfil PC " + version + " started")
+	go sysCleanupOldExe()
 	app := newApp()
 	go app.run()
 

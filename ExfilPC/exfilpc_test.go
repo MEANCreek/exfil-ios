@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -79,6 +81,30 @@ func TestGPUVendor(t *testing.T) {
 	}
 }
 
+func TestMainGPU(t *testing.T) {
+	mk := func(names ...string) []GPU {
+		var gs []GPU
+		for _, n := range names {
+			gs = append(gs, GPU{Name: n, Vendor: gpuVendor(n)})
+		}
+		return gs
+	}
+	for want, list := range map[string][]GPU{
+		"NVIDIA GeForce RTX 5070":  mk("AMD Radeon(TM) Graphics", "NVIDIA GeForce RTX 5070"),
+		"AMD Radeon RX 9070 XT":    mk("AMD Radeon(TM) Graphics", "AMD Radeon RX 9070 XT"),
+		"NVIDIA GeForce RTX 4060":  mk("Intel(R) UHD Graphics 770", "NVIDIA GeForce RTX 4060", "Microsoft Basic Display Adapter"),
+		"Intel(R) Arc(TM) B580":    mk("Intel(R) UHD Graphics", "Intel(R) Arc(TM) B580"),
+		"AMD Radeon 780M Graphics": mk("Microsoft Remote Display Adapter", "AMD Radeon 780M Graphics"),
+	} {
+		if g := mainGPU(list); g == nil || g.Name != want {
+			t.Errorf("want %s, got %+v", want, g)
+		}
+	}
+	if mainGPU(mk("Microsoft Basic Display Adapter")) != nil {
+		t.Error("basic display adapter isn't a real GPU")
+	}
+}
+
 func TestApolloAssetName(t *testing.T) {
 	for name, want := range map[string]bool{"Apollo-0.4.6.exe": true, "Apollo-0.4.6-debug.zip": false, "sunshine-windows.exe": false} {
 		if apolloAssetRe.MatchString(name) != want {
@@ -88,3 +114,29 @@ func TestApolloAssetName(t *testing.T) {
 }
 
 func jsonUnmarshal(s string, v any) error { return json.Unmarshal([]byte(s), v) }
+
+func TestNewerVersion(t *testing.T) {
+	for _, c := range []struct {
+		latest, current string
+		want            bool
+	}{
+		{"v0.2.0", "0.1.2", true}, {"v0.1.2", "0.1.2", false}, {"v0.1.10", "0.1.9", true},
+		{"v1.0", "0.9.9", true}, {"v0.1.1", "0.1.2", false}, {"nightly", "0.1.0", false}, {"v0.2.0", "dev", false},
+	} {
+		if got := newerVersion(c.latest, c.current); got != c.want {
+			t.Errorf("newerVersion(%s, %s) = %v", c.latest, c.current, got)
+		}
+	}
+}
+
+func TestSumFor(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "SHA256SUMS.txt")
+	h := strings.Repeat("ab", 32)
+	os.WriteFile(p, []byte(strings.Repeat("cd", 32)+"  ExfilPC-arm64.exe\n"+h+"  ExfilPC.exe\n"), 0o644)
+	if got, err := sumFor(p, "ExfilPC.exe"); err != nil || got != h {
+		t.Errorf("got %q %v", got, err)
+	}
+	if _, err := sumFor(p, "Other.exe"); err == nil {
+		t.Error("expected a missing-line error")
+	}
+}
