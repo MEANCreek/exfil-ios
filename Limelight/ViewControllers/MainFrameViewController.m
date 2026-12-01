@@ -662,7 +662,14 @@ static NSMutableSet* hostList;
     _streamConfig.height = [streamSettings.height intValue];
     _streamConfig.width = [streamSettings.width intValue];
 #if !TARGET_OS_TV
-    if ([Utils matchScreenEnabled]) {
+    if ([Utils exfilMirrorPCScreen]) {
+        // Mirroring the PC's own screen: a 16:9 picture, and the PC's display is left alone
+        CGSize size = [Utils exfilMirrorStreamSize];
+        _streamConfig.width = (int)size.width;
+        _streamConfig.height = (int)size.height;
+        Log(LOG_I, @"Mirroring the PC's screen at %dx%d", _streamConfig.width, _streamConfig.height);
+    }
+    else if ([Utils matchScreenEnabled]) {
         // Ask the PC for a display exactly the size of the screen in use
         UIWindow* window = self.view.window ?: UIApplication.sharedApplication.windows.firstObject;
         CGSize size = [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale];
@@ -693,8 +700,19 @@ static NSMutableSet* hostList;
             _streamConfig.frameRate, _streamConfig.bitRate);
     }
 #endif
+#if !TARGET_OS_TV
+    // Exfil: "sops" is what makes Apollo build a phone-shaped virtual screen and
+    // rearrange the PC's displays (a big hitch for a game running there).
+    // Mirror mode leaves the PC's screen exactly as it is.
+    _streamConfig.optimizeGameSettings = ![Utils exfilMirrorPCScreen];
+    // Sound on the PC (alone or with the phone) keeps the PC's own speakers; on the
+    // phone alone the PC switches to a silent virtual device
+    _streamConfig.playAudioOnPC = [Utils exfilAudioOutput] != 0;
+    ExfilPhoneAudioMuted = [Utils exfilAudioOutput] == 1;
+#else
     _streamConfig.optimizeGameSettings = streamSettings.optimizeGames;
     _streamConfig.playAudioOnPC = streamSettings.playAudioOnPC;
+#endif
     _streamConfig.useFramePacing = streamSettings.useFramePacing;
     _streamConfig.swapABXYButtons = streamSettings.swapABXYButtons;
     

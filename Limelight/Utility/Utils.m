@@ -13,6 +13,8 @@
 #include <netinet/in.h>
 #include <netdb.h>
 
+volatile BOOL ExfilPhoneAudioMuted = NO;
+
 @implementation Utils
 NSString *const deviceName = @"roth";
 
@@ -373,6 +375,15 @@ static id ExfilDefault(NSString* key, id fallback) {
 + (void) setExfilScrollSpeedIndex:(NSInteger)index { [[NSUserDefaults standardUserDefaults] setInteger:index forKey:@"ExfilScrollSpeedIndex"]; }
 + (BOOL) exfilPortraitTrayEnabled { return [ExfilDefault(@"ExfilPortraitTray", @YES) boolValue]; }
 + (void) setExfilPortraitTrayEnabled:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPortraitTray"]; }
++ (NSInteger) exfilAudioOutput { return MIN(MAX([ExfilDefault(@"ExfilAudioOutput", @0) integerValue], 0), 2); }
++ (void) setExfilAudioOutput:(NSInteger)value {
+    [[NSUserDefaults standardUserDefaults] setInteger:value forKey:@"ExfilAudioOutput"];
+    ExfilPhoneAudioMuted = value == 1;
+}
++ (BOOL) exfilMirrorPCScreen { return [ExfilDefault(@"ExfilMirrorPCScreen", @NO) boolValue]; }
++ (void) setExfilMirrorPCScreen:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilMirrorPCScreen"]; }
+// The PC's monitor is almost always 16:9; the PC scales its picture to fit
++ (CGSize) exfilMirrorStreamSize { return CGSizeMake(1920, 1080); }
 + (BOOL) exfilPortraitTrackpadEnabled { return [ExfilDefault(@"ExfilPortraitTrackpad", @YES) boolValue]; }
 + (void) setExfilPortraitTrackpadEnabled:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPortraitTrackpad"]; }
 + (CGFloat) exfilPortraitTrayHeight {

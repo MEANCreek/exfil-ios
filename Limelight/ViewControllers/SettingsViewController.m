@@ -418,6 +418,11 @@ BOOL isCustomResolution(CGSize res) {
                 self.btMouseSelector.hidden = YES;
                 [self.btMouseSelector setSelectedSegmentIndex:0];
             }
+            if ([label.text isEqualToString:@"PLAY AUDIO ON PC"]) {
+                // Replaced by Exfil's "Sound plays on" (phone, PC or both)
+                label.hidden = YES;
+                self.audioOnPCSelector.hidden = YES;
+            }
             if ([label.text isEqualToString:@"OPTIMIZE GAME SETTINGS"]) {
                 // A GeForce Experience flag that Apollo decides for itself; kept as it was, just hidden
                 label.hidden = YES;
@@ -1049,6 +1054,10 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilRemotePlayButton],
         [self exfilHeading:@"CONNECTION MONITOR"],
         [self exfilSegments:@[@"Off", @"Compact", @"Detailed"] selected:[Utils exfilConnectionMonitor] action:@selector(exfilMonitorChanged:)],
+        [self exfilHeading:@"SOUND PLAYS ON"],
+        [self exfilSegments:@[@"Phone", @"PC", @"Phone + PC"] selected:[Utils exfilAudioOutput] action:@selector(exfilAudioOutputChanged:)],
+        [self exfilHeading:@"SCREEN"],
+        [self exfilSegments:@[@"Phone-shaped", @"Mirror my PC"] selected:[Utils exfilMirrorPCScreen] ? 1 : 0 action:@selector(exfilMirrorChanged:)],
         [self exfilHeading:@"MATCH SCREEN RESOLUTION"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils matchScreenEnabled] ? 1 : 0 action:@selector(exfilMatchScreenChanged:)],
         [self exfilHeading:@"ON CELLULAR"],
@@ -1198,6 +1207,16 @@ BOOL isCustomResolution(CGSize res) {
 }
 - (void) exfilHapticsChanged:(UISegmentedControl*)c { [Utils setExfilHapticsEnabled:c.selectedSegmentIndex == 1]; }
 - (void) exfilAutoFadeChanged:(UISegmentedControl*)c { [Utils setExfilAutoFadeControls:c.selectedSegmentIndex == 1]; }
+
+- (void) exfilAudioOutputChanged:(UIControl*)c {
+    [Utils setExfilAudioOutput:[(id)c selectedSegmentIndex]];
+}
+
+- (void) exfilMirrorChanged:(UIControl*)c {
+    // Mirror leaves the PC's screen alone, so a game being played there doesn't hitch
+    [Utils setExfilMirrorPCScreen:[(id)c selectedSegmentIndex] == 1];
+    [self updateExfilResolutionRow];
+}
 
 - (void) exfilMatchScreenChanged:(UISegmentedControl*)c {
     [Utils setMatchScreenEnabled:c.selectedSegmentIndex == 1];

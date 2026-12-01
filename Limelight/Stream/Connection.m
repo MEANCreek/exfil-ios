@@ -285,6 +285,11 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
 {
     int decodeLen;
     
+    // Exfil: sound set to play on the PC only
+    if (ExfilPhoneAudioMuted) {
+        return;
+    }
+
     // Don't queue if there's already more than 30 ms of audio data waiting
     // in Moonlight's audio queue.
     if (LiGetPendingAudioDuration() > 30) {

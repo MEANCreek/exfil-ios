@@ -6,6 +6,9 @@
 //  Copyright (c) 2014 Moonlight Stream. All rights reserved.
 //
 
+// Set while the sound plays on the PC only: the phone drops the audio it receives
+extern volatile BOOL ExfilPhoneAudioMuted;
+
 @interface Utils : NSObject
 
 typedef NS_ENUM(int, PairState) {
@@ -81,6 +84,14 @@ FOUNDATION_EXPORT NSString *const deviceName;
 // Portrait buttons: a tray of bindable buttons under the stream in portrait
 + (BOOL) exfilPortraitTrayEnabled;         // default YES
 + (void) setExfilPortraitTrayEnabled:(BOOL)value;
+// Where the game's sound plays: 0 phone (PC goes quiet), 1 PC only, 2 both
++ (NSInteger) exfilAudioOutput;
++ (void) setExfilAudioOutput:(NSInteger)value;
+// Mirror the PC's own screen instead of giving the phone a screen of its
+// own: nothing on the PC changes, so a game you're playing there keeps running smoothly
++ (BOOL) exfilMirrorPCScreen;
++ (void) setExfilMirrorPCScreen:(BOOL)value;
++ (CGSize) exfilMirrorStreamSize;
 + (BOOL) exfilPortraitTrackpadEnabled;     // trackpad under the portrait buttons; default YES
 + (void) setExfilPortraitTrackpadEnabled:(BOOL)value;
 + (CGFloat) exfilPortraitTrayHeight;       // height of the button area (excluding the home-indicator inset)

@@ -2152,7 +2152,10 @@ static const CGFloat kExfilTrayHandle = 28;
     ExfilPortraitTray *_exfilTray;             // portrait buttons under the stream
     UILayoutGuide *_exfilStreamGuide;          // the part of the screen the stream picture gets
     NSLayoutConstraint *_exfilStreamGuideBottom;
-    CGFloat _exfilTrayLiveHeight;              // while the bar is being dragged, else 0
+    CGFloat _exfilTrayLiveHeight;
+    NSString* _exfilRestartText;
+    BOOL _exfilResumeOnRestart;
+    UIButton* _exfilOutputButton;              // while the bar is being dragged, else 0
 #endif
     NSTimer *_resizeTimer;
 
@@ -2525,6 +2528,98 @@ static const CGFloat kExfilTrayHandle = 28;
     return button;
 }
 
+/// Sound and screen: where the game's audio plays, and whether the phone gets
+/// its own screen or mirrors the PC's (for when someone's playing at the PC)
+- (UIButton*) exfilOutputButton {
+    _exfilOutputButton = [self exfilButtonWithSymbol:@"speaker.wave.2" label:@"Sound and screen" action:@selector(exfilOutputTapped)];
+    _exfilOutputButton.showsMenuAsPrimaryAction = YES;
+    [self refreshExfilOutputMenu];
+    return _exfilOutputButton;
+}
+
+- (void) exfilOutputTapped {
+    // The menu opens on its own; this just keeps the controls awake
+    [self wakeExfilControls];
+}
+
+- (void) refreshExfilOutputMenu {
+    NSInteger audio = [Utils exfilAudioOutput];
+    BOOL mirror = [Utils exfilMirrorPCScreen];
+    __weak typeof(self) weakSelf = self;
+
+    NSArray* names = @[@"Phone", @"PC", @"Phone + PC"];
+    NSArray* symbols = @[@"iphone", @"desktopcomputer", @"hifispeaker.2"];
+    NSMutableArray* soundItems = [NSMutableArray array];
+    for (NSInteger i = 0; i < 3; i++) {
+        UIAction* a = [UIAction actionWithTitle:names[i] image:[UIImage systemImageNamed:symbols[i]] identifier:nil handler:^(UIAction* x) {
+            [weakSelf exfilSetAudioOutput:i];
+        }];
+        a.state = audio == i ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [soundItems addObject:a];
+    }
+    UIAction* own = [UIAction actionWithTitle:@"Phone-shaped screen" image:[UIImage systemImageNamed:@"rectangle.portrait"] identifier:nil handler:^(UIAction* x) {
+        [weakSelf exfilSetMirror:NO];
+    }];
+    own.subtitle = @"Best away from the PC";
+    own.state = mirror ? UIMenuElementStateOff : UIMenuElementStateOn;
+    UIAction* mirrorAction = [UIAction actionWithTitle:@"Mirror my PC screen" image:[UIImage systemImageNamed:@"rectangle.on.rectangle"] identifier:nil handler:^(UIAction* x) {
+        [weakSelf exfilSetMirror:YES];
+    }];
+    mirrorAction.subtitle = @"Use while playing at the PC: no stutter";
+    mirrorAction.state = mirror ? UIMenuElementStateOn : UIMenuElementStateOff;
+
+    _exfilOutputButton.menu = [UIMenu menuWithTitle:@"" children:@[
+        [UIMenu menuWithTitle:@"SOUND PLAYS ON" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:soundItems],
+        [UIMenu menuWithTitle:@"SCREEN" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[own, mirrorAction]],
+    ]];
+    NSString* symbol = audio == 1 ? @"desktopcomputer" : audio == 2 ? @"hifispeaker.2" : @"speaker.wave.2";
+    [_exfilOutputButton setImage:[[UIImage systemImageNamed:symbol withConfiguration:ExfilSymbolConfig(19)] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+}
+
+- (BOOL) exfilCanRestartNow {
+    if (_restarting || _streamMan == nil) {
+        [self showExfilToast:@"STILL CONNECTING, TRY AGAIN IN A MOMENT"];
+        return NO;
+    }
+    return YES;
+}
+
+- (void) exfilSetAudioOutput:(NSInteger)output {
+    NSInteger old = [Utils exfilAudioOutput];
+    if (old == output) return;
+    // PC only <-> both is just the phone muting itself; anything involving
+    // "phone only" changes which device the PC plays to, so reconnect
+    BOOL reconnect = (old == 0) != (output == 0);
+    if (reconnect && ![self exfilCanRestartNow]) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [Utils setExfilAudioOutput:output];
+    [self refreshExfilOutputMenu];
+    NSString* where = @[@"PHONE", @"PC", @"PHONE + PC"][output];
+    if (!reconnect) {
+        [self showExfilToast:[NSString stringWithFormat:@"SOUND ON %@", where]];
+        return;
+    }
+    self.streamConfig.playAudioOnPC = output != 0;
+    _exfilRestartText = [NSString stringWithFormat:@"Moving sound to the %@...", output == 0 ? @"phone" : @"PC"];
+    _exfilResumeOnRestart = YES;
+    [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
+}
+
+- (void) exfilSetMirror:(BOOL)mirror {
+    if ([Utils exfilMirrorPCScreen] == mirror || ![self exfilCanRestartNow]) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [Utils setExfilMirrorPCScreen:mirror];
+    [self refreshExfilOutputMenu];
+    self.streamConfig.optimizeGameSettings = !mirror;
+    UIWindow* window = self.view.window;
+    CGSize size = mirror ? [Utils exfilMirrorStreamSize]
+        : [Utils matchScreenEnabled] && window != nil
+        ? [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale]
+        : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
+    _exfilRestartText = mirror ? @"Switching to your PC's screen..." : @"Giving the phone its own screen...";
+    [self restartStreamWithSize:size];
+}
+
 /// Disconnect: a small red-tinted disc so it never reads like the others
 - (UIButton*) exfilExitButton {
     UIButton* exit = [self exfilButtonWithSymbol:@"xmark" label:@"Disconnect" action:@selector(exfilExitTapped)];
@@ -2635,6 +2730,7 @@ static const CGFloat kExfilTrayHandle = 28;
     UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[
         [self exfilButtonWithSymbol:@"keyboard" label:@"Keyboard" action:@selector(exfilKeyboardTapped)],
         (_exfilMonitorButton = [self exfilButtonWithSymbol:@"gauge.with.dots.needle.67percent" label:@"Connection monitor" action:@selector(exfilMonitorTapped)]),
+        [self exfilOutputButton],
         [self exfilDivider],
         modes,
         [self exfilDivider],
@@ -3303,7 +3399,8 @@ static const CGFloat kExfilTrayHandle = 28;
     // Match the screen (minus the portrait tray), or keep the chosen
     // resolution and only rebuild the picture for its new space
     CGSize area = [Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom];
-    CGSize want = [Utils matchScreenEnabled]
+    CGSize want = [Utils exfilMirrorPCScreen] ? [Utils exfilMirrorStreamSize]
+        : [Utils matchScreenEnabled]
         ? [Utils streamSizeForBounds:area scale:window.screen.scale]
         : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
     CGRect have = _scrollView != nil ? _scrollView.frame : _streamView.frame;
@@ -3331,7 +3428,8 @@ static const CGFloat kExfilTrayHandle = 28;
     self.streamConfig.height = (int)size.height;
 
     CGRect bounds = self.view.bounds;
-    [_stageLabel setText:[NSString stringWithFormat:@"Resizing to %d×%d...", (int)size.width, (int)size.height]];
+    [_stageLabel setText:_exfilRestartText ?: [NSString stringWithFormat:@"Resizing to %d×%d...", (int)size.width, (int)size.height]];
+    _exfilRestartText = nil;
     [_stageLabel sizeToFit];
     _stageLabel.center = CGPointMake(bounds.size.width / 2, bounds.size.height / 2);
     _stageLabel.hidden = NO;
@@ -3379,7 +3477,9 @@ static const CGFloat kExfilTrayHandle = 28;
     _streamMan = [[StreamManager alloc] initWithConfig:self.streamConfig
                                             renderView:_streamView
                                    connectionCallbacks:self];
-    _streamMan.freshSession = YES; // rebuild the PC's screen at the new size
+    // Rebuild the PC's screen at the new size; a sound change just resumes
+    _streamMan.freshSession = !_exfilResumeOnRestart;
+    _exfilResumeOnRestart = NO;
     NSOperationQueue* opQueue = [[NSOperationQueue alloc] init];
     [opQueue addOperation:_streamMan];
 }
