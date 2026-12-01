@@ -597,7 +597,7 @@ static NSMutableSet* hostList;
     UIAlertController* alertController = [UIAlertController alertControllerWithTitle:@"Add PC" message:@"Enter your PC's Tailscale name or IP address (or its local IP if you're at home)" preferredStyle:UIAlertControllerStyleAlert];
     [alertController addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
 #if !TARGET_OS_TV
-    [alertController addAction:[UIAlertAction actionWithTitle:@"How do I set up Tailscale?" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
+    [alertController addAction:[UIAlertAction actionWithTitle:@"Help me set up my PC" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
         [self exfilShowRemotePlayGuide];
     }]];
 #endif
@@ -1217,6 +1217,21 @@ static NSMutableSet* hostList;
     
     // Check for a pending shortcut action when appearing
     [self handlePendingShortcutAction];
+
+#if !TARGET_OS_TV
+    // Exfil: first launch with no PCs saved walks through the whole setup
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        BOOL empty = YES;   // no paired PC yet (one found on the Wi-Fi still needs setting up)
+        @synchronized(hostList) {
+            for (TemporaryHost* h in hostList) if (h.pairState == PairStatePaired) empty = NO;
+        }
+        UIViewController* top = [self activeViewController];
+        if (empty && top.presentedViewController == nil && self.view.window != nil
+            && [RemotePlayGuideLauncher shouldShowOnFirstLaunch]) {
+            [self exfilShowRemotePlayGuide];
+        }
+    });
+#endif
     
     [[NSNotificationCenter defaultCenter] addObserver: self
                                              selector: @selector(handleReturnToForeground)

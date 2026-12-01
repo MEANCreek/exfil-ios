@@ -2,23 +2,25 @@
 //  RemotePlayGuide.swift
 //  Exfil
 //
-//  Step-by-step instructions for setting up Tailscale on the PC and the
-//  iPhone, so Exfil can reach the PC away from home (cellular, other Wi-Fi).
-//  Opened from Settings → Connection and from the Add PC prompt.
+//  The setup walkthrough: from a fresh install of the iOS app to a paired PC
+//  reachable anywhere (Exfil PC on the PC, Tailscale on both, add and pair).
+//  Shown on first launch, and from Settings and the Add PC prompt.
 //
 
 import SwiftUI
 import UIKit
 
-/// Posted when the guide's "Add my PC" button is tapped; the PC list shows its Add PC prompt.
+/// Posted when the walkthrough's "Add my PC" button is tapped; the PC list shows its Add PC prompt.
 let ExfilShowAddPCNotification = Notification.Name("ExfilShowAddPC")
 
 @objc(RemotePlayGuideLauncher)
 final class RemotePlayGuideLauncher: NSObject {
     @objc static let showAddPCNotificationName: String = ExfilShowAddPCNotification.rawValue
+    private static let shownKey = "ExfilSetupWalkthroughShown"
 
+    /// The full setup walkthrough: Exfil PC on the PC, Tailscale on both, add and pair.
     @objc static func makeViewController() -> UIViewController {
-        let host = UIHostingController(rootView: RemotePlayGuide())
+        let host = UIHostingController(rootView: SetupWalkthrough())
         host.modalPresentationStyle = .pageSheet
         host.overrideUserInterfaceStyle = .dark
         if let sheet = host.sheetPresentationController {
@@ -27,115 +29,370 @@ final class RemotePlayGuideLauncher: NSObject {
         }
         return host
     }
+
+    /// True once, on a first launch with no PCs saved; marks the walkthrough as shown.
+    @objc static func shouldShowOnFirstLaunch() -> Bool {
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: shownKey) { return false }
+        defaults.set(true, forKey: shownKey)
+        return true
+    }
 }
 
 private enum Links {
-    static let appStore = URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!
-    static let pcDownload = "https://tailscale.com/download/windows"
+    static let tailscaleAppStore = URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!
+    static let exfilPC = "https://github.com/MEANCreek/exfil-pc/releases/latest/download/ExfilPC.zip"
+    static let exfilPCShort = "github.com/MEANCreek/exfil-pc/releases/latest"
 }
 
-struct RemotePlayGuide: View, ExfilGuideBlocks {
+/// Whether Tailscale's VPN is up on this device: a tunnel interface with a
+/// Tailscale (100.64.0.0/10) address.
+enum TailscaleProbe {
+    static func isConnected() -> Bool {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return false }
+        defer { freeifaddrs(list) }
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let entry = cursor?.pointee {
+            defer { cursor = entry.ifa_next }
+            guard let addr = entry.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET),
+                  (entry.ifa_flags & UInt32(IFF_UP)) != 0 else { continue }
+            let name = String(cString: entry.ifa_name)
+            guard name.hasPrefix("utun") else { continue }
+            let ip = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+            if ip & 0xFFC0_0000 == 0x6440_0000 { return true }   // 100.64.0.0/10
+        }
+        return false
+    }
+}
+
+struct SetupWalkthrough: View, ExfilGuideBlocks {
     @Environment(\.dismiss) private var dismiss
+    @State private var page = 0
     @State private var copied = false
+    @State private var sharing = false
+    @State private var tailscaleUp = TailscaleProbe.isConnected()
     private let isPad = UIDevice.current.userInterfaceIdiom == .pad
     private var device: String { isPad ? "iPad" : "iPhone" }
+    private let pageCount = 6
+    private let ticker = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
     var body: some View {
         ZStack {
             GS.background
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    header
-                    part("ON YOUR PC", symbol: "desktopcomputer") {
-                        step(1, "Install Tailscale",
-                             "On your PC, open tailscale.com/download and install Tailscale for Windows.") {
-                            pillButton(copied ? "LINK COPIED" : "COPY PC DOWNLOAD LINK",
-                                       symbol: copied ? "checkmark" : "doc.on.doc") {
-                                UIPasteboard.general.string = Links.pcDownload
-                                withAnimation { copied = true }
-                            }
+            VStack(spacing: 0) {
+                topBar
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        switch page {
+                        case 0: welcome
+                        case 1: downloadPage
+                        case 2: runPage
+                        case 3: setUpPCPage
+                        case 4: phonePage
+                        default: addPage
                         }
-                        step(2, "Sign in",
-                             "Open Tailscale from the tray at the bottom-right of the taskbar (near the clock) and sign in. Pick an account you can also use on your \(device): Google, Microsoft, Apple or GitHub.")
-                        step(3, "Keep it running",
-                             "Click the Tailscale tray icon → Preferences and turn on \"Run unattended\", so Tailscale stays connected after a restart.")
-                        step(4, "Note your PC's address",
-                             "Click the tray icon again. Under \"This device\" you'll see your PC's name and an address starting with 100. You'll type one of these into Exfil.")
                     }
-                    part("ON YOUR \(device.uppercased())", symbol: isPad ? "ipad" : "iphone") {
-                        step(5, "Get the Tailscale app",
-                             "Install Tailscale from the App Store.") {
-                            pillButton("OPEN THE APP STORE", symbol: "arrow.down.app") {
-                                UIApplication.shared.open(Links.appStore)
-                            }
-                        }
-                        step(6, "Sign in with the same account",
-                             "Open Tailscale and sign in with the same account you used on the PC. When iOS asks to add a VPN configuration, tap Allow.")
-                        step(7, "Turn it on",
-                             "Flip the switch at the top to Connected. Your PC should appear in the list with its 100. address.")
-                    }
-                    part("IN EXFIL", symbol: "scope") {
-                        step(8, "Add your PC",
-                             "Tap Add my PC and type the PC's 100. address, or its Tailscale name (for example gaming-pc).") {
-                            pillButton("ADD MY PC", symbol: "plus", filled: true) {
-                                dismiss()
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                                    NotificationCenter.default.post(name: ExfilShowAddPCNotification, object: nil)
-                                }
-                            }
-                        }
-                        step(9, "Pair if asked",
-                             "If Exfil shows a PIN, open Apollo's web page on the PC, go to PIN and enter it. If you already paired at home, Exfil knows it's the same PC.")
-                    }
-                    tips
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
+                    .frame(maxWidth: 680)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 28)
-                .padding(.bottom, 40)
-                .frame(maxWidth: 680)
-                .frame(maxWidth: .infinity)
+                .id(page)   // a new page starts scrolled to the top
+                .transition(.opacity)
+                bottomBar
             }
-            VStack {
-                HStack {
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(GS.bone)
-                            .frame(width: 40, height: 40)
-                            .background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.black.opacity(0.45)))
-                            .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke(GS.khaki.opacity(0.28), lineWidth: 1))
-                    }
-                    .accessibilityLabel("Close")
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 16)
+        }
+        .onReceive(ticker) { _ in
+            let up = TailscaleProbe.isConnected()
+            if up != tailscaleUp { withAnimation { tailscaleUp = up } }
+        }
+        .sheet(isPresented: $sharing) {
+            ShareSheet(items: ["Exfil PC for my gaming PC: \(Links.exfilPC)"])
         }
     }
 
-    private var header: some View {
+    // MARK: Chrome
+
+    private var topBar: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(page == 0 ? "SETUP" : "STEP \(page) OF \(pageCount - 1)")
+                    .font(GS.din(15)).kerning(2.2)
+                    .foregroundStyle(GS.khaki)
+                Spacer()
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(GS.bone)
+                        .frame(width: 40, height: 40)
+                        .background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.black.opacity(0.45)))
+                        .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke(GS.khaki.opacity(0.28), lineWidth: 1))
+                }
+                .accessibilityLabel("Close")
+            }
+            HStack(spacing: 4) {
+                ForEach(1..<pageCount, id: \.self) { i in
+                    Rectangle()
+                        .fill(i <= page ? GS.khaki : GS.khaki.opacity(0.18))
+                        .frame(height: 3)
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+        .padding(.bottom, 14)
+        .frame(maxWidth: 680)
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 12) {
+            if page > 0 {
+                Button { go(page - 1) } label: {
+                    Label("BACK", systemImage: "chevron.left")
+                        .font(GS.din(17)).kerning(1.2)
+                        .foregroundStyle(GS.khaki)
+                        .frame(height: 50)
+                        .padding(.horizontal, 18)
+                        .background(RoundedRectangle(cornerRadius: 2).fill(GS.khaki.opacity(0.10)))
+                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(GS.khaki.opacity(0.45), lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+            }
+            if page < pageCount - 1 {
+                Button { go(page + 1) } label: {
+                    Text(nextTitle)
+                        .font(GS.din(18)).kerning(1.4)
+                        .foregroundStyle(GS.ink)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(RoundedRectangle(cornerRadius: 2).fill(GS.khaki))
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button { addPC() } label: {
+                    Label("ADD MY PC", systemImage: "plus")
+                        .font(GS.din(18)).kerning(1.4)
+                        .foregroundStyle(GS.ink)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(RoundedRectangle(cornerRadius: 2).fill(GS.khaki))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .padding(.bottom, 16)
+        .frame(maxWidth: 680)
+        .frame(maxWidth: .infinity)
+        .background(Color.black.opacity(0.35).ignoresSafeArea())
+    }
+
+    private var nextTitle: String {
+        switch page {
+        case 0: return "START"
+        case 1: return "I'VE DOWNLOADED IT"
+        case 2: return "IT'S OPEN"
+        case 3: return "IT'S READY"
+        case 4: return tailscaleUp ? "NEXT" : "NEXT ANYWAY"
+        default: return "NEXT"
+        }
+    }
+
+    private func go(_ newPage: Int) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.easeInOut(duration: 0.2)) { page = max(0, min(pageCount - 1, newPage)) }
+    }
+
+    private func addPC() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            NotificationCenter.default.post(name: ExfilShowAddPCNotification, object: nil)
+        }
+    }
+
+    private func title(_ text: String, _ intro: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("PLAY AWAY\nFROM HOME")
-                .font(GS.din(34)).kerning(3)
+            Text(text)
+                .font(GS.din(32)).kerning(2.6)
                 .foregroundStyle(GS.bone)
-                .padding(.trailing, 56)
-            Text("Tailscale links your \(device) and PC privately, so Exfil can reach your PC from anywhere: on cellular, at a friend's or on hotel Wi-Fi. It's free for personal use and takes about 5 minutes.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text(intro)
                 .font(GS.body(16))
                 .foregroundStyle(GS.bone.opacity(0.75))
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private var tips: some View {
-        part("GOOD TO KNOW", symbol: "lightbulb") {
-            tip("Leave Tailscale switched on on your \(device). It's fine at home too.")
-            tip("Your PC has to be on and awake, with Apollo running.")
-            tip("On cellular, if the stream stutters, set Settings → Connection → On cellular to Light.")
-            tip("PC shows as offline? Check that Tailscale on the PC says Connected and both devices use the same account.")
+    // MARK: Pages
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            title("LET'S GET YOU\nSTREAMING",
+                  "Exfil plays the games on your Windows PC on this \(device), at home or anywhere with signal. Setting it up takes about 10 minutes, once.")
+            part("YOU'LL NEED", symbol: "checklist") {
+                tip("A Windows 10 or 11 gaming PC, switched on, that you can sit at for the setup.")
+                tip("This \(device).")
+                tip("A Google, Microsoft, Apple or GitHub account, to link the two with Tailscale (free).")
+            }
+            part("WHAT WE'LL DO", symbol: "map") {
+                step(1, "Download Exfil PC", "A small program for your PC that sets everything up there for you.")
+                step(2, "Run it", "Open it as administrator.")
+                step(3, "Set up the PC", "One button installs the streaming software and Tailscale.")
+                step(4, "Tailscale on your \(device)", "So Exfil can reach the PC from anywhere.")
+                step(5, "Add and pair your PC", "Type its address, then a 4-digit PIN.")
+            }
+            Button { go(4) } label: {
+                Text("My PC is already set up with Exfil PC →")
+                    .font(GS.body(16))
+                    .foregroundStyle(GS.khaki)
+                    .underline()
+            }
+            .buttonStyle(.plain)
         }
     }
+
+    private var downloadPage: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            title("DOWNLOAD\nEXFIL PC",
+                  "Exfil PC installs Apollo (the program that streams your games) and Tailscale (which lets your \(device) reach the PC away from home), and checks your PC is ready.")
+            part("ON YOUR PC", symbol: "desktopcomputer") {
+                step(1, "Get the link onto your PC",
+                     "Easiest: send it to yourself, then open the message or email on your PC.") {
+                    HStack(spacing: 10) {
+                        pillButton("SEND TO ME", symbol: "square.and.arrow.up", filled: true) { sharing = true }
+                        pillButton(copied ? "COPIED" : "COPY", symbol: copied ? "checkmark" : "doc.on.doc") {
+                            UIPasteboard.general.string = Links.exfilPC
+                            withAnimation { copied = true }
+                        }
+                    }
+                }
+                step(2, "Or type it in", "In the PC's browser, go to:") {
+                    Text(Links.exfilPCShort)
+                        .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(GS.bone)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 2).fill(Color.black.opacity(0.5)))
+                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(GS.line, lineWidth: 1))
+                    Text("Then click ExfilPC.zip under Assets.")
+                        .font(GS.body(15))
+                        .foregroundStyle(GS.bone.opacity(0.65))
+                }
+                step(3, "Download ExfilPC.zip",
+                     "It's saved to your Downloads folder. If the browser warns about it, choose Keep.")
+            }
+        }
+    }
+
+    private var runPage: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            title("RUN IT", "Windows is cautious with new programs, so this takes a few clicks.")
+            part("ON YOUR PC", symbol: "desktopcomputer") {
+                step(1, "Unzip it", "Open Downloads, right-click ExfilPC.zip → Extract All → Extract.")
+                step(2, "Run as administrator",
+                     "In the folder that opens, right-click ExfilPC.exe → Run as administrator. It needs this to install programs.")
+                step(3, "Get past the blue warning",
+                     "If Windows says \"Windows protected your PC\", click More info → Run anyway. Exfil PC is safe; it just isn't signed by a big company.")
+                step(4, "Say Yes", "When Windows asks \"Do you want to allow this app to make changes?\", click Yes.")
+            }
+            part("GOOD TO KNOW", symbol: "lightbulb") {
+                tip("Want it in the Start menu? Click Install Exfil PC on this PC at the top right of Exfil PC.")
+                tip("Exfil PC keeps itself up to date.")
+            }
+        }
+    }
+
+    private var setUpPCPage: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            title("SET UP\nTHE PC", "Exfil PC does the work. You just answer a few prompts.")
+            part("IN EXFIL PC", symbol: "desktopcomputer") {
+                step(1, "Click Set up this PC", "It downloads and installs Apollo and Tailscale. This takes a few minutes.")
+                step(2, "Accept Windows' prompts",
+                     "Click Yes or Install on anything Windows asks, including a display driver. Your screen may flicker for a moment.")
+                step(3, "Sign in to Tailscale",
+                     "Your browser opens Tailscale's sign-in page. Sign in with Google, Microsoft, Apple or GitHub. Remember which: you'll use the same one on your \(device).")
+                step(4, "Fix anything it lists",
+                     "If Exfil PC shows any problems, click the Fix button next to each. One makes sure the PC doesn't go to sleep while plugged in, since a sleeping PC can't stream.")
+                step(5, "Wait for READY TO STREAM", "That shows at the top of Exfil PC when everything's done. Keep the window open for the next steps.")
+            }
+        }
+    }
+
+    private var phonePage: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            title("TAILSCALE ON\nYOUR \(device.uppercased())",
+                  "Tailscale links your \(device) and PC privately, so Exfil can reach the PC on cellular, at a friend's or on hotel Wi-Fi. It's free.")
+            statusBadge
+            part("ON YOUR \(device.uppercased())", symbol: isPad ? "ipad" : "iphone") {
+                step(1, "Get the Tailscale app", "Install it from the App Store.") {
+                    pillButton("OPEN THE APP STORE", symbol: "arrow.down.app", filled: true) {
+                        UIApplication.shared.open(Links.tailscaleAppStore)
+                    }
+                }
+                step(2, "Sign in with the same account",
+                     "Open Tailscale and sign in with the account you used on the PC.")
+                step(3, "Allow the VPN", "When iOS asks to add a VPN configuration, tap Allow. It only connects your own devices.")
+                step(4, "Switch it on",
+                     "Flip the switch at the top to Connected. Your PC should be in the list. Then come back to Exfil.")
+            }
+            part("GOOD TO KNOW", symbol: "lightbulb") {
+                tip("Leave Tailscale on all the time. It's fine at home too.")
+                tip("PC not in Tailscale's list? Make sure both are signed in to the same account.")
+            }
+        }
+    }
+
+    private var statusBadge: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(tailscaleUp ? GS.flare : GS.bad)
+                .frame(width: 10, height: 10)
+            Text(tailscaleUp ? "TAILSCALE IS CONNECTED" : "TAILSCALE ISN'T ON YET")
+                .font(GS.din(16)).kerning(1.6)
+                .foregroundStyle(tailscaleUp ? GS.flare : GS.bone.opacity(0.8))
+            Spacer()
+            if tailscaleUp { Image(systemName: "checkmark").foregroundStyle(GS.flare) }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.black.opacity(0.42)))
+        .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke((tailscaleUp ? GS.flare : GS.line).opacity(0.6), lineWidth: 1))
+    }
+
+    private var addPage: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            title("ADD AND\nPAIR YOUR PC", "Last step. Have Exfil PC open on the PC.")
+            part("ADD IT", symbol: "plus.square") {
+                step(1, "Find the PC's Tailscale address",
+                     "In Exfil PC, look under AWAY · TAILSCALE. It starts with 100. (like 100.82.14.7).")
+                step(2, "Tap Add my PC below",
+                     "Type that address and tap OK. Using the 100. address means it works both at home and away.")
+            }
+            part("PAIR IT", symbol: "lock.open") {
+                step(3, "Type the PIN into Exfil PC",
+                     "Exfil shows a 4-digit PIN. On the PC, type it into the PAIR A PHONE box in Exfil PC and click PAIR. You only do this once.")
+                step(4, "Play", "Your PC appears in the list. Tap it, pick the game, and you're in.")
+            }
+            part("IF IT DOESN'T CONNECT", symbol: "wrench.adjustable") {
+                tip("Check the PC is on and awake, and Exfil PC says READY TO STREAM.")
+                tip("Check Tailscale is switched on on both the PC and this \(device).")
+                tip("On cellular, if the stream stutters, set Settings → Connection → On cellular to Light.")
+                tip("You can open this walkthrough again from Settings → Set up play away from home.")
+            }
+        }
+    }
+}
+
+private struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 // MARK: - Building blocks shared by the guides
