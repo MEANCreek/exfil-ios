@@ -42,6 +42,8 @@
 @property (nonatomic, copy) void (^onDragHeight)(CGFloat height);  // while dragging the bar
 @property (nonatomic, copy) void (^onDragEnded)(CGFloat height);
 @property (nonatomic) CGFloat bottomInset;                         // home-indicator space under the buttons
+@property (nonatomic) CGFloat scrollSlotWidth;                     // room kept right of the trackpad for the scroll strip
+@property (nonatomic, readonly) CGRect scrollSlot;                 // where it goes, in the tray's coordinates (empty: none)
 - (void) reloadButtons;
 - (void) releaseAll;
 @end
@@ -1780,7 +1782,7 @@ static const CGFloat kExfilTrayHandle = 28;
     config.contentInsets = NSDirectionalEdgeInsetsMake(4, 10, 4, 12);
     config.baseForegroundColor = [Utils exfilKhaki];
     config.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{
-        NSFontAttributeName: [Utils exfilFontOfSize:15], NSKernAttributeName: @1.5 }];
+        NSFontAttributeName: [Utils exfilFontOfSize:13], NSKernAttributeName: @1.5 }];
     _editButton.configuration = config;
     _editButton.accessibilityLabel = _editing ? @"Done editing buttons" : @"Edit buttons";
 }
@@ -1799,11 +1801,11 @@ static const CGFloat kExfilTrayHandle = 28;
     NSString* label = item[@"label"] ?: @"BTN";
     NSString* bound = ExfilBindingLabel(item[@"binding"]);
     NSMutableAttributedString* title = [[NSMutableAttributedString alloc] initWithString:label attributes:@{
-        NSFontAttributeName: [Utils exfilFontOfSize:20], NSKernAttributeName: @1.2,
+        NSFontAttributeName: [Utils exfilFontOfSize:16], NSKernAttributeName: @1.0,
         NSForegroundColorAttributeName: [Utils exfilBone] }];
     if (_editing || ![bound isEqualToString:label]) {
         [title appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n" stringByAppendingString:bound] attributes:@{
-            NSFontAttributeName: [Utils exfilBodyFontOfSize:12],
+            NSFontAttributeName: [Utils exfilBodyFontOfSize:10],
             NSForegroundColorAttributeName: [[Utils exfilKhaki] colorWithAlphaComponent:0.8] }]];
     }
     b.titleLabel.numberOfLines = 2;
@@ -1853,7 +1855,7 @@ static const CGFloat kExfilTrayHandle = 28;
     _scroll.frame = CGRectMake(0, kExfilTrayHandle, w, areaH);
     BOOL padOn = [Utils exfilPortraitTrackpadEnabled];
 
-    const CGFloat pad = 12, gap = 8, minW = 74;
+    const CGFloat pad = 10, gap = 6, minW = 62;
     NSInteger cols = MAX(3, (NSInteger)floor((w - 2 * pad + gap) / (minW + gap)));
     CGFloat bw = floor((w - 2 * pad - (cols - 1) * gap) / cols);
     NSMutableArray<UIView*>* tiles = [_buttons mutableCopy];
@@ -1864,8 +1866,8 @@ static const CGFloat kExfilTrayHandle = 28;
         // Buttons along the top, the trackpad fills the rest
         // Keep ~80 pt for the pad; shrink the keys a little so whole rows fit,
         // and only past that do the buttons scroll
-        CGFloat room = MAX(54, areaH - 86);
-        bh = MIN(MAX(floor((room - 8 - (rows - 1) * gap) / rows), 36), 46);
+        CGFloat room = MAX(48, areaH - 86);
+        bh = MIN(MAX(floor((room - 8 - (rows - 1) * gap) / rows), 32), 38);
         used = rows * bh + (rows - 1) * gap;
         top = 2;
         CGFloat buttonsH = MIN(used + 8, room);
@@ -1873,15 +1875,19 @@ static const CGFloat kExfilTrayHandle = 28;
         CGFloat padTop = kExfilTrayHandle + buttonsH + 6;
         CGFloat padH = self.bounds.size.height - self.bottomInset - padTop - 8;
         _trackpad.hidden = padH < 56;
-        _trackpad.frame = CGRectMake(pad, padTop, w - 2 * pad, MAX(0, padH));
+        CGFloat slotW = (self.scrollSlotWidth > 0 && padH >= 110) ? self.scrollSlotWidth : 0;
+        CGFloat padW = w - 2 * pad - (slotW > 0 ? slotW + gap : 0);
+        _trackpad.frame = CGRectMake(pad, padTop, padW, MAX(0, padH));
+        _scrollSlot = slotW > 0 && !_trackpad.hidden ? CGRectMake(pad + padW + gap, padTop, slotW, padH) : CGRectZero;
     } else {
-        // Taller tray, bigger buttons (up to 72 high); any space left over is split evenly
+        // Taller tray, bigger buttons; any space left over is split evenly
         _trackpad.hidden = YES;
-        bh = MIN(MAX(floor((areaH - 10 - (rows - 1) * gap) / rows), 44), 72);
+        _scrollSlot = CGRectZero;
+        bh = MIN(MAX(floor((areaH - 10 - (rows - 1) * gap) / rows), 40), 60);
         used = rows * bh + (rows - 1) * gap;
         top = MAX(2, floor((areaH - used) / 2) - 2);
     }
-    bw = MIN(bw, 130); // wide screens (iPad): keep buttons key-sized
+    bw = MIN(bw, 110); // wide screens (iPad): keep buttons key-sized
     for (NSInteger i = 0; i < (NSInteger)tiles.count; i++) {
         NSInteger r = i / cols, c = i % cols;
         // Center each row, so a short row isn't stuck to the left
@@ -2153,6 +2159,15 @@ static const CGFloat kExfilTrayHandle = 28;
     ExfilPortraitTray *_exfilTray;             // portrait buttons under the stream
     UILayoutGuide *_exfilStreamGuide;          // the part of the screen the stream picture gets
     NSLayoutConstraint *_exfilStreamGuideBottom;
+    NSLayoutConstraint *_exfilDockOnStream;    // dock's bottom against the stream area
+    NSLayoutConstraint *_exfilStripTrailing;
+    NSLayoutConstraint *_exfilStripHeight;
+    NSLayoutConstraint *_exfilHudLeft;         // the monitor can be dragged anywhere
+    NSLayoutConstraint *_exfilHudTop;
+    CGPoint _exfilHudDragStart;
+    BOOL _exfilHudDragging;
+    NSMutableArray<NSLayoutConstraint*> *_exfilDockSizes;
+    NSLayoutConstraint *_exfilGrabberOnStream;
     CGFloat _exfilTrayLiveHeight;
     NSString* _exfilRestartText;
     BOOL _exfilResumeOnRestart;
@@ -2196,6 +2211,8 @@ static const CGFloat kExfilTrayHandle = 28;
 
 - (void)viewDidLoad
 {
+
+
 
 
 
@@ -2522,7 +2539,7 @@ static const CGFloat kExfilTrayHandle = 28;
 
 - (UIButton*) exfilButtonWithSymbol:(NSString*)symbol label:(NSString*)label action:(SEL)action {
     UIButton* button = [UIButton buttonWithType:UIButtonTypeCustom];
-    UIImage* image = [[UIImage systemImageNamed:symbol withConfiguration:ExfilSymbolConfig(19)] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIImage* image = [[UIImage systemImageNamed:symbol withConfiguration:ExfilSymbolConfig(17)] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
     [button setImage:image forState:UIControlStateNormal];
     button.adjustsImageWhenHighlighted = NO;
     button.tintColor = [Utils exfilBone];
@@ -2531,8 +2548,11 @@ static const CGFloat kExfilTrayHandle = 28;
     [button addTarget:self action:@selector(exfilDockButtonDown:) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
     [button addTarget:self action:@selector(exfilDockButtonUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
     button.translatesAutoresizingMaskIntoConstraints = NO;
-    [button.widthAnchor constraintEqualToConstant:46].active = YES;
-    [button.heightAnchor constraintEqualToConstant:46].active = YES;
+    if (_exfilDockSizes == nil) _exfilDockSizes = [NSMutableArray array];
+    for (NSLayoutConstraint* c in @[[button.widthAnchor constraintEqualToConstant:40], [button.heightAnchor constraintEqualToConstant:40]]) {
+        c.active = YES;
+        [_exfilDockSizes addObject:c];
+    }
     return button;
 }
 
@@ -2673,8 +2693,8 @@ static const CGFloat kExfilTrayHandle = 28;
 
 - (void) updateExfilScreensButton {
     // Upright on a phone the bar has no room for it; Sound and screen has the same items
-    _exfilScreensButton.hidden = self.view.bounds.size.width < 460;
-    _exfilClipboardButton.hidden = self.view.bounds.size.width < 520;
+    _exfilScreensButton.hidden = self.view.bounds.size.width < 400;
+    _exfilClipboardButton.hidden = self.view.bounds.size.width < 440;
 }
 
 // Presses a key combination on the PC: holds each of `held`, taps `vk`, lets go
@@ -2971,7 +2991,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     line.layer.cornerRadius = 0.5;
     line.translatesAutoresizingMaskIntoConstraints = NO;
     [line.widthAnchor constraintEqualToConstant:1].active = YES;
-    [line.heightAnchor constraintEqualToConstant:26].active = YES;
+    [line.heightAnchor constraintEqualToConstant:22].active = YES;
     return line;
 }
 
@@ -3050,15 +3070,15 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     ]];
     row.axis = UILayoutConstraintAxisHorizontal;
     row.alignment = UIStackViewAlignmentCenter;
-    row.spacing = 4;
+    row.spacing = 2;
     row.translatesAutoresizingMaskIntoConstraints = NO;
     [dock.contentView addSubview:row];
     [self.view addSubview:dock];
     [NSLayoutConstraint activateConstraints:@[
-        [row.topAnchor constraintEqualToAnchor:dock.contentView.topAnchor constant:5],
-        [row.bottomAnchor constraintEqualToAnchor:dock.contentView.bottomAnchor constant:-5],
-        [row.leadingAnchor constraintEqualToAnchor:dock.contentView.leadingAnchor constant:10],
-        [row.trailingAnchor constraintEqualToAnchor:dock.contentView.trailingAnchor constant:-10],
+        [row.topAnchor constraintEqualToAnchor:dock.contentView.topAnchor constant:3],
+        [row.bottomAnchor constraintEqualToAnchor:dock.contentView.bottomAnchor constant:-3],
+        [row.leadingAnchor constraintEqualToAnchor:dock.contentView.leadingAnchor constant:6],
+        [row.trailingAnchor constraintEqualToAnchor:dock.contentView.trailingAnchor constant:-6],
         [dock.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [dock.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-10],
     ]];
@@ -3066,6 +3086,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     NSLayoutConstraint* dockOnStream = [dock.bottomAnchor constraintEqualToAnchor:_exfilStreamGuide.bottomAnchor constant:-10];
     dockOnStream.priority = UILayoutPriorityDefaultHigh;
     dockOnStream.active = YES;
+    _exfilDockOnStream = dockOnStream;
     _exfilDock = dock;
     UISwipeGestureRecognizer* swipeDown = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(exfilHideTapped)];
     swipeDown.direction = UISwipeGestureRecognizerDirectionDown;
@@ -3078,10 +3099,10 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     _exfilScrollStrip.onInteraction = ^{ [weakSelf wakeExfilControls]; };
     [self.view addSubview:_exfilScrollStrip];
     [NSLayoutConstraint activateConstraints:@[
-        [_exfilScrollStrip.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-10],
+        (_exfilStripTrailing = [_exfilScrollStrip.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-10]),
         (_exfilStripCenterY = [_exfilScrollStrip.centerYAnchor constraintEqualToAnchor:_exfilStreamGuide.centerYAnchor constant:-30]),
-        [_exfilScrollStrip.widthAnchor constraintEqualToConstant:48],
-        [_exfilScrollStrip.heightAnchor constraintEqualToConstant:250],
+        [_exfilScrollStrip.widthAnchor constraintEqualToConstant:40],
+        (_exfilStripHeight = [_exfilScrollStrip.heightAnchor constraintEqualToConstant:210]),
     ]];
 
     // Small grabber that brings everything back when hidden
@@ -3099,14 +3120,15 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [show.bottomAnchor constraintEqualToAnchor:grabber.contentView.bottomAnchor],
         [show.leadingAnchor constraintEqualToAnchor:grabber.contentView.leadingAnchor],
         [show.trailingAnchor constraintEqualToAnchor:grabber.contentView.trailingAnchor],
-        [grabber.widthAnchor constraintEqualToConstant:64],
-        [grabber.heightAnchor constraintEqualToConstant:30],
+        [grabber.widthAnchor constraintEqualToConstant:54],
+        [grabber.heightAnchor constraintEqualToConstant:24],
         [grabber.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [grabber.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-6],
     ]];
     NSLayoutConstraint* grabberOnStream = [grabber.bottomAnchor constraintEqualToAnchor:_exfilStreamGuide.bottomAnchor constant:-6];
     grabberOnStream.priority = UILayoutPriorityDefaultHigh;
     grabberOnStream.active = YES;
+    _exfilGrabberOnStream = grabberOnStream;
     UISwipeGestureRecognizer* swipeUp = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(exfilShowTapped)];
     swipeUp.direction = UISwipeGestureRecognizerDirectionUp;
     [grabber addGestureRecognizer:swipeUp];
@@ -3143,12 +3165,13 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [_exfilHud.contentView addSubview:_exfilHudLabel];
     [self.view addSubview:_exfilHud];
     [NSLayoutConstraint activateConstraints:@[
-        [_exfilHudLabel.topAnchor constraintEqualToAnchor:_exfilHud.contentView.topAnchor constant:7],
-        [_exfilHudLabel.bottomAnchor constraintEqualToAnchor:_exfilHud.contentView.bottomAnchor constant:-7],
-        [_exfilHudLabel.leadingAnchor constraintEqualToAnchor:_exfilHud.contentView.leadingAnchor constant:12],
-        [_exfilHudLabel.trailingAnchor constraintEqualToAnchor:_exfilHud.contentView.trailingAnchor constant:-12],
-        [_exfilHud.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12],
-        [_exfilHud.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [_exfilHudLabel.topAnchor constraintEqualToAnchor:_exfilHud.contentView.topAnchor constant:3],
+        [_exfilHudLabel.bottomAnchor constraintEqualToAnchor:_exfilHud.contentView.bottomAnchor constant:-3],
+        [_exfilHudLabel.leadingAnchor constraintEqualToAnchor:_exfilHud.contentView.leadingAnchor constant:7],
+        [_exfilHudLabel.trailingAnchor constraintEqualToAnchor:_exfilHud.contentView.trailingAnchor constant:-7],
+        (_exfilHudLeft = [_exfilHud.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12]),
+        [_exfilHud.widthAnchor constraintLessThanOrEqualToAnchor:self.view.widthAnchor constant:-24],
+        (_exfilHudTop = [_exfilHud.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:8]),
     ]];
     // Tapping the monitor opens its menu: compact / detailed, and the speed test
     UIButton* hudMenu = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -3166,6 +3189,8 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [hudMenu.leadingAnchor constraintEqualToAnchor:_exfilHud.contentView.leadingAnchor],
         [hudMenu.trailingAnchor constraintEqualToAnchor:_exfilHud.contentView.trailingAnchor],
     ]];
+    // Drag the monitor to move it; a tap still opens its menu
+    [_exfilHud addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(exfilHudPanned:)]];
     [self updateExfilHud];
 
     // Tuck the dock and scroll strip away while the keyboard is up
@@ -3208,8 +3233,8 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 }
 
 - (NSAttributedString*) exfilHudText {
-    UIFont* big = [Utils exfilFontOfSize:17];
-    UIFont* small = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium];
+    UIFont* big = [Utils exfilFontOfSize:12];
+    UIFont* small = [UIFont monospacedDigitSystemFontOfSize:9 weight:UIFontWeightMedium];
     NSDictionary* bone = @{ NSFontAttributeName: big, NSForegroundColorAttributeName: [Utils exfilBone] };
     NSDictionary* dim = @{ NSFontAttributeName: big, NSForegroundColorAttributeName: [[Utils exfilBone] colorWithAlphaComponent:0.55] };
     NSMutableAttributedString* text = [[NSMutableAttributedString alloc] init];
@@ -3322,10 +3347,14 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [Utils setExfilConnectionMonitor:0];
         [weakSelf updateExfilHud];
     }];
+    UIAction* reset = [UIAction actionWithTitle:@"Move back to the corner" image:[UIImage systemImageNamed:@"arrow.up.left"] identifier:nil handler:^(UIAction* a) {
+        [weakSelf exfilResetHudPosition];
+    }];
+    reset.subtitle = @"Drag the monitor to move it";
     return @[
         [UIMenu menuWithTitle:@"MONITOR" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[compact, detailed]],
         [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[speed]],
-        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[off]],
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[reset, off]],
     ];
 }
 
@@ -3413,9 +3442,9 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
 - (void) exfilBringControlsToFront {
     if (_exfilCombat != nil) [self.view bringSubviewToFront:_exfilCombat];
+    if (_exfilTray != nil) [self.view bringSubviewToFront:_exfilTray];
     [self.view bringSubviewToFront:_exfilHud];
     [self.view bringSubviewToFront:_exfilScrollStrip];
-    if (_exfilTray != nil) [self.view bringSubviewToFront:_exfilTray];
     [self.view bringSubviewToFront:_exfilDock];
     [self.view bringSubviewToFront:_exfilGrabber];
     [self.view bringSubviewToFront:_exfilToast];
@@ -3500,6 +3529,8 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 - (void) viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     [self layoutExfilTray];
+    [self layoutExfilDockOffVideo];
+    [self layoutExfilHud];
     if (_exfilModeHighlight != nil) {
         [self applyExfilTouchMode:[_streamView isAbsoluteTouchMode] animated:NO];
         [self updateExfilCombatAvailability];
@@ -3535,6 +3566,115 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     _exfilTray.bottomInset = safeBottom;
     _exfilTray.frame = CGRectMake(0, size.height - h - safeBottom, size.width, h + safeBottom);
     _exfilStreamGuideBottom.constant = shown ? -(h + safeBottom) : 0;
+
+    // Upright: the scroll strip sits in the tray beside the trackpad, off the picture
+    _exfilTray.scrollSlotWidth = 40;
+    [_exfilTray layoutIfNeeded];
+    CGRect slot = shown ? [self.view convertRect:_exfilTray.scrollSlot fromView:_exfilTray] : CGRectZero;
+    if (_exfilStripTrailing != nil && !_exfilInventory) {
+        CGFloat trailing = -10, height = 210, centerY = -30;
+        if (!CGRectIsEmpty(slot)) {
+            trailing = CGRectGetMaxX(slot) - size.width;
+            height = slot.size.height;
+            centerY = CGRectGetMidY(slot) - (size.height - (h + safeBottom)) / 2;
+        }
+        if (_exfilStripTrailing.constant != trailing) _exfilStripTrailing.constant = trailing;
+        if (_exfilStripHeight.constant != height) _exfilStripHeight.constant = height;
+        if (_exfilStripCenterY.constant != centerY) _exfilStripCenterY.constant = centerY;
+    }
+
+    // Smaller bar buttons upright on a phone, where every point of picture counts
+    CGFloat button = (shown || size.width < 500) ? 34 : 40;
+    for (NSLayoutConstraint* c in _exfilDockSizes) if (c.constant != button) c.constant = button;
+}
+
+#pragma mark - Exfil movable connection monitor
+
+- (NSString*) exfilHudPositionKey {
+    CGSize size = self.view.bounds.size;
+    return size.height > size.width ? @"exfilHudPositionUpright" : @"exfilHudPositionSideways";
+}
+
+/// Places the monitor where it was dragged to (saved as a fraction of the screen, per
+/// orientation), kept fully on screen; top left by default.
+- (void) layoutExfilHud {
+    if (_exfilHudLeft == nil || _exfilHudDragging) return;
+    CGSize size = self.view.bounds.size;
+    CGSize hud = _exfilHud.bounds.size;
+    if (hud.width <= 0) hud = [_exfilHud systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    CGFloat x = 12, y = safe.top + 8;
+    NSArray* saved = [[NSUserDefaults standardUserDefaults] arrayForKey:[self exfilHudPositionKey]];
+    if (saved.count == 2) {
+        x = [saved[0] doubleValue] * size.width;
+        y = [saved[1] doubleValue] * size.height;
+    }
+    CGPoint p = [self exfilClampHud:CGPointMake(x, y) size:hud];
+    if (_exfilHudLeft.constant != p.x) _exfilHudLeft.constant = p.x;
+    if (_exfilHudTop.constant != p.y) _exfilHudTop.constant = p.y;
+}
+
+- (CGPoint) exfilClampHud:(CGPoint)p size:(CGSize)hud {
+    CGSize size = self.view.bounds.size;
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    CGFloat minX = MAX(6, safe.left), maxX = MAX(minX, size.width - MAX(6, safe.right) - hud.width);
+    CGFloat minY = MAX(4, safe.top), maxY = MAX(minY, size.height - MAX(4, safe.bottom) - hud.height);
+    return CGPointMake(round(MIN(MAX(p.x, minX), maxX)), round(MIN(MAX(p.y, minY), maxY)));
+}
+
+- (void) exfilHudPanned:(UIPanGestureRecognizer*)pan {
+    CGPoint t = [pan translationInView:self.view];
+    switch (pan.state) {
+        case UIGestureRecognizerStateBegan:
+            _exfilHudDragging = YES;
+            _exfilHudDragStart = CGPointMake(_exfilHudLeft.constant, _exfilHudTop.constant);
+            [Utils exfilImpact:UIImpactFeedbackStyleLight];
+            [self wakeExfilControls];
+            break;
+        case UIGestureRecognizerStateChanged: {
+            CGPoint p = [self exfilClampHud:CGPointMake(_exfilHudDragStart.x + t.x, _exfilHudDragStart.y + t.y) size:_exfilHud.bounds.size];
+            _exfilHudLeft.constant = p.x;
+            _exfilHudTop.constant = p.y;
+            break;
+        }
+        default: {
+            _exfilHudDragging = NO;
+            CGSize size = self.view.bounds.size;
+            if (size.width > 0 && size.height > 0) {
+                [[NSUserDefaults standardUserDefaults] setObject:@[@(_exfilHudLeft.constant / size.width), @(_exfilHudTop.constant / size.height)]
+                                                          forKey:[self exfilHudPositionKey]];
+            }
+            break;
+        }
+    }
+}
+
+- (void) exfilResetHudPosition {
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:[self exfilHudPositionKey]];
+    [UIView animateWithDuration:0.2 animations:^{
+        [self layoutExfilHud];
+        [self.view layoutIfNeeded];
+    }];
+}
+
+/// Keep the control bar off the picture when there's room: a 16:9 stream in a
+/// taller area leaves an empty band under the picture, so the bar goes there.
+/// Without room it sits at the bottom of the picture, as before.
+- (void) layoutExfilDockOffVideo {
+    if (_exfilDockOnStream == nil || self.streamConfig.width <= 0 || self.streamConfig.height <= 0) return;
+    CGRect area = _exfilStreamGuide.layoutFrame;
+    CGFloat aspect = (CGFloat)self.streamConfig.width / self.streamConfig.height;
+    CGFloat videoH = MIN(area.size.height, area.size.width / aspect);
+    CGFloat band = (area.size.height - videoH) / 2;   // the picture is centred
+    CGFloat dockH = _exfilDock.bounds.size.height;
+    if (dockH <= 0) dockH = [_exfilDock systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].height;
+    CGFloat dockGap = -10, grabberGap = -6;
+    if (dockH > 0 && band >= dockH + 4) {
+        dockGap = -MAX(2, (band - dockH) / 2);
+        grabberGap = -MAX(2, (band - 24) / 2);
+    }
+    if (_exfilDockOnStream.constant != dockGap) _exfilDockOnStream.constant = dockGap;
+    if (_exfilGrabberOnStream.constant != grabberGap) _exfilGrabberOnStream.constant = grabberGap;
 }
 
 #pragma mark - Exfil key binding picker
@@ -3598,7 +3738,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
         // Scroll strip for the stash, always shown here, moved down clear of TAB
         CGFloat stripTop = CGRectGetMaxY(tabFrame) + 14;
-        _exfilStripCenterY.constant = MAX(-30, stripTop + 125 - self.view.bounds.size.height / 2);
+        _exfilStripCenterY.constant = MAX(-30, stripTop + 105 - self.view.bounds.size.height / 2);
         _exfilScrollStrip.hidden = NO;
         _exfilScrollStrip.transform = CGAffineTransformIdentity;
         _exfilScrollStrip.alpha = 1;
