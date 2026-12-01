@@ -188,9 +188,15 @@ static NSString* const kExfilBracketsName = @"ExfilBrackets";
 }
 
 + (UIFont*) exfilFontOfSize:(CGFloat)size {
-    // DIN Condensed ships with iOS and gives the stencilled, military feel
-    UIFont* font = [UIFont fontWithName:@"DINCondensed-Bold" size:size];
+    // Rajdhani (SIL Open Font License, bundled in Fonts/): narrow, square,
+    // technical lettering in the spirit of Tarkov's UI
+    UIFont* font = [UIFont fontWithName:@"Rajdhani-Bold" size:size * 1.06];
     return font ?: [UIFont systemFontOfSize:size weight:UIFontWeightHeavy width:UIFontWidthCondensed];
+}
+
++ (UIFont*) exfilBodyFontOfSize:(CGFloat)size {
+    UIFont* font = [UIFont fontWithName:@"Rajdhani-SemiBold" size:size * 1.06];
+    return font ?: [UIFont systemFontOfSize:size weight:UIFontWeightSemibold];
 }
 
 + (void) applyExfilThemeToWindow:(UIWindow*)window {
@@ -200,10 +206,10 @@ static NSString* const kExfilBracketsName = @"ExfilBrackets";
     [UISwitch appearance].onTintColor = [self exfilKhaki];
     [UISegmentedControl appearance].selectedSegmentTintColor = [self exfilKhaki];
     [[UISegmentedControl appearance] setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1],
-                                                              NSFontAttributeName: [UIFont systemFontOfSize:14 weight:UIFontWeightBold]}
+                                                              NSFontAttributeName: [self exfilFontOfSize:16]}
                                                    forState:UIControlStateSelected];
     [[UISegmentedControl appearance] setTitleTextAttributes:@{NSForegroundColorAttributeName: [[self exfilBone] colorWithAlphaComponent:0.78],
-                                                              NSFontAttributeName: [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]}
+                                                              NSFontAttributeName: [self exfilBodyFontOfSize:16]}
                                                    forState:UIControlStateNormal];
     [UISegmentedControl appearance].backgroundColor = UIColor.clearColor; // the square segment images below supply the fill
     // Boxy segments with hard edges instead of the rounded pill
@@ -367,7 +373,12 @@ static id ExfilDefault(NSString* key, id fallback) {
 + (void) setExfilScrollSpeedIndex:(NSInteger)index { [[NSUserDefaults standardUserDefaults] setInteger:index forKey:@"ExfilScrollSpeedIndex"]; }
 + (BOOL) exfilPortraitTrayEnabled { return [ExfilDefault(@"ExfilPortraitTray", @YES) boolValue]; }
 + (void) setExfilPortraitTrayEnabled:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPortraitTray"]; }
-+ (CGFloat) exfilPortraitTrayHeight { return [ExfilDefault(@"ExfilPortraitTrayHeight", @88.0) doubleValue]; }
++ (BOOL) exfilPortraitTrackpadEnabled { return [ExfilDefault(@"ExfilPortraitTrackpad", @YES) boolValue]; }
++ (void) setExfilPortraitTrackpadEnabled:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPortraitTrackpad"]; }
++ (CGFloat) exfilPortraitTrayHeight {
+    // Room for a row of buttons, plus the trackpad under them when it's on
+    return [ExfilDefault(@"ExfilPortraitTrayHeight", @([self exfilPortraitTrackpadEnabled] ? 250.0 : 88.0)) doubleValue];
+}
 + (void) setExfilPortraitTrayHeight:(CGFloat)value { [[NSUserDefaults standardUserDefaults] setDouble:value forKey:@"ExfilPortraitTrayHeight"]; }
 + (CGFloat) exfilPortraitTrayHeightForScreenHeight:(CGFloat)screenHeight {
     // At least one row of buttons, at most half the screen

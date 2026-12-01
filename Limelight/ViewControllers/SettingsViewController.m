@@ -93,7 +93,7 @@ static const NSInteger kExfilSectionTag = 7701;     // a card's title
         UIColor* text = on ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1]
                            : [[Utils exfilBone] colorWithAlphaComponent:self.enabled ? 0.78 : 0.35];
         [b setTitleColor:text forState:UIControlStateNormal];
-        b.titleLabel.font = [UIFont systemFontOfSize:14 weight:on ? UIFontWeightBold : UIFontWeightSemibold];
+        b.titleLabel.font = on ? [Utils exfilFontOfSize:17] : [Utils exfilBodyFontOfSize:17];
         b.userInteractionEnabled = self.enabled;
     }
 }
@@ -1031,6 +1031,8 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSection:@"PORTRAIT BUTTONS"],
         [self exfilHeading:@"BUTTONS UNDER THE STREAM IN PORTRAIT"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPortraitTrayEnabled] ? 1 : 0 action:@selector(exfilPortraitTrayChanged:)],
+        [self exfilHeading:@"TRACKPAD UNDER THE BUTTONS"],
+        [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPortraitTrackpadEnabled] ? 1 : 0 action:@selector(exfilPortraitTrackpadChanged:)],
         [self exfilCardButton:@"RESET PORTRAIT BUTTONS" symbol:@"arrow.counterclockwise" action:@selector(exfilResetPortraitTapped)],
         [self exfilSection:@"BLUETOOTH CONTROLLER"],
         [self exfilHeading:@"CONTROLLER PLAYS AS"],
@@ -1088,6 +1090,11 @@ BOOL isCustomResolution(CGSize res) {
 - (void) exfilPortraitTrayChanged:(UISegmentedControl*)control {
     [Utils exfilImpact:UIImpactFeedbackStyleLight];
     [Utils setExfilPortraitTrayEnabled:control.selectedSegmentIndex == 1];
+    [self updateExfilResolutionRow];
+}
+
+- (void) exfilPortraitTrackpadChanged:(UIControl*)control {
+    [Utils setExfilPortraitTrackpadEnabled:[(id)control selectedSegmentIndex] == 1];
     [self updateExfilResolutionRow];
 }
 

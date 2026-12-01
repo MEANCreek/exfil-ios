@@ -21,7 +21,8 @@ enum GS {
     static let card = Color(white: 1, opacity: 0.05)
     static let line = khaki.opacity(0.22)
 
-    static func din(_ size: CGFloat) -> Font { .custom("DINCondensed-Bold", size: size) }
+    static func din(_ size: CGFloat) -> Font { .custom("Rajdhani-Bold", size: size * 1.06) }
+    static func body(_ size: CGFloat) -> Font { .custom("Rajdhani-SemiBold", size: size * 1.06) }
 
     static var background: some View {
         ZStack {
@@ -90,7 +91,7 @@ struct GSChip: View {
     var color: Color = GS.bone
     var body: some View {
         Text(text)
-            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+            .font(GS.body(12).monospacedDigit())
             .foregroundStyle(color)
             .padding(.horizontal, 7).padding(.vertical, 3)
             .background(RoundedRectangle(cornerRadius: 2).fill(color.opacity(0.12)))
@@ -174,7 +175,7 @@ struct GunHero: View {
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .bottomTrailing) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.caption.weight(.bold)).foregroundStyle(GS.khaki.opacity(0.7))
+                        .font(GS.din(14)).foregroundStyle(GS.khaki.opacity(0.7))
                         .padding(8).background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.black.opacity(0.35)))
                 }
             }
@@ -220,7 +221,7 @@ struct GSZoomViewer: View {
                 Text(target.title.uppercased()).font(GS.din(20)).foregroundStyle(GS.khaki).lineLimit(1)
                 Spacer()
                 Button { dismiss() } label: {
-                    Image(systemName: "xmark").font(.headline).foregroundStyle(GS.bone)
+                    Image(systemName: "xmark").font(GS.din(19)).foregroundStyle(GS.bone)
                         .padding(12).background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.white.opacity(0.1)))
                 }
             }
@@ -356,7 +357,7 @@ struct GunsmithHome: View {
             VStack(spacing: 14) {
                 Image(systemName: "antenna.radiowaves.left.and.right.slash").font(.system(size: 34)).foregroundStyle(GS.khaki)
                 Text("COULDN'T LOAD PARTS").font(GS.din(24)).foregroundStyle(GS.bone)
-                Text(message).font(.footnote).foregroundStyle(GS.bone.opacity(0.6)).multilineTextAlignment(.center)
+                Text(message).font(GS.body(14)).foregroundStyle(GS.bone.opacity(0.6)).multilineTextAlignment(.center)
                 Button("TRY AGAIN") { Task { await store.load(force: true) } }
                     .font(GS.din(19)).buttonStyle(.borderedProminent).tint(GS.khaki).foregroundStyle(GS.ink)
             }
@@ -365,7 +366,7 @@ struct GunsmithHome: View {
             VStack(spacing: 12) {
                 ProgressView().tint(GS.khaki)
                 Text("LOADING EVERY WEAPON AND PART…").font(GS.din(18)).foregroundStyle(GS.bone.opacity(0.7))
-                Text("From tarkov.dev. This takes a few seconds the first time.").font(.caption).foregroundStyle(GS.bone.opacity(0.45))
+                Text("From tarkov.dev. This takes a few seconds the first time.").font(GS.body(13)).foregroundStyle(GS.bone.opacity(0.45))
             }
         }
     }
@@ -395,7 +396,7 @@ struct GunsmithHome: View {
             }
             Section {
                 Text("Weapon and part data from tarkov.dev, updated \(catalog.fetched.formatted(.relative(presentation: .named))). Exfil is a fan-made tool and is not affiliated with or endorsed by Battlestate Games. Escape from Tarkov and its game images belong to Battlestate Games.")
-                    .font(.caption2).foregroundStyle(GS.bone.opacity(0.4))
+                    .font(GS.body(12)).foregroundStyle(GS.bone.opacity(0.4))
                     .listRowBackground(Color.clear)
             }
         }
@@ -412,14 +413,14 @@ struct GunsmithHome: View {
         HStack(spacing: 12) {
             GSIcon(url: gun.iconLink, size: 52)
             VStack(alignment: .leading, spacing: 4) {
-                Text(gun.name).font(.subheadline.weight(.semibold)).foregroundStyle(GS.bone).lineLimit(1)
+                Text(gun.name).font(GS.din(17)).foregroundStyle(GS.bone).lineLimit(1)
                 HStack(spacing: 6) {
                     if let c = gun.caliber { GSChip(text: c, color: GS.khaki) }
                     if let rpm = gun.fireRate, rpm > 0 { GSChip(text: "\(rpm) RPM") }
                 }
             }
             Spacer()
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(GS.khaki.opacity(0.5))
+            Image(systemName: "chevron.right").font(GS.body(13)).foregroundStyle(GS.khaki.opacity(0.5))
         }
     }
 
@@ -429,7 +430,7 @@ struct GunsmithHome: View {
         return HStack(spacing: 12) {
             GSIcon(url: gun?.iconLink, size: 52)
             VStack(alignment: .leading, spacing: 4) {
-                Text(build.name).font(.subheadline.weight(.semibold)).foregroundStyle(GS.bone).lineLimit(1)
+                Text(build.name).font(GS.din(17)).foregroundStyle(GS.bone).lineLimit(1)
                 if let s = stats {
                     HStack(spacing: 6) {
                         GSChip(text: "ERGO \(Int(s.ergonomics.rounded()))", color: GS.khaki)
@@ -438,7 +439,7 @@ struct GunsmithHome: View {
                 }
             }
             Spacer()
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(GS.khaki.opacity(0.5))
+            Image(systemName: "chevron.right").font(GS.body(13)).foregroundStyle(GS.khaki.opacity(0.5))
         }
     }
 }
@@ -540,7 +541,7 @@ struct BuildEditor: View {
                 .overlay(GSBrackets().stroke(GS.khaki.opacity(0.7), lineWidth: 1.5))
 
                 Text("Stats use the game's rules: ergonomics add up, recoil modifiers add up and scale base recoil. Ammo changes recoil in game and isn't included.")
-                    .font(.caption2).foregroundStyle(GS.bone.opacity(0.4)).multilineTextAlignment(.center).padding(.horizontal)
+                    .font(GS.body(12)).foregroundStyle(GS.bone.opacity(0.4)).multilineTextAlignment(.center).padding(.horizontal)
             }
             .padding(14)
             .frame(maxWidth: 760)
@@ -589,12 +590,12 @@ struct BuildEditor: View {
                     }
                 }
                 Text(node.item?.name ?? "Empty")
-                    .font(.subheadline).foregroundStyle(node.item == nil ? GS.bone.opacity(0.4) : GS.bone)
+                    .font(GS.body(16)).foregroundStyle(node.item == nil ? GS.bone.opacity(0.4) : GS.bone)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
             if let item = node.item { PartDeltas(item: item, compact: true) }
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(GS.khaki.opacity(0.5))
+            Image(systemName: "chevron.right").font(GS.body(13)).foregroundStyle(GS.khaki.opacity(0.5))
         }
         .contentShape(Rectangle())
     }
@@ -633,7 +634,7 @@ struct StatsPanel: View {
                 Spacer()
                 if abs(delta) > 0.5 {
                     Text(String(format: "%+.0f", delta))
-                        .font(.caption.weight(.bold).monospacedDigit())
+                        .font(GS.din(14).monospacedDigit())
                         .foregroundStyle(good ? GS.flare : (bad ? GS.bad : GS.bone))
                 }
                 Text(String(format: format, value)).font(GS.din(22)).foregroundStyle(GS.bone).monospacedDigit()
@@ -661,7 +662,7 @@ struct StatsPanel: View {
             Text(value).font(GS.din(19)).foregroundStyle(GS.bone).lineLimit(1).minimumScaleFactor(0.6)
             if let d = delta, abs(d) > 0.005 {
                 Text(String(format: "%+.2f", d) + unit)
-                    .font(.caption2.weight(.bold).monospacedDigit())
+                    .font(GS.din(13).monospacedDigit())
                     .foregroundStyle((higherIsBetter ? d > 0 : d < 0) ? GS.flare : GS.bad)
             }
         }
@@ -782,7 +783,7 @@ struct PartPicker: View {
     private func row(_ item: GSItem, blockers: [GSItem]) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(item.name).font(.subheadline.weight(.semibold)).foregroundStyle(GS.bone).lineLimit(2)
+                Text(item.name).font(GS.din(17)).foregroundStyle(GS.bone).lineLimit(2)
                 PartDeltas(item: item)
                 HStack(spacing: 6) {
                     GSChip(text: String(format: "%.2f kg", item.weight))
@@ -790,7 +791,7 @@ struct PartPicker: View {
                     if !item.slots.isEmpty { GSChip(text: "\(item.slots.count) SLOTS", color: GS.khaki) }
                 }
                 if let first = blockers.first {
-                    Text("Conflicts with \(first.shortName)").font(.caption2.weight(.semibold)).foregroundStyle(GS.bad)
+                    Text("Conflicts with \(first.shortName)").font(GS.body(12)).foregroundStyle(GS.bad)
                 }
             }
             Spacer()

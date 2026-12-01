@@ -47,7 +47,8 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (UIColor*) exfilKhaki;
 + (UIColor*) exfilBone;
 + (UIColor*) exfilFlare;
-+ (UIFont*) exfilFontOfSize:(CGFloat)size;
++ (UIFont*) exfilFontOfSize:(CGFloat)size;      // Rajdhani Bold
++ (UIFont*) exfilBodyFontOfSize:(CGFloat)size;  // Rajdhani SemiBold
 + (void) applyExfilThemeToWindow:(UIWindow*)window;
 + (void) styleExfilNavigationBar:(UINavigationBar*)bar;
 + (void) applyExfilBackgroundToView:(UIView*)view;
@@ -80,6 +81,8 @@ FOUNDATION_EXPORT NSString *const deviceName;
 // Portrait buttons: a tray of bindable buttons under the stream in portrait
 + (BOOL) exfilPortraitTrayEnabled;         // default YES
 + (void) setExfilPortraitTrayEnabled:(BOOL)value;
++ (BOOL) exfilPortraitTrackpadEnabled;     // trackpad under the portrait buttons; default YES
++ (void) setExfilPortraitTrackpadEnabled:(BOOL)value;
 + (CGFloat) exfilPortraitTrayHeight;       // height of the button area (excluding the home-indicator inset)
 + (void) setExfilPortraitTrayHeight:(CGFloat)value;
 + (CGFloat) exfilPortraitTrayHeightForScreenHeight:(CGFloat)screenHeight; // clamped to fit

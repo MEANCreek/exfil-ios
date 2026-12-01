@@ -394,7 +394,7 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
 
 - (void) addKeyLabelForRole:(NSInteger)role {
     UILabel* label = [[UILabel alloc] init];
-    label.font = [UIFont systemFontOfSize:10 weight:UIFontWeightBold];
+    label.font = [Utils exfilFontOfSize:12];
     label.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.85];
     label.textAlignment = NSTextAlignmentCenter;
     label.tag = 7000 + role;
@@ -1299,7 +1299,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
         NSFontAttributeName: [Utils exfilFontOfSize:30], NSForegroundColorAttributeName: [Utils exfilBone], NSKernAttributeName: @2.5 }];
     UILabel* detail = [[UILabel alloc] init];
     detail.text = @"Combat controls are used in landscape, so the layout is edited that way too.";
-    detail.font = [UIFont systemFontOfSize:16];
+    detail.font = [Utils exfilBodyFontOfSize:17];
     detail.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.65];
     detail.numberOfLines = 0;
     detail.textAlignment = NSTextAlignmentCenter;
@@ -1511,6 +1511,168 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 @end
 #endif
 
+#pragma mark - Exfil portrait trackpad
+//
+// A trackpad under the portrait buttons. It only counts the fingers on the
+// pad itself, so you can hold CTRL on a button with one thumb and move or
+// click with the other. One finger moves the mouse, a tap clicks, hold then
+// drag drags, two fingers tap for a right click or slide to scroll.
+
+@interface ExfilTrackpadView : UIView
+@end
+
+@implementation ExfilTrackpadView {
+    CGPoint _last, _origin;
+    CGPoint _remainder;
+    CFTimeInterval _lastMoveTime;
+    CGFloat _speed;
+    BOOL _moved, _dragging;
+    NSUInteger _peak;
+    NSTimer* _dragTimer;
+    UILabel* _label;
+    UILabel* _hint;
+}
+
+- (instancetype) initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.multipleTouchEnabled = YES;
+        [Utils styleExfilPanel:self];
+        self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035];
+        _label = [[UILabel alloc] init];
+        _label.attributedText = [[NSAttributedString alloc] initWithString:@"TRACKPAD" attributes:@{
+            NSFontAttributeName: [Utils exfilFontOfSize:15], NSKernAttributeName: @3,
+            NSForegroundColorAttributeName: [[Utils exfilKhaki] colorWithAlphaComponent:0.35] }];
+        _label.textAlignment = NSTextAlignmentCenter;
+        _label.userInteractionEnabled = NO;
+        [self addSubview:_label];
+        _hint = [[UILabel alloc] init];
+        _hint.text = @"TAP CLICK · HOLD + DRAG · 2 FINGERS RIGHT-CLICK / SCROLL";
+        _hint.font = [Utils exfilBodyFontOfSize:11];
+        _hint.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.3];
+        _hint.textAlignment = NSTextAlignmentCenter;
+        _hint.adjustsFontSizeToFitWidth = YES;
+        _hint.minimumScaleFactor = 0.7;
+        _hint.userInteractionEnabled = NO;
+        [self addSubview:_hint];
+        self.accessibilityLabel = @"Trackpad";
+    }
+    return self;
+}
+
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    _label.frame = CGRectMake(0, h / 2 - 12, w, 20);
+    _hint.frame = CGRectMake(10, h - 20, w - 20, 14);
+    _hint.hidden = h < 90;
+    [Utils layoutExfilBrackets:self];
+}
+
+- (NSSet<UITouch*>*) mine:(UIEvent*)event {
+    NSMutableSet* set = [NSMutableSet set];
+    for (UITouch* t in [event touchesForView:self]) {
+        if (t.phase != UITouchPhaseEnded && t.phase != UITouchPhaseCancelled) [set addObject:t];
+    }
+    return set;
+}
+
+- (CGPoint) centerOf:(NSSet<UITouch*>*)touches {
+    CGPoint sum = CGPointZero;
+    for (UITouch* t in touches) { CGPoint p = [t locationInView:self]; sum.x += p.x; sum.y += p.y; }
+    return touches.count ? CGPointMake(sum.x / touches.count, sum.y / touches.count) : CGPointZero;
+}
+
+// Same feel as the full-screen trackpad: precise when slow, faster when you swipe
+- (void) movePointerBy:(CGPoint)d {
+    CFTimeInterval now = CACurrentMediaTime();
+    CGFloat distance = hypot(d.x, d.y);
+    CFTimeInterval dt = MAX(now - _lastMoveTime, 1.0 / 240.0);
+    if (now - _lastMoveTime > 0.1) _speed = 0;
+    _speed = _speed * 0.6 + (distance / dt) * 0.4;
+    _lastMoveTime = now;
+    CGFloat base = 0.55 * (self.window.screen.scale > 0 ? self.window.screen.scale : 3.0) * [Utils exfilPointerSpeed];
+    CGFloat t = MIN(MAX((_speed - 120.0) / 1400.0, 0.0), 1.0);
+    CGFloat gain = [Utils exfilPointerAcceleration] ? base * (0.75 + 1.15 * t * t * (3 - 2 * t)) : base * 1.1;
+    CGFloat outX = d.x * gain + _remainder.x, outY = d.y * gain + _remainder.y;
+    int sx = (int)outX, sy = (int)outY;
+    _remainder = CGPointMake(outX - sx, outY - sy);
+    if (sx != 0 || sy != 0) LiSendMouseMoveEvent(sx, sy);
+}
+
+- (void) startDrag {
+    if (!_moved && !_dragging && _peak == 1) {
+        _dragging = YES;
+        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+        [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+        self.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.12];
+    }
+}
+
+- (void) touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    NSSet* mine = [self mine:event];
+    if (mine.count == 1 && touches.count == mine.count) {
+        _moved = NO;
+        _peak = 1;
+        _remainder = CGPointZero;
+        _origin = _last = [self centerOf:mine];
+        [_dragTimer invalidate];
+        _dragTimer = [NSTimer scheduledTimerWithTimeInterval:0.45 target:self selector:@selector(startDrag) userInfo:nil repeats:NO];
+    } else {
+        _peak = MAX(_peak, mine.count);
+        _origin = _last = [self centerOf:mine];
+    }
+}
+
+- (void) touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    NSSet* mine = [self mine:event];
+    CGPoint c = [self centerOf:mine];
+    if (mine.count == 1) {
+        [self movePointerBy:CGPointMake(c.x - _last.x, c.y - _last.y)];
+    } else if (mine.count >= 2 && c.y != _last.y) {
+        LiSendHighResScrollEvent((short)((c.y - _last.y) * 10));
+    }
+    if (hypot(c.x - _origin.x, c.y - _origin.y) >= 5) {
+        _moved = YES;
+        if (!_dragging) { [_dragTimer invalidate]; _dragTimer = nil; }
+    }
+    _last = c;
+}
+
+- (void) finishTouches:(NSSet<UITouch*>*)touches event:(UIEvent*)event cancelled:(BOOL)cancelled {
+    NSSet* mine = [self mine:event];
+    if (mine.count > 0) {
+        _last = [self centerOf:mine]; // a finger lifted: carry on from the one still down
+        _moved = YES;
+        return;
+    }
+    [_dragTimer invalidate];
+    _dragTimer = nil;
+    if (_dragging) {
+        _dragging = NO;
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+    } else if (!_moved && !cancelled) {
+        int button = _peak >= 2 ? BUTTON_RIGHT : BUTTON_LEFT;
+        [Utils exfilImpact:UIImpactFeedbackStyleLight];
+        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, button);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
+        });
+    }
+    self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035];
+    _peak = 0;
+}
+
+- (void) touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { [self finishTouches:touches event:event cancelled:NO]; }
+- (void) touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { [self finishTouches:touches event:event cancelled:YES]; }
+
+- (void) releaseAll {
+    [_dragTimer invalidate];
+    _dragTimer = nil;
+    if (_dragging) { _dragging = NO; LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT); }
+    self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035];
+}
+@end
+
 #pragma mark - Exfil portrait buttons
 //
 // In portrait, a tray under the stream holds a few buttons you choose
@@ -1550,6 +1712,7 @@ static const CGFloat kExfilTrayHandle = 28;
     BOOL _editing;
     NSMutableDictionary<NSNumber*, NSDictionary*>* _held; // button index -> binding being held
     CGFloat _dragStart;
+    ExfilTrackpadView* _trackpad;
 }
 
 - (instancetype) initWithFrame:(CGRect)frame {
@@ -1599,6 +1762,10 @@ static const CGFloat kExfilTrayHandle = 28;
         [_addButton addTarget:self action:@selector(addTapped) forControlEvents:UIControlEventTouchUpInside];
         [_scroll addSubview:_addButton];
 
+        _trackpad = [[ExfilTrackpadView alloc] initWithFrame:CGRectZero];
+        [self addSubview:_trackpad];
+        self.multipleTouchEnabled = YES;
+
         [self reloadButtons];
     }
     return self;
@@ -1635,7 +1802,7 @@ static const CGFloat kExfilTrayHandle = 28;
         NSForegroundColorAttributeName: [Utils exfilBone] }];
     if (_editing || ![bound isEqualToString:label]) {
         [title appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n" stringByAppendingString:bound] attributes:@{
-            NSFontAttributeName: [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold],
+            NSFontAttributeName: [Utils exfilBodyFontOfSize:12],
             NSForegroundColorAttributeName: [[Utils exfilKhaki] colorWithAlphaComponent:0.8] }]];
     }
     b.titleLabel.numberOfLines = 2;
@@ -1683,6 +1850,7 @@ static const CGFloat kExfilTrayHandle = 28;
 
     CGFloat areaH = MAX(0, self.bounds.size.height - kExfilTrayHandle - self.bottomInset);
     _scroll.frame = CGRectMake(0, kExfilTrayHandle, w, areaH);
+    BOOL padOn = [Utils exfilPortraitTrackpadEnabled];
 
     const CGFloat pad = 12, gap = 8, minW = 74;
     NSInteger cols = MAX(3, (NSInteger)floor((w - 2 * pad + gap) / (minW + gap)));
@@ -1690,10 +1858,28 @@ static const CGFloat kExfilTrayHandle = 28;
     NSMutableArray<UIView*>* tiles = [_buttons mutableCopy];
     if (!_addButton.hidden) [tiles addObject:_addButton];
     NSInteger rows = MAX(1, (NSInteger)(tiles.count + cols - 1) / cols);
-    // Taller tray, bigger buttons (up to 72 high); any space left over is split evenly
-    CGFloat bh = MIN(MAX(floor((areaH - 10 - (rows - 1) * gap) / rows), 44), 72);
-    CGFloat used = rows * bh + (rows - 1) * gap;
-    CGFloat top = MAX(2, floor((areaH - used) / 2) - 2);
+    CGFloat bh, used, top;
+    if (padOn) {
+        // Buttons along the top, the trackpad fills the rest
+        // Keep ~80 pt for the pad; shrink the keys a little so whole rows fit,
+        // and only past that do the buttons scroll
+        CGFloat room = MAX(54, areaH - 86);
+        bh = MIN(MAX(floor((room - 8 - (rows - 1) * gap) / rows), 36), 46);
+        used = rows * bh + (rows - 1) * gap;
+        top = 2;
+        CGFloat buttonsH = MIN(used + 8, room);
+        _scroll.frame = CGRectMake(0, kExfilTrayHandle, w, buttonsH);
+        CGFloat padTop = kExfilTrayHandle + buttonsH + 6;
+        CGFloat padH = self.bounds.size.height - self.bottomInset - padTop - 8;
+        _trackpad.hidden = padH < 56;
+        _trackpad.frame = CGRectMake(pad, padTop, w - 2 * pad, MAX(0, padH));
+    } else {
+        // Taller tray, bigger buttons (up to 72 high); any space left over is split evenly
+        _trackpad.hidden = YES;
+        bh = MIN(MAX(floor((areaH - 10 - (rows - 1) * gap) / rows), 44), 72);
+        used = rows * bh + (rows - 1) * gap;
+        top = MAX(2, floor((areaH - used) / 2) - 2);
+    }
     bw = MIN(bw, 130); // wide screens (iPad): keep buttons key-sized
     for (NSInteger i = 0; i < (NSInteger)tiles.count; i++) {
         NSInteger r = i / cols, c = i % cols;
@@ -1758,6 +1944,7 @@ static const CGFloat kExfilTrayHandle = 28;
 }
 
 - (void) releaseAll {
+    [_trackpad releaseAll];
     for (NSNumber* i in _held.allKeys) {
         [self releaseBinding:_held[i]];
         if (i.integerValue < (NSInteger)_buttons.count) _buttons[i.integerValue].backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];

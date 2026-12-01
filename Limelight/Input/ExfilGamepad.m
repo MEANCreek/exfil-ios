@@ -564,7 +564,7 @@ static void ExfilPadPresent(UIViewController* host, UIViewController* vc, int at
     UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
     content.textProperties.color = [Utils exfilBone];
     content.secondaryTextProperties.color = [Utils exfilKhaki];
-    content.textProperties.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+    content.textProperties.font = [Utils exfilBodyFontOfSize:17];
     content.secondaryTextProperties.font = [Utils exfilFontOfSize:17];
 
     if (indexPath.section == 2) {

@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		E7F11A0000000000000000C2 /* Rajdhani-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = E7F11A0000000000000000C1 /* Rajdhani-Bold.ttf */; };
+		E7F11A0000000000000000C4 /* Rajdhani-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = E7F11A0000000000000000C3 /* Rajdhani-SemiBold.ttf */; };
+		E7F11A0000000000000000C6 /* Rajdhani-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = E7F11A0000000000000000C5 /* Rajdhani-OFL.txt */; };
 		E7F11A0000000000000000B2 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = E7F11A0000000000000000B1 /* PrivacyInfo.xcprivacy */; };
 		E7F11A0000000000000000A3 /* ExfilGamepad.m in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A0000000000000000A2 /* ExfilGamepad.m */; };
 		E7F11A0000000000000000A4 /* ExfilGamepad.m in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A0000000000000000A2 /* ExfilGamepad.m */; };
@@ -177,6 +180,9 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		E7F11A0000000000000000C1 /* Rajdhani-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Rajdhani-Bold.ttf; sourceTree = "<group>"; };
+		E7F11A0000000000000000C3 /* Rajdhani-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Rajdhani-SemiBold.ttf; sourceTree = "<group>"; };
+		E7F11A0000000000000000C5 /* Rajdhani-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = Rajdhani-OFL.txt; sourceTree = "<group>"; };
 		E7F11A0000000000000000A1 /* ExfilGamepad.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ExfilGamepad.h; sourceTree = "<group>"; };
 		E7F11A0000000000000000A2 /* ExfilGamepad.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ExfilGamepad.m; sourceTree = "<group>"; };
 		E7F11A000000000000000000 /* GunsmithData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GunsmithData.swift; sourceTree = "<group>"; };
@@ -379,6 +385,16 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		E7F11A0000000000000000C7 /* Fonts */ = {
+			isa = PBXGroup;
+			children = (
+				E7F11A0000000000000000C1 /* Rajdhani-Bold.ttf */,
+				E7F11A0000000000000000C3 /* Rajdhani-SemiBold.ttf */,
+				E7F11A0000000000000000C5 /* Rajdhani-OFL.txt */,
+			);
+			path = Fonts;
+			sourceTree = "<group>";
+		};
 		E7F11A000000000000000200 /* Gunsmith */ = {
 			isa = PBXGroup;
 			children = (
@@ -478,6 +494,7 @@
 				FB89461E19F646E200339C8A /* Utility */,
 				FB89462319F646E200339C8A /* ViewControllers */,
 				E7F11A000000000000000200 /* Gunsmith */,
+				E7F11A0000000000000000C7 /* Fonts */,
 				FBD3495F1A004453002D2A60 /* Database */,
 				FB290CFA19B2C406004C83CF /* Supporting Files */,
 				FB290D0219B2C406004C83CF /* AppDelegate.h */,
@@ -847,6 +864,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				FB290E7919B37D81004C83CF /* iPad.storyboard in Resources */,
+				E7F11A0000000000000000C2 /* Rajdhani-Bold.ttf in Resources */,
+				E7F11A0000000000000000C4 /* Rajdhani-SemiBold.ttf in Resources */,
+				E7F11A0000000000000000C6 /* Rajdhani-OFL.txt in Resources */,
 				E7F11A0000000000000000B2 /* PrivacyInfo.xcprivacy in Resources */,
 				FB290CFE19B2C406004C83CF /* InfoPlist.strings in Resources */,
 				FB290E7B19B38036004C83CF /* iPhone.storyboard in Resources */,
@@ -1242,7 +1262,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = "Limelight/Limelight-Prefix.pch";
 				HEADER_SEARCH_PATHS = (
@@ -1292,7 +1312,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = "Limelight/Limelight-Prefix.pch";
 				HEADER_SEARCH_PATHS = (

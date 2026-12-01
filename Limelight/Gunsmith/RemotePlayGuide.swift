@@ -122,7 +122,7 @@ struct RemotePlayGuide: View, ExfilGuideBlocks {
                 .foregroundStyle(GS.bone)
                 .padding(.trailing, 56)
             Text("Tailscale links your \(device) and PC privately, so Exfil can reach your PC from anywhere: on cellular, at a friend's or on hotel Wi-Fi. It's free for personal use and takes about 5 minutes.")
-                .font(.subheadline)
+                .font(GS.body(16))
                 .foregroundStyle(GS.bone.opacity(0.75))
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -178,7 +178,7 @@ extension ExfilGuideBlocks {
                     .font(GS.din(18))
                     .foregroundStyle(GS.bone)
                 Text(detail)
-                    .font(.subheadline)
+                    .font(GS.body(16))
                     .foregroundStyle(GS.bone.opacity(0.72))
                     .fixedSize(horizontal: false, vertical: true)
                 extra()
@@ -190,7 +190,7 @@ extension ExfilGuideBlocks {
         HStack(alignment: .top, spacing: 10) {
             Rectangle().fill(GS.khaki).frame(width: 5, height: 5).padding(.top, 7)
             Text(text)
-                .font(.subheadline)
+                .font(GS.body(16))
                 .foregroundStyle(GS.bone.opacity(0.72))
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -243,7 +243,7 @@ struct MouseKeyboardGuide: View, ExfilGuideBlocks {
                             .foregroundStyle(GS.bone)
                             .padding(.trailing, 56)
                         Text("A Bluetooth mouse and keyboard work with Exfil like they do on your PC. Pair them in Settings → Bluetooth, then start a stream.")
-                            .font(.subheadline)
+                            .font(GS.body(16))
                             .foregroundStyle(GS.bone.opacity(0.75))
                             .fixedSize(horizontal: false, vertical: true)
                     }
