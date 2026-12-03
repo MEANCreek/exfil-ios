@@ -2167,6 +2167,9 @@ static const CGFloat kExfilTrayHandle = 28;
     CGPoint _exfilHudDragStart;
     BOOL _exfilHudDragging;
     NSMutableArray<NSLayoutConstraint*> *_exfilDockSizes;
+    UIView *_exfilExternalView;        // the picture on a plugged-in monitor
+    UILabel *_exfilExternalLabel;      // on the phone while the picture is on the monitor
+    BOOL _exfilOnExternal;
     NSLayoutConstraint *_exfilGrabberOnStream;
     CGFloat _exfilTrayLiveHeight;
     NSString* _exfilRestartText;
@@ -2305,10 +2308,15 @@ static const CGFloat kExfilTrayHandle = 28;
     _tipLabel.center = CGPointMake(self.view.frame.size.width / 2, self.view.frame.size.height * 0.9);
     
     _streamMan = [[StreamManager alloc] initWithConfig:self.streamConfig
-                                            renderView:_streamView
+                                            renderView:[self exfilRenderView]
                                    connectionCallbacks:self];
     NSOperationQueue* opQueue = [[NSOperationQueue alloc] init];
     [opQueue addOperation:_streamMan];
+#if !TARGET_OS_TV
+    // A monitor plugged in or out mid-stream: move the picture (resizes the PC's display)
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(scheduleResizeCheck)
+                                                 name:ExfilExternalDisplayChangedNotification object:nil];
+#endif
     
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(applicationWillResignActive:)
@@ -2468,6 +2476,9 @@ static const CGFloat kExfilTrayHandle = 28;
 
 - (void) returnToMainFrame {
 #if !TARGET_OS_TV
+    [_exfilExternalView removeFromSuperview];
+    _exfilExternalView = nil;
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:ExfilExternalDisplayChangedNotification object:nil];
     [_exfilCombat releaseAll];
     [_exfilFadeTimer invalidate];
     _exfilFadeTimer = nil;
@@ -3959,6 +3970,47 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 }
 
 #if !TARGET_OS_TV
+#pragma mark - Exfil: external display
+
+/// Where the stream draws: a plugged-in monitor when there is one, else this screen.
+/// With a monitor, the phone keeps its touch surface and controls for playing.
+- (UIView*) exfilRenderView {
+    UIView* host = [ExfilExternalDisplay renderHost];
+    [_exfilExternalView removeFromSuperview];
+    _exfilExternalView = nil;
+    _exfilOnExternal = host != nil;
+    if (host != nil) {
+        _exfilExternalView = [[UIView alloc] initWithFrame:host.bounds];
+        _exfilExternalView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _exfilExternalView.backgroundColor = UIColor.blackColor;
+        [host addSubview:_exfilExternalView];
+        // The external screen can run at its own refresh rate
+        self.streamConfig.frameRate = MIN(self.streamConfig.frameRate, [ExfilExternalDisplay maxFramesPerSecond]);
+    }
+    if (_exfilExternalLabel == nil) {
+        _exfilExternalLabel = [[UILabel alloc] init];
+        _exfilExternalLabel.numberOfLines = 0;
+        _exfilExternalLabel.textAlignment = NSTextAlignmentCenter;
+        _exfilExternalLabel.userInteractionEnabled = NO;
+        NSMutableAttributedString* text = [[NSMutableAttributedString alloc] initWithString:@"SHOWING ON YOUR DISPLAY" attributes:@{
+            NSFontAttributeName: [Utils exfilFontOfSize:18], NSKernAttributeName: @2, NSForegroundColorAttributeName: [Utils exfilKhaki] }];
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:@"\nUse this screen as your touchpad and controls" attributes:@{
+            NSFontAttributeName: [Utils exfilBodyFontOfSize:13], NSForegroundColorAttributeName: [[Utils exfilBone] colorWithAlphaComponent:0.6] }]];
+        _exfilExternalLabel.attributedText = text;
+        _exfilExternalLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    }
+    _exfilExternalLabel.frame = [self exfilStreamRect];
+    _exfilExternalLabel.hidden = !_exfilOnExternal;
+    if (_exfilOnExternal && _exfilExternalLabel.superview == nil) {
+        [self.view addSubview:_exfilExternalLabel];
+    }
+    UIView* picture = _scrollView ?: _streamView;
+    if (picture.superview == self.view && _exfilExternalLabel.superview == self.view) {
+        [self.view insertSubview:_exfilExternalLabel aboveSubview:picture];
+    }
+    return _exfilOnExternal ? _exfilExternalView : _streamView;
+}
+
 #pragma mark - Exfil: follow the screen size
 
 - (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
@@ -3993,6 +4045,17 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     // Match the screen (minus the portrait tray), or keep the chosen
     // resolution and only rebuild the picture for its new space
     CGSize area = [Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom];
+    BOOL external = [ExfilExternalDisplay renderHost] != nil;
+    if (external != _exfilOnExternal) {
+        _exfilRestartText = external ? @"Moving the picture to your display..." : @"Moving the picture back to this screen...";
+        CGSize size = external ? [ExfilExternalDisplay streamSize]
+            : [Utils exfilMirrorPCScreen] ? [Utils exfilMirrorStreamSize]
+            : [Utils matchScreenEnabled] ? [Utils streamSizeForBounds:area scale:window.screen.scale]
+            : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
+        [self restartStreamWithSize:size];
+        return;
+    }
+    if (external) return;   // the phone turning or folding doesn't change the monitor
     CGSize want = [Utils exfilMirrorPCScreen] ? [Utils exfilMirrorStreamSize]
         : [Utils matchScreenEnabled]
         ? [Utils streamSizeForBounds:area scale:window.screen.scale]
@@ -4069,7 +4132,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     _restarting = NO;
 
     _streamMan = [[StreamManager alloc] initWithConfig:self.streamConfig
-                                            renderView:_streamView
+                                            renderView:[self exfilRenderView]
                                    connectionCallbacks:self];
     // Rebuild the PC's screen at the new size; a sound change just resumes
     _streamMan.freshSession = !_exfilResumeOnRestart;
@@ -4218,7 +4281,14 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
 - (void) launchFailed:(NSString*)message {
     Log(LOG_I, @"Launch failed: %@", message);
-    
+    // Apollo gives only the first device paired full control; others can only watch
+    // until they're allowed more, and launching then fails with "Permission denied"
+    if ([message rangeOfString:@"Permission denied" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        message = [NSString stringWithFormat:@"Your PC hasn't allowed this %@ to start games or control the PC yet. Your PC only gives full control to the first device paired with it.\n\n"
+                   "To fix it on the PC: open Exfil PC and update it (it now allows your devices automatically), or open Apollo's settings page, go to Clients, find this %@, and turn on Launch Apps, Mouse Input, Keyboard Input, Touch Input and both Clipboard options.",
+                   [UIDevice currentDevice].localizedModel, [UIDevice currentDevice].localizedModel];
+    }
+
     dispatch_async(dispatch_get_main_queue(), ^{
         // Allow the display to go to sleep now
         [UIApplication sharedApplication].idleTimerDisabled = NO;

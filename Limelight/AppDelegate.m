@@ -49,6 +49,61 @@
 }
 
 @end
+
+// Exfil: the external monitor's scene. Its window holds a black view that the
+// stream draws into while a stream is running.
+NSString* const ExfilExternalDisplayChangedNotification = @"ExfilExternalDisplayChanged";
+static UIWindow* ExfilExternalWindow;
+
+@interface ExfilExternalSceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property (strong, nonatomic) UIWindow *window;
+@end
+
+@implementation ExfilExternalSceneDelegate
+
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
+    if (![scene isKindOfClass:[UIWindowScene class]]) return;
+    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene*)scene];
+    UIViewController* root = [[UIViewController alloc] init];
+    root.view.backgroundColor = UIColor.blackColor;
+    self.window.rootViewController = root;
+    self.window.hidden = NO;
+    ExfilExternalWindow = self.window;
+    Log(LOG_I, @"External display connected: %.0fx%.0f", [ExfilExternalDisplay streamSize].width, [ExfilExternalDisplay streamSize].height);
+    [[NSNotificationCenter defaultCenter] postNotificationName:ExfilExternalDisplayChangedNotification object:nil];
+}
+
+- (void)sceneDidDisconnect:(UIScene *)scene {
+    if (ExfilExternalWindow == self.window) ExfilExternalWindow = nil;
+    self.window = nil;
+    Log(LOG_I, @"External display disconnected");
+    [[NSNotificationCenter defaultCenter] postNotificationName:ExfilExternalDisplayChangedNotification object:nil];
+}
+
+@end
+
+@implementation ExfilExternalDisplay
+
++ (UIView*) renderHost {
+    return ExfilExternalWindow.rootViewController.view;
+}
+
++ (CGSize) streamSize {
+    UIScreen* screen = ExfilExternalWindow.windowScene.screen;
+    if (screen == nil) return CGSizeZero;
+    CGSize px = screen.currentMode.size;
+    if (px.width <= 0) px = CGSizeMake(screen.bounds.size.width * screen.scale, screen.bounds.size.height * screen.scale);
+    // Keep within 4K, even numbers for the encoder
+    CGFloat k = MIN(1.0, MIN(3840.0 / px.width, 2160.0 / px.height));
+    return CGSizeMake(floor(px.width * k / 2) * 2, floor(px.height * k / 2) * 2);
+}
+
++ (int) maxFramesPerSecond {
+    UIScreen* screen = ExfilExternalWindow.windowScene.screen;
+    return screen != nil ? (int)MAX(30, screen.maximumFramesPerSecond) : 60;
+}
+
+@end
 #endif
 
 @implementation AppDelegate

@@ -126,3 +126,14 @@ FOUNDATION_EXPORT NSString *const deviceName;
 - (NSString*) trim;
 
 @end
+
+#if !TARGET_OS_TV
+// Exfil: a monitor plugged into the phone or iPad. The stream's picture goes there
+// at the monitor's own size (not a mirror of the phone); the phone keeps the controls.
+extern NSString* const ExfilExternalDisplayChangedNotification;
+@interface ExfilExternalDisplay : NSObject
++ (UIView*) renderHost;      // full-screen view on the monitor, or nil when none is connected
++ (CGSize) streamSize;       // the monitor's size in pixels, for the PC's display
++ (int) maxFramesPerSecond;
+@end
+#endif

@@ -375,7 +375,17 @@ static id ExfilDefault(NSString* key, id fallback) {
 + (void) setExfilScrollSpeedIndex:(NSInteger)index { [[NSUserDefaults standardUserDefaults] setInteger:index forKey:@"ExfilScrollSpeedIndex"]; }
 + (BOOL) exfilPortraitTrayEnabled { return [ExfilDefault(@"ExfilPortraitTray", @YES) boolValue]; }
 + (void) setExfilPortraitTrayEnabled:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPortraitTray"]; }
-+ (NSInteger) exfilAudioOutput { return MIN(MAX([ExfilDefault(@"ExfilAudioOutput", @0) integerValue], 0), 2); }
+// Sound plays on both the phone and the PC unless changed: switching the PC's
+// sound away from its speakers surprised people.
++ (NSInteger) exfilAudioOutput {
+    NSUserDefaults* d = [NSUserDefaults standardUserDefaults];
+    if (![d boolForKey:@"ExfilAudioBothDefaultApplied"]) {
+        // One time, for everyone: move to "Phone + PC"
+        [d setBool:YES forKey:@"ExfilAudioBothDefaultApplied"];
+        [d setInteger:2 forKey:@"ExfilAudioOutput"];
+    }
+    return MIN(MAX([ExfilDefault(@"ExfilAudioOutput", @2) integerValue], 0), 2);
+}
 + (void) setExfilAudioOutput:(NSInteger)value {
     [[NSUserDefaults standardUserDefaults] setInteger:value forKey:@"ExfilAudioOutput"];
     ExfilPhoneAudioMuted = value == 1;

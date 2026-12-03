@@ -665,7 +665,15 @@ static NSMutableSet* hostList;
     _streamConfig.height = [streamSettings.height intValue];
     _streamConfig.width = [streamSettings.width intValue];
 #if !TARGET_OS_TV
-    if ([Utils exfilMirrorPCScreen]) {
+    if ([ExfilExternalDisplay renderHost] != nil) {
+        // A monitor is plugged in: the picture goes there, at its own size and refresh rate
+        CGSize size = [ExfilExternalDisplay streamSize];
+        _streamConfig.width = (int)size.width;
+        _streamConfig.height = (int)size.height;
+        _streamConfig.frameRate = MIN([streamSettings.framerate intValue], [ExfilExternalDisplay maxFramesPerSecond]);
+        Log(LOG_I, @"Streaming to the external display at %dx%d", _streamConfig.width, _streamConfig.height);
+    }
+    else if ([Utils exfilMirrorPCScreen]) {
         // Mirroring the PC's own screen: a 16:9 picture, and the PC's display is left alone
         CGSize size = [Utils exfilMirrorStreamSize];
         _streamConfig.width = (int)size.width;

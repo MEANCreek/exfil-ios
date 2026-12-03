@@ -17,6 +17,9 @@
 #include "Limelight.h"
 #include <arpa/inet.h>
 #include "opus_multistream.h"
+#import <QuartzCore/QuartzCore.h>
+
+static void ExfilAudioResetBuffer(void);
 
 @implementation Connection {
     SERVER_INFORMATION _serverInfo;
@@ -257,7 +260,8 @@ int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, v
         return -1;
     }
         
-    [[AVAudioSession sharedInstance] setPreferredIOBufferDuration:0.005 error:nil];
+    [[AVAudioSession sharedInstance] setPreferredIOBufferDuration:0.010 error:nil];
+    ExfilAudioResetBuffer();
     SDL_zero(want);
     want.freq = opusConfig->sampleRate;
     want.format = AUDIO_S16;
@@ -297,9 +301,9 @@ int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, v
     
     // Disable lowering volume of other audio streams (SDL sets AVAudioSessionCategoryOptionDuckOthers by default)
     [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
-    // Exfil: ask iOS for a 5 ms output buffer instead of its default (about 20 ms), so
-    // footsteps and shots reach the ears sooner
-    [[AVAudioSession sharedInstance] setPreferredIOBufferDuration:0.005 error:nil];
+    // Exfil: ask iOS for a 10 ms output buffer instead of its default (about 20 ms), so
+    // footsteps and shots reach the ears sooner. 5 ms crackled when the phone was busy.
+    [[AVAudioSession sharedInstance] setPreferredIOBufferDuration:0.010 error:nil];
     
     return 0;
 }
@@ -324,6 +328,40 @@ void ArCleanup(void)
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
 }
 
+// Exfil: a small jitter buffer that sizes itself to the connection. It starts at
+// 20 ms (good Wi-Fi). Each time the phone runs out of sound (packets came late,
+// which is what cuts the audio in and out on cellular), it holds 10 ms more, up to
+// 80 ms. After 10 s with no dropouts it gives 5 ms back. It never blocks the
+// receive thread and only drops sound when far behind, so there are no gaps from that.
+static double exfilAudioTargetMs = 20;
+static CFTimeInterval exfilAudioLastUnderrun = 0;
+static CFTimeInterval exfilAudioLastShrink = 0;
+static BOOL exfilAudioStarted = NO;
+
+static void ExfilAudioResetBuffer(void)
+{
+    exfilAudioTargetMs = 20;
+    exfilAudioLastUnderrun = exfilAudioLastShrink = CACurrentMediaTime();
+    exfilAudioStarted = NO;
+}
+
+static double ExfilAudioQueuedMs(void)
+{
+    int bytesPerMs = audioConfig.sampleRate / 1000 * (int)sizeof(short) * audioConfig.channelCount;
+    return bytesPerMs > 0 ? (double)SDL_GetQueuedAudioSize(audioDevice) / bytesPerMs : 0;
+}
+
+static void ExfilAudioQueueSilence(double ms)
+{
+    int bytesPerMs = audioConfig.sampleRate / 1000 * (int)sizeof(short) * audioConfig.channelCount;
+    int bytes = (int)ms * bytesPerMs;
+    if (bytes <= 0) return;
+    void* silence = SDL_calloc(1, bytes);
+    if (silence == NULL) return;
+    SDL_QueueAudio(audioDevice, silence, bytes);
+    SDL_free(silence);
+}
+
 void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
 {
     int decodeLen;
@@ -333,22 +371,33 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
         return;
     }
 
-    // Don't queue if there's already more than 20 ms of audio data waiting
-    // in Moonlight's audio queue (Exfil: was 30 ms; skip ahead rather than lag)
-    if (LiGetPendingAudioDuration() > 20) {
+    // Way behind (the phone stalled): skip ahead rather than play old sound
+    if (LiGetPendingAudioDuration() > 120) {
         return;
     }
     
     decodeLen = opus_multistream_decode(opusDecoder, (unsigned char *)sampleData, sampleLength,
                                         (short*)audioBuffer, audioConfig.samplesPerFrame, 0);
     if (decodeLen > 0) {
-        // Provide backpressure on the queue to ensure too many frames don't build up
-        // in SDL's audio queue.
-        // Exfil: hold at most ~25 ms here (Moonlight allowed 10 frames, up to 50-100 ms)
-        int frameMs = MAX(1, audioConfig.samplesPerFrame * 1000 / audioConfig.sampleRate);
-        int maxQueuedFrames = MAX(2, 25 / frameMs);
-        while (SDL_GetQueuedAudioSize(audioDevice) / audioFrameSize > maxQueuedFrames) {
-            SDL_Delay(1);
+        CFTimeInterval now = CACurrentMediaTime();
+        double queued = ExfilAudioQueuedMs();
+        if (queued <= 0.5) {
+            // Ran dry: hold more from now on, and refill to the target before
+            // playing on, so one late packet doesn't turn into a run of dropouts
+            if (exfilAudioStarted) {
+                exfilAudioTargetMs = MIN(80, exfilAudioTargetMs + 10);
+                exfilAudioLastUnderrun = now;
+            }
+            exfilAudioStarted = YES;
+            ExfilAudioQueueSilence(exfilAudioTargetMs);
+        } else if (now - exfilAudioLastUnderrun > 10 && now - exfilAudioLastShrink > 10 && exfilAudioTargetMs > 20) {
+            exfilAudioTargetMs = MAX(20, exfilAudioTargetMs - 5);
+            exfilAudioLastShrink = now;
+        }
+
+        // Too much waiting (a burst arrived): drop this frame to catch up
+        if (queued > exfilAudioTargetMs + 40) {
+            return;
         }
         
         if (SDL_QueueAudio(audioDevice,
