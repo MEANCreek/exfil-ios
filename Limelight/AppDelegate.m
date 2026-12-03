@@ -66,6 +66,18 @@ static UIWindow* ExfilExternalWindow;
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene*)scene];
     UIViewController* root = [[UIViewController alloc] init];
     root.view.backgroundColor = UIColor.blackColor;
+    // Shown until a stream starts (the stream's picture covers it)
+    UILabel* idle = [[UILabel alloc] init];
+    idle.numberOfLines = 0;
+    idle.textAlignment = NSTextAlignmentCenter;
+    NSMutableAttributedString* text = [[NSMutableAttributedString alloc] initWithString:@"EXFIL" attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:44], NSKernAttributeName: @8, NSForegroundColorAttributeName: [Utils exfilKhaki] }];
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:@"\nStart a stream on your phone and it plays here" attributes:@{
+        NSFontAttributeName: [Utils exfilBodyFontOfSize:18], NSForegroundColorAttributeName: [[Utils exfilBone] colorWithAlphaComponent:0.6] }]];
+    idle.attributedText = text;
+    idle.frame = root.view.bounds;
+    idle.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [root.view addSubview:idle];
     self.window.rootViewController = root;
     self.window.hidden = NO;
     ExfilExternalWindow = self.window;

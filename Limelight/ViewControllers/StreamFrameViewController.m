@@ -44,7 +44,20 @@
 @property (nonatomic) CGFloat bottomInset;                         // home-indicator space under the buttons
 @property (nonatomic) CGFloat scrollSlotWidth;                     // room kept right of the trackpad for the scroll strip
 @property (nonatomic, readonly) CGRect scrollSlot;                 // where it goes, in the tray's coordinates (empty: none)
+@property (nonatomic) BOOL padMode;                                // full-screen macro pad: big keys, no trackpad or resize bar
 - (void) reloadButtons;
+- (void) releaseAll;
+@end
+
+// Exfil: the phone's screen while the picture is on a plugged-in monitor. Pick how
+// the phone plays: a big trackpad, a macro pad of your keys, or the combat controller.
+@interface ExfilExternalPad : UIView
+@property (nonatomic, copy) void (^onMode)(NSInteger mode);       // 0 trackpad, 1 macro pad, 2 controller
+@property (nonatomic, readonly) ExfilPortraitTray* macroPad;
+@property (nonatomic) NSInteger mode;
+@property (nonatomic) BOOL needsSideways;                          // controller chosen while upright
+@property (nonatomic) UIEdgeInsets contentInsets;                  // room for the dock and monitor
+- (instancetype) initWithHost:(UIViewController*)host toast:(void (^)(NSString* text))toast;
 - (void) releaseAll;
 @end
 
@@ -1728,6 +1741,7 @@ static const CGFloat kExfilTrayHandle = 28;
         line.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.28];
         line.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         line.frame = CGRectMake(0, 0, frame.size.width, 0.75);
+        line.tag = 2;
         [self addSubview:line];
 
         // The bar on top: drag it to give the stream more or less room
@@ -1853,9 +1867,12 @@ static const CGFloat kExfilTrayHandle = 28;
 
     CGFloat areaH = MAX(0, self.bounds.size.height - kExfilTrayHandle - self.bottomInset);
     _scroll.frame = CGRectMake(0, kExfilTrayHandle, w, areaH);
-    BOOL padOn = [Utils exfilPortraitTrackpadEnabled];
+    BOOL padOn = [Utils exfilPortraitTrackpadEnabled] && !self.padMode;
+    handle.hidden = self.padMode;
+    [self viewWithTag:2].hidden = self.padMode;
+    self.backgroundColor = self.padMode ? UIColor.clearColor : [UIColor colorWithRed:0.07 green:0.075 blue:0.06 alpha:0.97];
 
-    const CGFloat pad = 10, gap = 6, minW = 62;
+    const CGFloat pad = 10, gap = self.padMode ? 10 : 6, minW = self.padMode ? 96 : 62;
     NSInteger cols = MAX(3, (NSInteger)floor((w - 2 * pad + gap) / (minW + gap)));
     CGFloat bw = floor((w - 2 * pad - (cols - 1) * gap) / cols);
     NSMutableArray<UIView*>* tiles = [_buttons mutableCopy];
@@ -1883,11 +1900,11 @@ static const CGFloat kExfilTrayHandle = 28;
         // Taller tray, bigger buttons; any space left over is split evenly
         _trackpad.hidden = YES;
         _scrollSlot = CGRectZero;
-        bh = MIN(MAX(floor((areaH - 10 - (rows - 1) * gap) / rows), 40), 60);
+        bh = MIN(MAX(floor((areaH - 10 - (rows - 1) * gap) / rows), 40), self.padMode ? 120 : 60);
         used = rows * bh + (rows - 1) * gap;
         top = MAX(2, floor((areaH - used) / 2) - 2);
     }
-    bw = MIN(bw, 110); // wide screens (iPad): keep buttons key-sized
+    bw = MIN(bw, self.padMode ? 170 : 110); // wide screens (iPad): keep buttons key-sized
     for (NSInteger i = 0; i < (NSInteger)tiles.count; i++) {
         NSInteger r = i / cols, c = i % cols;
         // Center each row, so a short row isn't stuck to the left
@@ -2113,6 +2130,137 @@ static const CGFloat kExfilTrayHandle = 28;
 
 @end
 
+@implementation ExfilExternalPad {
+    UIView* _bar;
+    NSArray<UIButton*>* _modeButtons;
+    UILabel* _title;
+    ExfilTrackpadView* _trackpad;
+    UILabel* _sideways;
+}
+
+- (instancetype) initWithHost:(UIViewController*)host toast:(void (^)(NSString* text))toast {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        self.backgroundColor = [UIColor colorWithRed:0.05 green:0.055 blue:0.045 alpha:1];
+        self.multipleTouchEnabled = YES;
+
+        _title = [[UILabel alloc] init];
+        _title.attributedText = [[NSAttributedString alloc] initWithString:@"SHOWING ON YOUR DISPLAY" attributes:@{
+            NSFontAttributeName: [Utils exfilFontOfSize:12], NSKernAttributeName: @2,
+            NSForegroundColorAttributeName: [[Utils exfilKhaki] colorWithAlphaComponent:0.7] }];
+        _title.textAlignment = NSTextAlignmentCenter;
+        [self addSubview:_title];
+
+        _bar = [[UIView alloc] init];
+        [Utils styleExfilPanel:_bar];
+        [self addSubview:_bar];
+        NSArray* names = @[@"TRACKPAD", @"MACROS", @"CONTROLLER"];
+        NSArray* symbols = @[@"rectangle.and.hand.point.up.left", @"square.grid.3x2", @"gamecontroller"];
+        NSMutableArray* buttons = [NSMutableArray array];
+        for (NSInteger i = 0; i < 3; i++) {
+            UIButtonConfiguration* c = [UIButtonConfiguration plainButtonConfiguration];
+            c.image = [UIImage systemImageNamed:symbols[i] withConfiguration:ExfilSymbolConfig(13)];
+            c.imagePadding = 4;
+            c.contentInsets = NSDirectionalEdgeInsetsMake(4, 2, 4, 2);
+            c.titleLineBreakMode = NSLineBreakByClipping;
+            c.attributedTitle = [[NSAttributedString alloc] initWithString:names[i] attributes:@{
+                NSFontAttributeName: [Utils exfilFontOfSize:12], NSKernAttributeName: @0.5 }];
+            UIButton* b = [UIButton buttonWithConfiguration:c primaryAction:nil];
+            b.tag = i;
+            b.layer.cornerRadius = 2;
+            b.titleLabel.adjustsFontSizeToFitWidth = YES;
+            [b addTarget:self action:@selector(modeTapped:) forControlEvents:UIControlEventTouchUpInside];
+            [_bar addSubview:b];
+            [buttons addObject:b];
+        }
+        _modeButtons = buttons;
+
+        _trackpad = [[ExfilTrackpadView alloc] initWithFrame:CGRectZero];
+        [self addSubview:_trackpad];
+
+        _macroPad = [[ExfilPortraitTray alloc] initWithFrame:CGRectMake(0, 0, 300, 300)];
+        _macroPad.padMode = YES;
+        _macroPad.host = host;
+        _macroPad.onToast = toast;
+        [self addSubview:_macroPad];
+
+        _sideways = [[UILabel alloc] init];
+        _sideways.numberOfLines = 0;
+        _sideways.textAlignment = NSTextAlignmentCenter;
+        _sideways.userInteractionEnabled = NO;
+        [self addSubview:_sideways];
+
+        _mode = MIN(MAX([[NSUserDefaults standardUserDefaults] integerForKey:@"ExfilExternalPadMode"], 0), 2);
+        [self applyMode];
+    }
+    return self;
+}
+
+- (void) modeTapped:(UIButton*)b {
+    if (b.tag == _mode) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    self.mode = b.tag;
+    [[NSUserDefaults standardUserDefaults] setInteger:b.tag forKey:@"ExfilExternalPadMode"];
+    if (self.onMode) self.onMode(b.tag);
+}
+
+- (void) setMode:(NSInteger)mode {
+    [self releaseAll];
+    _mode = mode;
+    [self applyMode];
+}
+
+- (void) setNeedsSideways:(BOOL)needsSideways {
+    _needsSideways = needsSideways;
+    [self applyMode];
+}
+
+- (void) applyMode {
+    for (UIButton* b in _modeButtons) {
+        BOOL on = b.tag == _mode;
+        b.backgroundColor = on ? [Utils exfilKhaki] : UIColor.clearColor;
+        b.tintColor = on ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] : [Utils exfilBone];
+    }
+    _trackpad.hidden = _mode != 0;
+    _macroPad.hidden = _mode != 1;
+    if (_mode == 1) [_macroPad reloadButtons];
+    _sideways.hidden = _mode != 2;
+    NSString* head = _needsSideways ? @"TURN YOUR PHONE SIDEWAYS" : @"CONTROLLER ON";
+    NSString* body = _needsSideways ? @"\nThe controller needs the phone on its side" : @"";
+    NSMutableAttributedString* t = [[NSMutableAttributedString alloc] initWithString:head attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:18], NSKernAttributeName: @2, NSForegroundColorAttributeName: [Utils exfilKhaki] }];
+    [t appendAttributedString:[[NSAttributedString alloc] initWithString:body attributes:@{
+        NSFontAttributeName: [Utils exfilBodyFontOfSize:13], NSForegroundColorAttributeName: [[Utils exfilBone] colorWithAlphaComponent:0.6] }]];
+    _sideways.attributedText = t;
+    [self setNeedsLayout];
+}
+
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    UIEdgeInsets safe = self.safeAreaInsets;
+    UIEdgeInsets in = self.contentInsets;
+    CGFloat left = MAX(safe.left, 12) + in.left, right = MAX(safe.right, 12) + in.right;
+    CGFloat w = self.bounds.size.width - left - right;
+    CGFloat top = MAX(safe.top, 8) + in.top;
+    _title.frame = CGRectMake(left, top, w, 16);
+    CGFloat barW = MIN(w, 420), barH = 36;
+    _bar.frame = CGRectMake(left + (w - barW) / 2, top + 20, barW, barH);
+    CGFloat bw = (barW - 8) / 3;
+    for (UIButton* b in _modeButtons) b.frame = CGRectMake(4 + b.tag * bw, 4, bw, barH - 8);
+    CGFloat contentTop = CGRectGetMaxY(_bar.frame) + 10;
+    CGFloat bottom = self.bounds.size.height - MAX(safe.bottom, 8) - in.bottom;
+    CGRect content = CGRectMake(left, contentTop, w, MAX(0, bottom - contentTop));
+    _trackpad.frame = content;
+    _macroPad.frame = CGRectInset(content, -10, 0);
+    _sideways.frame = content;
+}
+
+- (void) releaseAll {
+    [_trackpad releaseAll];
+    [_macroPad releaseAll];
+}
+
+@end
+
 @implementation StreamFrameViewController {
     ControllerSupport *_controllerSupport;
     StreamManager *_streamMan;
@@ -2168,7 +2316,7 @@ static const CGFloat kExfilTrayHandle = 28;
     BOOL _exfilHudDragging;
     NSMutableArray<NSLayoutConstraint*> *_exfilDockSizes;
     UIView *_exfilExternalView;        // the picture on a plugged-in monitor
-    UILabel *_exfilExternalLabel;      // on the phone while the picture is on the monitor
+    ExfilExternalPad *_exfilExternalPad; // the phone's controls while the picture is on the monitor
     BOOL _exfilOnExternal;
     NSLayoutConstraint *_exfilGrabberOnStream;
     CGFloat _exfilTrayLiveHeight;
@@ -2214,6 +2362,7 @@ static const CGFloat kExfilTrayHandle = 28;
 
 - (void)viewDidLoad
 {
+
 
 
 
@@ -2478,6 +2627,7 @@ static const CGFloat kExfilTrayHandle = 28;
 #if !TARGET_OS_TV
     [_exfilExternalView removeFromSuperview];
     _exfilExternalView = nil;
+    [_exfilExternalPad releaseAll];
     [[NSNotificationCenter defaultCenter] removeObserver:self name:ExfilExternalDisplayChangedNotification object:nil];
     [_exfilCombat releaseAll];
     [_exfilFadeTimer invalidate];
@@ -3542,6 +3692,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [self layoutExfilTray];
     [self layoutExfilDockOffVideo];
     [self layoutExfilHud];
+    [self layoutExfilExternalPad];
     if (_exfilModeHighlight != nil) {
         [self applyExfilTouchMode:[_streamView isAbsoluteTouchMode] animated:NO];
         [self updateExfilCombatAvailability];
@@ -3551,7 +3702,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 #pragma mark - Exfil portrait tray
 
 - (BOOL) exfilTrayShownForSize:(CGSize)size {
-    return [Utils exfilPortraitTrayEnabled] && size.height > size.width;
+    return [Utils exfilPortraitTrayEnabled] && size.height > size.width && !_exfilOnExternal;
 }
 
 - (CGFloat) exfilSafeBottom {
@@ -3562,6 +3713,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 /// Where the stream picture goes: the whole screen, or the part above the tray
 - (CGRect) exfilStreamRect {
     CGSize size = self.view.bounds.size;
+    if (_exfilOnExternal) return (CGRect){CGPointZero, size};
     CGSize area = [Utils exfilStreamAreaForWindowSize:size safeBottom:[self exfilSafeBottom]];
     return CGRectMake(0, 0, area.width, area.height);
 }
@@ -3776,7 +3928,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 // Only on the big inner screen, in landscape
 - (BOOL) exfilCombatAvailable {
     CGSize size = self.view.bounds.size;
-    return size.width >= 700 && size.width > size.height;
+    return (size.width >= 700 || _exfilOnExternal) && size.width > size.height;
 }
 
 - (void) updateExfilCombatAvailability {
@@ -3987,28 +4139,53 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         // The external screen can run at its own refresh rate
         self.streamConfig.frameRate = MIN(self.streamConfig.frameRate, [ExfilExternalDisplay maxFramesPerSecond]);
     }
-    if (_exfilExternalLabel == nil) {
-        _exfilExternalLabel = [[UILabel alloc] init];
-        _exfilExternalLabel.numberOfLines = 0;
-        _exfilExternalLabel.textAlignment = NSTextAlignmentCenter;
-        _exfilExternalLabel.userInteractionEnabled = NO;
-        NSMutableAttributedString* text = [[NSMutableAttributedString alloc] initWithString:@"SHOWING ON YOUR DISPLAY" attributes:@{
-            NSFontAttributeName: [Utils exfilFontOfSize:18], NSKernAttributeName: @2, NSForegroundColorAttributeName: [Utils exfilKhaki] }];
-        [text appendAttributedString:[[NSAttributedString alloc] initWithString:@"\nUse this screen as your touchpad and controls" attributes:@{
-            NSFontAttributeName: [Utils exfilBodyFontOfSize:13], NSForegroundColorAttributeName: [[Utils exfilBone] colorWithAlphaComponent:0.6] }]];
-        _exfilExternalLabel.attributedText = text;
-        _exfilExternalLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    if (_exfilOnExternal && _exfilExternalPad == nil) {
+        __weak typeof(self) weakSelf = self;
+        _exfilExternalPad = [[ExfilExternalPad alloc] initWithHost:self toast:^(NSString* text) { [weakSelf showExfilToast:text]; }];
+        _exfilExternalPad.onMode = ^(NSInteger mode) { [weakSelf exfilApplyExternalPadMode]; };
     }
-    _exfilExternalLabel.frame = [self exfilStreamRect];
-    _exfilExternalLabel.hidden = !_exfilOnExternal;
-    if (_exfilOnExternal && _exfilExternalLabel.superview == nil) {
-        [self.view addSubview:_exfilExternalLabel];
+    if (!_exfilOnExternal && _exfilExternalPad != nil) {
+        [_exfilExternalPad releaseAll];
+        [_exfilExternalPad removeFromSuperview];
+        _exfilExternalPad = nil;
     }
-    UIView* picture = _scrollView ?: _streamView;
-    if (picture.superview == self.view && _exfilExternalLabel.superview == self.view) {
-        [self.view insertSubview:_exfilExternalLabel aboveSubview:picture];
+    if (_exfilExternalPad != nil) {
+        _exfilExternalPad.frame = self.view.bounds;
+        _exfilExternalPad.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        UIView* picture = _scrollView ?: _streamView;
+        if (picture.superview == self.view) [self.view insertSubview:_exfilExternalPad aboveSubview:picture];
+        else [self.view insertSubview:_exfilExternalPad atIndex:0];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self exfilApplyExternalPadMode]; });
     }
     return _exfilOnExternal ? _exfilExternalView : _streamView;
+}
+
+/// Controller mode turns the combat controls on (they need the phone on its side);
+/// the other modes put them away. Also keeps the pad clear of the dock and monitor.
+- (void) exfilApplyExternalPadMode {
+    if (_exfilExternalPad == nil) return;
+    CGSize size = self.view.bounds.size;
+    BOOL sideways = size.width > size.height;
+    BOOL controller = _exfilExternalPad.mode == 2;
+    _exfilExternalPad.needsSideways = controller && !sideways;
+    if (controller && sideways && _exfilCombat == nil) [self setExfilCombat:YES];
+    if (!controller && _exfilCombat != nil) [self setExfilCombat:NO];
+    [self layoutExfilExternalPad];
+}
+
+/// Keep the pad clear of the monitor readout, the scroll strip and the control bar
+- (void) layoutExfilExternalPad {
+    if (_exfilExternalPad == nil) return;
+    CGSize size = self.view.bounds.size;
+    CGFloat dockTop = _exfilDock.hidden || _exfilDock.alpha < 0.1 ? size.height : CGRectGetMinY(_exfilDock.frame);
+    CGFloat bottom = MAX(0, size.height - dockTop + 8 - MAX(self.view.safeAreaInsets.bottom, 8));
+    CGFloat top = _exfilHud.hidden ? 0 : MAX(0, CGRectGetMaxY(_exfilHud.frame) - MAX(self.view.safeAreaInsets.top, 8));
+    CGFloat right = (_exfilScrollStrip.hidden || _exfilCombat != nil) ? 0 : 50;
+    UIEdgeInsets insets = UIEdgeInsetsMake(top, 0, bottom, right);
+    if (!UIEdgeInsetsEqualToEdgeInsets(insets, _exfilExternalPad.contentInsets)) {
+        _exfilExternalPad.contentInsets = insets;
+        [_exfilExternalPad setNeedsLayout];
+    }
 }
 
 #pragma mark - Exfil: follow the screen size
@@ -4017,6 +4194,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
     [coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
         [self scheduleResizeCheck];
+        [self exfilApplyExternalPadMode];
     }];
 }
 
