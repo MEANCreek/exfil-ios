@@ -45,6 +45,7 @@
 @property (nonatomic) CGFloat scrollSlotWidth;                     // room kept right of the trackpad for the scroll strip
 @property (nonatomic, readonly) CGRect scrollSlot;                 // where it goes, in the tray's coordinates (empty: none)
 @property (nonatomic) BOOL padMode;                                // full-screen macro pad: big keys, no trackpad or resize bar
+@property (nonatomic) CGFloat topReserve;                          // room under the resize bar kept for the control bar
 - (void) reloadButtons;
 - (void) releaseAll;
 @end
@@ -1719,6 +1720,14 @@ static void ExfilSavePortraitButtons(NSArray<NSDictionary*>* list) {
 
 static const CGFloat kExfilTrayHandle = 28;
 
+// A tray button set to lock stays held after one tap and lets go on the next.
+// Only keys and mouse buttons can be held; wheel and middle click stay one-shot.
+static BOOL ExfilTrayItemLocks(NSDictionary* item) {
+    if (![item[@"lock"] boolValue]) return NO;
+    NSString* type = item[@"binding"][@"type"];
+    return [type isEqualToString:@"key"] || [type isEqualToString:@"lmb"] || [type isEqualToString:@"rmb"];
+}
+
 @implementation ExfilPortraitTray {
     UIView* _grip;
     UIButton* _editButton;
@@ -1727,6 +1736,7 @@ static const CGFloat kExfilTrayHandle = 28;
     UIButton* _addButton;
     BOOL _editing;
     NSMutableDictionary<NSNumber*, NSDictionary*>* _held; // button index -> binding being held
+    NSMutableSet<NSNumber*>* _locked;                      // lock buttons that are on (held until tapped again)
     CGFloat _dragStart;
     ExfilTrackpadView* _trackpad;
 }
@@ -1735,6 +1745,7 @@ static const CGFloat kExfilTrayHandle = 28;
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = [UIColor colorWithRed:0.07 green:0.075 blue:0.06 alpha:0.97];
         _held = [NSMutableDictionary dictionary];
+        _locked = [NSMutableSet set];
         _buttons = [NSMutableArray array];
 
         UIView* line = [[UIView alloc] init];
@@ -1833,6 +1844,16 @@ static const CGFloat kExfilTrayHandle = 28;
     b.layer.borderWidth = 0.75;
     b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:_editing ? 0.7 : 0.3].CGColor;
     b.accessibilityLabel = [NSString stringWithFormat:@"%@, presses %@", label, bound];
+    if (ExfilTrayItemLocks(item)) {
+        // A lock button: tap to keep it held, tap again to let go
+        UIImageView* badge = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"lock.fill" withConfiguration:ExfilSymbolConfig(8)]];
+        badge.tintColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.75];
+        badge.tag = 77;
+        badge.userInteractionEnabled = NO;
+        badge.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+        [b addSubview:badge];
+        b.accessibilityLabel = [NSString stringWithFormat:@"%@, locks %@ on", label, bound];
+    }
     if (_editing) {
         [b addTarget:self action:@selector(editTapped:) forControlEvents:UIControlEventTouchUpInside];
     } else {
@@ -1865,8 +1886,10 @@ static const CGFloat kExfilTrayHandle = 28;
     CGSize editSize = [_editButton sizeThatFits:CGSizeMake(200, kExfilTrayHandle)];
     _editButton.frame = CGRectMake(w - editSize.width - 6, (kExfilTrayHandle - editSize.height) / 2 + 1, editSize.width, editSize.height);
 
-    CGFloat areaH = MAX(0, self.bounds.size.height - kExfilTrayHandle - self.bottomInset);
-    _scroll.frame = CGRectMake(0, kExfilTrayHandle, w, areaH);
+    // The control bar sits under the resize bar when there's no room off the picture
+    const CGFloat headH = kExfilTrayHandle + (self.padMode ? 0 : self.topReserve);
+    CGFloat areaH = MAX(0, self.bounds.size.height - headH - self.bottomInset);
+    _scroll.frame = CGRectMake(0, headH, w, areaH);
     BOOL padOn = [Utils exfilPortraitTrackpadEnabled] && !self.padMode;
     handle.hidden = self.padMode;
     [self viewWithTag:2].hidden = self.padMode;
@@ -1902,8 +1925,8 @@ static const CGFloat kExfilTrayHandle = 28;
         used = rows * bh + (rows - 1) * gap;
         top = 2;
         CGFloat buttonsH = MIN(used + 8, room);
-        _scroll.frame = CGRectMake(0, kExfilTrayHandle, w, buttonsH);
-        CGFloat padTop = kExfilTrayHandle + buttonsH + 6;
+        _scroll.frame = CGRectMake(0, headH, w, buttonsH);
+        CGFloat padTop = headH + buttonsH + 6;
         CGFloat padH = self.bounds.size.height - self.bottomInset - padTop - 8;
         _trackpad.hidden = padH < 56;
         CGFloat slotW = (self.scrollSlotWidth > 0 && padH >= 110) ? self.scrollSlotWidth : 0;
@@ -1926,6 +1949,8 @@ static const CGFloat kExfilTrayHandle = 28;
         CGFloat rowW = inRow * bw + (inRow - 1) * gap;
         CGFloat left = MAX(pad, floor((w - rowW) / 2));
         tiles[i].frame = CGRectMake(left + c * (bw + gap), top + r * (bh + gap), bw, bh);
+        UIView* badge = [tiles[i] viewWithTag:77];
+        if (badge) badge.frame = CGRectMake(bw - 13, 4, 9, 9);
         contentW = MAX(contentW, left + rowW + pad);
     }
     _scroll.alwaysBounceHorizontal = contentW > w;
@@ -1943,8 +1968,23 @@ static const CGFloat kExfilTrayHandle = 28;
         if (self.onToast) self.onToast(@"NOT SET · TAP EDIT TO CHOOSE A KEY");
         return;
     }
-    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    BOOL locks = ExfilTrayItemLocks(list[b.tag]);
+    if (locks && [_locked containsObject:@(b.tag)]) {
+        // Second tap on a lock button lets it go
+        [Utils exfilImpact:UIImpactFeedbackStyleLight];
+        [_locked removeObject:@(b.tag)];
+        [self pressUp:b];
+        if (self.onToast) self.onToast([NSString stringWithFormat:@"%@ RELEASED", list[b.tag][@"label"]]);
+        return;
+    }
+    [Utils exfilImpact:locks ? UIImpactFeedbackStyleMedium : UIImpactFeedbackStyleLight];
     b.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35];
+    if (locks) {
+        [_locked addObject:@(b.tag)];
+        b.layer.borderColor = [Utils exfilKhaki].CGColor;
+        b.layer.borderWidth = 1.5;
+        if (self.onToast) self.onToast([NSString stringWithFormat:@"%@ LOCKED ON · TAP AGAIN TO RELEASE", list[b.tag][@"label"]]);
+    }
     NSString* type = binding[@"type"];
     if ([type isEqualToString:@"key"]) {
         short vk = [binding[@"vk"] shortValue];
@@ -1977,7 +2017,10 @@ static const CGFloat kExfilTrayHandle = 28;
 }
 
 - (void) pressUp:(UIButton*)b {
+    if ([_locked containsObject:@(b.tag)]) return; // lifting your finger keeps a lock button held
     b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
+    b.layer.borderWidth = 0.75;
+    b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.3].CGColor;
     NSDictionary* binding = _held[@(b.tag)];
     if (binding == nil) return;
     [_held removeObjectForKey:@(b.tag)];
@@ -1988,9 +2031,15 @@ static const CGFloat kExfilTrayHandle = 28;
     [_trackpad releaseAll];
     for (NSNumber* i in _held.allKeys) {
         [self releaseBinding:_held[i]];
-        if (i.integerValue < (NSInteger)_buttons.count) _buttons[i.integerValue].backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
+        if (i.integerValue < (NSInteger)_buttons.count) {
+            UIButton* b = _buttons[i.integerValue];
+            b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
+            b.layer.borderWidth = 0.75;
+            b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.3].CGColor;
+        }
     }
     [_held removeAllObjects];
+    [_locked removeAllObjects];
 }
 
 #pragma mark Resizing
@@ -2036,7 +2085,7 @@ static const CGFloat kExfilTrayHandle = 28;
     if (index >= (NSInteger)list.count) return;
     NSString* name = list[index][@"label"];
     UIAlertController* sheet = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"%@ PRESSES…", name]
-                                                                   message:@"Keys are held for as long as you touch the button."
+                                                                   message:@"Keys are held for as long as you touch the button, or until you tap again if it's set to lock on."
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
     void (^save)(NSDictionary*) = ^(NSDictionary* b) { [weakSelf setBinding:b atIndex:index]; };
@@ -2129,6 +2178,23 @@ static const CGFloat kExfilTrayHandle = 28;
             [weakSelf reloadButtons];
         }];
     }]];
+    NSString* bt = item[@"binding"][@"type"];
+    if ([bt isEqualToString:@"key"] || [bt isEqualToString:@"lmb"] || [bt isEqualToString:@"rmb"]) {
+        BOOL lock = [item[@"lock"] boolValue];
+        NSString* t = lock ? @"Hold while touching (turn lock off)" : @"Lock on: tap to hold, tap again to let go";
+        [sheet addAction:[UIAlertAction actionWithTitle:t style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+            NSMutableArray* all = [ExfilPortraitButtons() mutableCopy];
+            if (index >= (NSInteger)all.count) return;
+            NSMutableDictionary* changed = [all[index] mutableCopy];
+            changed[@"lock"] = @(!lock);
+            all[index] = changed;
+            ExfilSavePortraitButtons(all);
+            [weakSelf reloadButtons];
+            typeof(self) me = weakSelf;
+            if (me.onToast) me.onToast(lock ? [NSString stringWithFormat:@"%@ HOLDS WHILE TOUCHED", item[@"label"]]
+                                            : [NSString stringWithFormat:@"%@ NOW LOCKS ON", item[@"label"]]);
+        }]];
+    }
     if (index > 0) {
         [sheet addAction:[UIAlertAction actionWithTitle:@"Move earlier" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { [weakSelf moveIndex:index by:-1]; }]];
     }
@@ -4024,6 +4090,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     if (!shown) [_exfilTray releaseAll];
     _exfilTray.hidden = !shown;
     _exfilTray.bottomInset = safeBottom;
+    _exfilTray.topReserve = [self exfilDockInTray] ? [self exfilDockHeight] + 4 : 0;
     _exfilTray.frame = CGRectMake(0, size.height - h - safeBottom, size.width, h + safeBottom);
     _exfilStreamGuideBottom.constant = shown ? -(h + safeBottom) : 0;
 
@@ -4117,6 +4184,18 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     }];
 }
 
+- (CGFloat) exfilDockHeight {
+    CGFloat dockH = _exfilDock.bounds.size.height;
+    if (dockH <= 0) dockH = [_exfilDock systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].height;
+    return dockH;
+}
+
+/// Upright with the buttons tray, the picture fills its whole area, so the
+/// control bar moves into the tray, just under its resize bar.
+- (BOOL) exfilDockInTray {
+    return _exfilDock != nil && !_exfilDock.hidden && [self exfilTrayShownForSize:self.view.bounds.size];
+}
+
 /// Keep the control bar off the picture when there's room: a 16:9 stream in a
 /// taller area leaves an empty band under the picture, so the bar goes there.
 /// Without room it sits at the bottom of the picture, as before.
@@ -4129,7 +4208,9 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     CGFloat dockH = _exfilDock.bounds.size.height;
     if (dockH <= 0) dockH = [_exfilDock systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].height;
     CGFloat dockGap = -10, grabberGap = -6;
-    if (dockH > 0 && band >= dockH + 4) {
+    if ([self exfilDockInTray] && dockH > 0) {
+        dockGap = kExfilTrayHandle + dockH;
+    } else if (dockH > 0 && band >= dockH + 4) {
         dockGap = -MAX(2, (band - dockH) / 2);
         grabberGap = -MAX(2, (band - 24) / 2);
     }
@@ -4473,6 +4554,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         if (self->_exfilHidden) {
             self->_exfilDock.hidden = YES;
             self->_exfilScrollStrip.hidden = YES;
+            [self.view setNeedsLayout]; // the tray takes back the control bar's row
         }
     }];
 }
@@ -4481,6 +4563,8 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [Utils exfilImpact:UIImpactFeedbackStyleLight];
     _exfilHidden = NO;
     _exfilDock.hidden = NO;
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
     _exfilScrollStrip.hidden = (_exfilCombat != nil);
     [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:0 animations:^{
         self->_exfilDock.alpha = 1;
