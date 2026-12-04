@@ -2595,6 +2595,8 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
 
     // Exfil: restarting the stream to follow a screen size change
     BOOL _restarting;
+    BOOL _exfilAwaitingPicture;    // a resize restart hasn't shown a picture yet
+    NSInteger _exfilRestartRetries; // quiet retries used for the current restart
 #if !TARGET_OS_TV
     // Exfil controls: a dock (keyboard, pointer mode, hide, disconnect),
     // a scroll strip on the right edge, and a grabber to bring them back
@@ -4831,6 +4833,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
     // From here on, callbacks belong to the new session
     _restarting = NO;
+    _exfilAwaitingPicture = YES;
 
     _streamMan = [[StreamManager alloc] initWithConfig:self.streamConfig
                                             renderView:[self exfilRenderView]
@@ -4850,6 +4853,31 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         // The old session ending because we're resizing: not an error
         return;
     }
+#if !TARGET_OS_TV
+    // Exfil: right after a resize the PC is still tearing down its old screen
+    // and sometimes drops the new session (error -1). Before any picture has
+    // shown, try again quietly a couple of times instead of ending the stream.
+    if (errorCode != ML_ERROR_GRACEFUL_TERMINATION) {
+        __block BOOL retrying = NO;
+        void (^check)(void) = ^{
+            if (self->_exfilAwaitingPicture && self->_exfilRestartRetries < 2 && !self->_restarting) {
+                self->_exfilRestartRetries++;
+                retrying = YES;
+            }
+        };
+        if (NSThread.isMainThread) check(); else dispatch_sync(dispatch_get_main_queue(), check);
+        if (retrying) {
+            Log(LOG_W, @"Session dropped (%d) before the picture came back; retry %ld", errorCode, (long)_exfilRestartRetries);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_restarting || self.navigationController == nil) return;
+                self->_exfilRestartText = @"Reconnecting...";
+                self->_exfilResumeOnRestart = NO;
+                [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
+            });
+            return;
+        }
+    }
+#endif
 
     unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
     unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
@@ -5104,6 +5132,10 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 }
 
 - (void) videoContentShown {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_exfilAwaitingPicture = NO;
+        self->_exfilRestartRetries = 0;
+    });
     [_spinner stopAnimating];
 #if !TARGET_OS_TV
     dispatch_async(dispatch_get_main_queue(), ^{ [self->_linkView finish]; });

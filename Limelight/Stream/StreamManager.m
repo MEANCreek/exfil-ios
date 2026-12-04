@@ -97,8 +97,9 @@
         [hMan executeRequestSynchronously:[HttpRequest requestForResponse:quitResp withUrlRequest:[hMan newQuitAppRequest]]];
         if ([quitResp isStatusOk]) {
             serverState = @"";
-            // Give the host a moment to tear down its virtual display
-            [NSThread sleepForTimeInterval:1.0];
+            // Give the host time to tear down its virtual display; with only
+            // a second, Apollo sometimes dropped the new session (error -1)
+            [NSThread sleepForTimeInterval:2.0];
         } else {
             Log(LOG_W, @"Quit failed (%@); resuming instead", quitResp.statusMessage);
         }
