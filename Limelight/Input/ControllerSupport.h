@@ -47,6 +47,7 @@
 -(void) setControllerLed:(uint16_t)controllerNumber r:(uint8_t)r g:(uint8_t)g b:(uint8_t)b;
 
 +(int) getConnectedGamepadMask:(StreamConfiguration*)streamConfig;
++(BOOL) gcMouseOwnsInput;
 
 -(NSUInteger) getConnectedGamepadCount;
 

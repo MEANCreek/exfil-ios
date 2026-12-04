@@ -614,7 +614,7 @@ static UIColor* ExfilKeyFill(void) { return [UIColor colorWithWhite:1 alpha:0.09
         UITouch* touch = [touches anyObject];
         if (touch.type == UITouchTypeIndirectPointer) {
             if (@available(iOS 14.0, *)) {
-                if ([GCMouse current] != nil) {
+                if ([ControllerSupport gcMouseOwnsInput]) {
                     // We'll handle this with GCMouse. Do nothing here.
                     return YES;
                 }
@@ -683,7 +683,7 @@ static UIColor* ExfilKeyFill(void) { return [UIColor colorWithWhite:1 alpha:0.09
         UITouch *touch = [touches anyObject];
         if (touch.type == UITouchTypeIndirectPointer) {
             if (@available(iOS 14.0, *)) {
-                if ([GCMouse current] != nil) {
+                if ([ControllerSupport gcMouseOwnsInput]) {
                     // We'll handle this with GCMouse. Do nothing here.
                     return;
                 }
@@ -819,7 +819,7 @@ static UIColor* ExfilKeyFill(void) { return [UIColor colorWithWhite:1 alpha:0.09
                        regionForRequest:(UIPointerRegionRequest *)request
                           defaultRegion:(UIPointerRegion *)defaultRegion API_AVAILABLE(ios(13.4)) {
     if (@available(iOS 14.0, *)) {
-        if ([GCMouse current] != nil) {
+        if ([ControllerSupport gcMouseOwnsInput]) {
             // We'll handle this with GCMouse. Do nothing here.
             return nil;
         }
@@ -1018,6 +1018,16 @@ static UIColor* ExfilKeyFill(void) { return [UIColor colorWithWhite:1 alpha:0.09
 
 - (BOOL)canBecomeFirstResponder {
     return YES;
+}
+
+// Exfil: setupStreamView runs before the view is on screen, when it can't
+// take the keyboard yet. Take it as soon as the view lands in a window, or a
+// hardware keyboard's presses never reach the stream.
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window != nil) {
+        [self becomeFirstResponder];
+    }
 }
 
 - (NSArray<UIKeyCommand *> *)keyCommands

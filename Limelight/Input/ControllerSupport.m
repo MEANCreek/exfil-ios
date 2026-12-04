@@ -382,6 +382,30 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     }
 }
 
+// Exfil: GCMouse only gets the mouse while iPadOS has locked the pointer to us,
+// which it does only for a full-screen window. In a window (Stage Manager,
+// iPadOS windowing) the mouse arrives as ordinary pointer events instead, so
+// StreamView handles it and GCMouse stays quiet to avoid double input.
++(BOOL) gcMouseOwnsInput {
+#if TARGET_OS_TV
+    return YES;
+#else
+    if (@available(iOS 14.0, *)) {
+        if ([GCMouse current] == nil) {
+            return NO;
+        }
+        for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+            if ([scene isKindOfClass:[UIWindowScene class]] &&
+                scene.session.role == UIWindowSceneSessionRoleApplication &&
+                ((UIWindowScene*)scene).pointerLockState.isLocked) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+#endif
+}
+
 +(BOOL) hasKeyboardOrMouse {
     if (@available(iOS 14.0, tvOS 14.0, *)) {
         return GCMouse.mice.count > 0 || GCKeyboard.coalescedKeyboard != nil;
@@ -860,6 +884,9 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 -(void) registerMouseCallbacks:(GCMouse*) mouse API_AVAILABLE(ios(14.0)) {
     mouse.mouseInput.mouseMovedHandler = ^(GCMouseInput * _Nonnull mouse, float deltaX, float deltaY) {
+        if (![ControllerSupport gcMouseOwnsInput]) {
+            return;
+        }
         self->accumulatedDeltaX += deltaX / MOUSE_SPEED_DIVISOR;
         self->accumulatedDeltaY += -deltaY / MOUSE_SPEED_DIVISOR;
         
@@ -875,23 +902,28 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     };
     
     mouse.mouseInput.leftButton.pressedChangedHandler = ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed) {
+        if (![ControllerSupport gcMouseOwnsInput]) { return; }
         LiSendMouseButtonEvent(pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_LEFT);
     };
     mouse.mouseInput.middleButton.pressedChangedHandler = ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed) {
+        if (![ControllerSupport gcMouseOwnsInput]) { return; }
         LiSendMouseButtonEvent(pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_MIDDLE);
     };
     mouse.mouseInput.rightButton.pressedChangedHandler = ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed) {
+        if (![ControllerSupport gcMouseOwnsInput]) { return; }
         LiSendMouseButtonEvent(pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
     };
     
     if (mouse.mouseInput.auxiliaryButtons != nil) {
         if (mouse.mouseInput.auxiliaryButtons.count >= 1) {
             mouse.mouseInput.auxiliaryButtons[0].pressedChangedHandler = ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed) {
+                if (![ControllerSupport gcMouseOwnsInput]) { return; }
                 LiSendMouseButtonEvent(pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_X1);
             };
         }
         if (mouse.mouseInput.auxiliaryButtons.count >= 2) {
             mouse.mouseInput.auxiliaryButtons[1].pressedChangedHandler = ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed) {
+                if (![ControllerSupport gcMouseOwnsInput]) { return; }
                 LiSendMouseButtonEvent(pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_X2);
             };
         }
