@@ -2635,7 +2635,12 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     _inactivityTimer = nil;
     
     CGRect streamRect = [self exfilStreamRect];
-    _streamView = [[StreamView alloc] initWithFrame:_settings.absoluteTouchMode ? (CGRect){CGPointZero, streamRect.size} : streamRect];
+#if TARGET_OS_TV
+    BOOL useScrollView = _settings.absoluteTouchMode;
+#else
+    BOOL useScrollView = YES;   // pinch to zoom: touch mode, and upright in either mode
+#endif
+    _streamView = [[StreamView alloc] initWithFrame:useScrollView ? (CGRect){CGPointZero, streamRect.size} : streamRect];
     [_streamView setupStreamView:_controllerSupport interactionDelegate:self config:self.streamConfig];
     
 #if TARGET_OS_TV
@@ -2719,11 +2724,12 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
                                                object: nil];
 #endif
     
-    // Only enable scroll and zoom in absolute touch mode
-    if (_settings.absoluteTouchMode) {
+    // Scroll and zoom: absolute touch mode (and, on iOS, upright with Pinch to Zoom on)
+    if (useScrollView) {
         _scrollView = [[UIScrollView alloc] initWithFrame:streamRect];
 #if !TARGET_OS_TV
         [_scrollView.panGestureRecognizer setMinimumNumberOfTouches:2];
+        _scrollView.delaysContentTouches = NO;   // the mouse mustn't lag behind the finger
 #endif
         [_scrollView setShowsHorizontalScrollIndicator:NO];
         [_scrollView setShowsVerticalScrollIndicator:NO];
@@ -3465,6 +3471,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [self exfilOutputButton],
         [self exfilScreensButton],
         [self exfilClipboardButton],
+        [self exfilButtonWithSymbol:@"squareshape.split.2x2" label:@"Windows key" action:@selector(exfilWindowsTapped)],
         [self exfilDivider],
         modes,
         [self exfilDivider],
@@ -3921,14 +3928,27 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         move();
     }
 
-    // Two-finger pan and pinch zoom belong to the trackpad's scrolling in trackpad mode
-    if (_scrollView != nil) {
-        _scrollView.scrollEnabled = absolute;
-        _scrollView.pinchGestureRecognizer.enabled = absolute;
-        if (!absolute) {
-            [_scrollView setZoomScale:1.0f animated:YES];
-        }
+    [self exfilUpdateZoom];
+}
+
+// Pinch to zoom: always in touch mode; upright (portrait) in trackpad mode too
+// when the setting is on. Two fingers pan the zoomed picture; at normal size
+// two fingers stay the mouse wheel in trackpad mode.
+- (void) exfilUpdateZoom {
+    if (_scrollView == nil) return;
+    BOOL absolute = [_streamView isAbsoluteTouchMode];
+    CGSize size = self.view.bounds.size;
+    BOOL uprightZoom = [Utils exfilPortraitZoom] && size.height > size.width && !_exfilOnExternal;
+    BOOL pinch = absolute || uprightZoom;
+    _scrollView.pinchGestureRecognizer.enabled = pinch;
+    _scrollView.scrollEnabled = absolute || (uprightZoom && _scrollView.zoomScale > 1.01);
+    if (!pinch && _scrollView.zoomScale != 1.0f) {
+        [_scrollView setZoomScale:1.0f animated:YES];
     }
+}
+
+- (void) scrollViewDidEndZooming:(UIScrollView*)scrollView withView:(UIView*)view atScale:(CGFloat)scale {
+    [self exfilUpdateZoom];
 }
 
 - (void) viewDidLayoutSubviews {
@@ -4267,6 +4287,17 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 }
 
 - (void) exfilTouchTapped { [self setExfilTouchMode:YES]; }
+
+// Tap the Windows key: opens Start on the PC
+- (void) exfilWindowsTapped {
+    [self wakeExfilControls];
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    LiSendKeyboardEvent(0x5B, KEY_ACTION_DOWN, MODIFIER_META);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        LiSendKeyboardEvent(0x5B, KEY_ACTION_UP, 0);
+    });
+    [self showExfilToast:@"WINDOWS KEY"];
+}
 - (void) exfilTrackpadTapped { [self setExfilTouchMode:NO]; }
 
 - (void) exfilKeyboardTapped {

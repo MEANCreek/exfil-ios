@@ -409,6 +409,8 @@ static id ExfilDefault(NSString* key, id fallback) {
 + (CGSize) exfilMirrorStreamSize { return CGSizeMake(1920, 1080); }
 + (BOOL) exfilPortraitTrackpadEnabled { return [ExfilDefault(@"ExfilPortraitTrackpad", @YES) boolValue]; }
 + (void) setExfilPortraitTrackpadEnabled:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPortraitTrackpad"]; }
++ (BOOL) exfilPortraitZoom { return [ExfilDefault(@"ExfilPortraitZoom", @YES) boolValue]; }
++ (void) setExfilPortraitZoom:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPortraitZoom"]; }
 + (BOOL) exfilPortraitButtonsScroll { return [ExfilDefault(@"ExfilPortraitButtonsScroll", @NO) boolValue]; }
 + (void) setExfilPortraitButtonsScroll:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPortraitButtonsScroll"]; }
 + (CGFloat) exfilPortraitTrayHeight {
