@@ -50,7 +50,7 @@ cd ExfilPC
 ```
 
 ```bash
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-H windowsgui -s -w" -o dist/ExfilPC.exe .
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-H windowsgui" -o dist/ExfilPC.exe .
 ```
 
 ```bash
@@ -79,7 +79,7 @@ go run . -browser
 ## Limits and known gaps
 
 - **Not tested on a real Windows PC yet.** See *Test status* below.
-- The exe's icon and admin request come from `rsrc_windows_*.syso`, made with `go run github.com/tc-hib/go-winres@v0.3.3 make --in winres/winres.json --out rsrc` (config in `winres/`). Without those files the exe has no icon and doesn't ask for admin by itself: opening it from the installer's Finish page runs it as admin, but the shortcuts need **Run as administrator**.
+- The exe's icon and version info come from `rsrc_windows_amd64.syso`, made with `go run github.com/tc-hib/go-winres@v0.3.3 make --in winres/winres.json --out rsrc` (config in `winres/`). The exe runs as the user (`asInvoker`) and asks for admin only when it needs it: the This PC row has **Restart as administrator**. Opened from the installer's Finish page it already has admin. (v0.2.2 asked for admin at every launch; Windows Defender's cloud check flagged that build, so 0.2.3 stopped asking up front and stopped stripping debug info with `-s -w`.)
 - Not code-signed, so SmartScreen warns on first run.
 - Apollo keeps a single web login session. While Exfil PC is open, signing in to Apollo's own page in a browser and Exfil PC will keep signing each other out. Close one of them.
 - Apollo has no stream-stats API, so upload Mbps is the whole PC's network upload and encoder load is the GPU's video-encode engine (Windows performance counters, English names only).

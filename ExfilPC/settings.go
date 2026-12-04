@@ -15,6 +15,11 @@ type Settings struct {
 	Profile        string `json:"profile"`
 	ApolloUser     string `json:"apolloUser,omitempty"`
 	ApolloPassword string `json:"apolloPassword,omitempty"` // base64 of the DPAPI blob
+	// LimitNewDevices turns off "Give new devices full control" (on by default).
+	LimitNewDevices bool `json:"limitNewDevices,omitempty"`
+	// PermHandled lists the devices (Apollo UUIDs) Exfil PC already set
+	// permissions for once; it never touches them again.
+	PermHandled []string `json:"permHandled,omitempty"`
 }
 
 var (

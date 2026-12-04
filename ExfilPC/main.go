@@ -37,6 +37,7 @@ func main() {
 	loadSettings()
 	logLine("Exfil PC " + version + " started")
 	go sysCleanupOldExe()
+	go func() { _ = repairApolloState(func(f string, a ...any) { logLine(fmt.Sprintf(f, a...)) }) }()
 	startSpeedTest()
 	app := newApp()
 	go app.run()

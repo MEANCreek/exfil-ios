@@ -10,7 +10,7 @@
         "identity": { "name": "ExfilPC", "version": "0.0.0.0" },
         "description": "Exfil PC",
         "minimum-os": "win10",
-        "execution-level": "requireAdministrator",
+        "execution-level": "asInvoker",
         "ui-access": false,
         "auto-elevate": false,
         "dpi-awareness": "per monitor v2",

@@ -25,7 +25,7 @@ jobs:
         shell: bash
         run: |
           ver="0.1.0-${GITHUB_SHA::7}"
-          GOARCH=amd64 go build -trimpath -ldflags "-H windowsgui -s -w -X main.version=$ver" -o dist/ExfilPC.exe .
+          GOARCH=amd64 go build -trimpath -ldflags "-H windowsgui -X main.version=$ver" -o dist/ExfilPC.exe .
       - uses: actions/upload-artifact@v4
         with:
           name: ExfilPC

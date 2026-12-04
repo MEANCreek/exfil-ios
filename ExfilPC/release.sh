@@ -26,7 +26,7 @@ go test ./...
 if ! ls rsrc_windows_*.syso >/dev/null 2>&1; then
   echo "Note: no rsrc_windows_*.syso, so the exe has no icon and doesn't ask for admin by itself." >&2
 fi
-LD="-H windowsgui -s -w -X main.version=$VER"
+LD="-H windowsgui -X main.version=$VER"
 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$LD" -o dist/ExfilPC.exe .
 
 # The installer (makensis crashes under the C locale, so give it UTF-8)
@@ -41,6 +41,15 @@ shasum -a 256 ExfilPC.exe ExfilPC-Setup.exe > SHA256SUMS.txt
 gh release create "v$VER" ExfilPC-Setup.exe ExfilPC.exe ExfilPC.zip SHA256SUMS.txt \
   --repo "$REPO" --title "Exfil PC $VER" --notes "$NOTES"
 
+# Tell winget (Microsoft's app catalog) about the new version. Needs komac
+# (brew install komac) and a fork of microsoft/winget-pkgs; Microsoft reviews it.
+if command -v komac >/dev/null; then
+  GITHUB_TOKEN=$(gh auth token) komac update MEANCreek.ExfilPC --version "$VER" \
+    --urls "https://github.com/$REPO/releases/download/v$VER/ExfilPC-Setup.exe" --submit </dev/null \
+    || echo "winget update didn't go through; the GitHub release is out either way." >&2
+fi
+
 echo
-echo "Published v$VER. Download link for new people:"
+echo "Published v$VER. Download page for new people: https://meancreek.github.io/exfil-pc/"
+echo "Direct download:"
 echo "  https://github.com/$REPO/releases/latest/download/ExfilPC-Setup.exe"

@@ -161,6 +161,8 @@ h3 { margin: 18px 0 8px; font-size: 12px; letter-spacing: 2.5px; color: var(--kh
 .msg { min-height: 20px; margin-top: 8px; font-size: 13px; }
 .msg.ok { color: var(--flare); }
 .msg.err { color: var(--bad); }
+.optline { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-top: 12px; flex-wrap: wrap; }
+.optnote { color: var(--muted); }
 .blocked { color: var(--muted); font-style: italic; padding: 6px 0; }
 .empty { color: var(--muted); font-size: 13px; }
 

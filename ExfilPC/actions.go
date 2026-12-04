@@ -69,6 +69,9 @@ func (a *App) runAction(id string) error {
 	}
 	switch id {
 	// Things that just open something happen right away.
+	case "self.elevate":
+		// Windows' "allow this app to make changes?" prompt; the new copy takes over
+		return sysRelaunchElevated()
 	case "open.apollo":
 		sysOpenURL(apolloWebURL)
 		return nil
@@ -107,6 +110,7 @@ func (a *App) runAction(id string) error {
 		"display.repair":   {"Repairing the screen shape", a.doDisplayRepair},
 		"display.clear":    {"Removing the fixed screen size", func(l func(string, ...any)) error { return a.doClearOverride(l, arg) }},
 		"device.unpair":    {"Removing a paired device", func(l func(string, ...any)) error { return a.doUnpair(l, arg) }},
+		"device.full":      {"Giving a device full control", func(l func(string, ...any)) error { return a.doFullControl(l, arg) }},
 		"self.install":     {"Installing Exfil PC", doInstallSelf},
 		"self.update":      {"Updating Exfil PC", a.doUpdate},
 		"hags.on":          {"Turning on GPU scheduling", a.doHAGS},
@@ -125,6 +129,9 @@ func (a *App) runAction(id string) error {
 // ---------------------------------------------------------------- individual steps
 
 func startApollo(logf func(string, ...any)) error {
+	if err := repairApolloState(logf); err != nil {
+		logf("%v", err)
+	}
 	logf("Starting the Apollo service")
 	if err := sysStartService(apolloServiceName); err != nil {
 		return err

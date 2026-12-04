@@ -422,8 +422,20 @@ func (a *apolloAPI) unpair(uuid string) error {
 
 // clearDisplayMode removes a per-device resolution override, keeping everything else.
 func (a *apolloAPI) clearDisplayMode(c ApolloClient) error {
+	c.DisplayMode = ""
+	return a.updateClient(c)
+}
+
+// setPerm changes a device's permissions, keeping everything else.
+func (a *apolloAPI) setPerm(c ApolloClient, perm uint32) error {
+	c.Perm = perm
+	return a.updateClient(c)
+}
+
+// updateClient saves every field of c: Apollo resets any field left out.
+func (a *apolloAPI) updateClient(c ApolloClient) error {
 	body := map[string]any{
-		"uuid": c.UUID, "name": c.Name, "display_mode": "", "perm": c.Perm,
+		"uuid": c.UUID, "name": c.Name, "display_mode": c.DisplayMode, "perm": c.Perm,
 		"enable_legacy_ordering": c.EnableLegacyOrdering, "allow_client_commands": c.AllowClientCommands,
 		"always_use_virtual_display": c.AlwaysUseVirtualDisplay,
 		"do":                         nonNil(c.Do), "undo": nonNil(c.Undo),

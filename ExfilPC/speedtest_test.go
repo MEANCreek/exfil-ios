@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -120,5 +122,45 @@ func TestEncoderConfPerVendor(t *testing.T) {
 	intel := desiredConf(profileByID("balanced"), []GPU{{Name: "Intel(R) Arc(TM) B580", Vendor: "intel"}})
 	if intel["qsv_preset"] != "veryfast" {
 		t.Fatalf("Intel: %v", intel)
+	}
+}
+
+func TestTailscaleAddrs(t *testing.T) {
+	mk := func(s string) net.Addr {
+		ip, n, _ := net.ParseCIDR(s)
+		n.IP = ip
+		return n
+	}
+	addrs := []net.Addr{mk("192.168.1.57/24"), mk("100.70.102.73/32"), mk("fe80::1/64"), mk("fd7a:115c:a1e0::1234/128"), mk("100.128.0.1/32")}
+	v4, v6 := tailscaleAddrs(addrs)
+	if v4 != "100.70.102.73" || v6 != "fd7a:115c:a1e0::1234" {
+		t.Fatalf("got %q %q", v4, v6)
+	}
+}
+
+func TestInfoEndpoint(t *testing.T) {
+	rec := httptest.NewRecorder()
+	newSpeedTest().ServeHTTP(rec, httptest.NewRequest("GET", "/exfil/info", nil))
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, `"tailscale_ipv4"`) || !strings.Contains(body, `"lan_ipv4":[`) {
+		t.Fatalf("%d %s", rec.Code, body)
+	}
+}
+
+func TestPreferFirst(t *testing.T) {
+	cases := []struct {
+		in    []string
+		first string
+		want  string
+	}{
+		{[]string{"10.0.0.5", "192.168.1.42"}, "192.168.1.42", "192.168.1.42,10.0.0.5"},
+		{[]string{"192.168.1.42", "10.0.0.5"}, "192.168.1.42", "192.168.1.42,10.0.0.5"},
+		{[]string{"192.168.1.42"}, "100.101.102.103", "192.168.1.42"},
+		{nil, "", ""},
+	}
+	for _, c := range cases {
+		if got := strings.Join(preferFirst(c.in, c.first), ","); got != c.want {
+			t.Errorf("preferFirst(%v, %q) = %q, want %q", c.in, c.first, got, c.want)
+		}
 	}
 }

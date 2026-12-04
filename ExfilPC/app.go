@@ -39,6 +39,7 @@ type Device struct {
 	Connected   bool   `json:"connected"`
 	DisplayMode string `json:"displayMode,omitempty"`
 	ModeOK      bool   `json:"modeOK"`
+	FullControl bool   `json:"fullControl"`
 }
 
 type Stream struct {
@@ -81,6 +82,7 @@ type Status struct {
 	Job       *Job        `json:"job,omitempty"`
 	Profiles  []Profile   `json:"profiles"`
 	Profile   string      `json:"profile"`
+	FullCtl   bool        `json:"fullControlNew"` // "Give new devices full control"
 	Installed bool        `json:"installed"`
 	Mock      bool        `json:"mock"`
 	Version   string      `json:"version"`
@@ -234,7 +236,7 @@ func (a *App) refresh() {
 	a.slowMu.Unlock()
 	latChecks := a.latencyChecks(lat) // GPU scheduling, Game Mode, power plan, speed test
 
-	st := Status{Profiles: profiles, Profile: getSettings().Profile, Mock: isMock, Version: version, Updated: time.Now()}
+	st := Status{Profiles: profiles, Profile: getSettings().Profile, FullCtl: !getSettings().LimitNewDevices, Mock: isMock, Version: version, Updated: time.Now()}
 	st.PC = PCInfo{Name: sysComputerName(), Windows: sysWindowsVersion(), LAN: lanAddresses()}
 	installed := apolloInstalled()
 	svc := sysService(apolloServiceName)
@@ -249,6 +251,9 @@ func (a *App) refresh() {
 	if web && hasLogin && a.api.hasCreds() {
 		clients, clientsErr = a.api.clients()
 		loginOK = clientsErr == nil
+		if loginOK {
+			clients = a.grantFullControl(clients)
+		}
 	}
 	var apps apolloApps
 	if loginOK {
@@ -261,7 +266,8 @@ func (a *App) refresh() {
 	pc := Check{ID: "pc", Group: "PC", Title: "This PC", State: "ok", Summary: st.PC.Windows}
 	if !sysIsAdmin() {
 		pc.State, pc.Summary = "fail", "Exfil PC needs administrator rights"
-		pc.Detail = "Close Exfil PC, right-click it and choose Run as administrator."
+		pc.Detail = "Installing Apollo and Tailscale, the firewall and Windows settings all need them. Exfil PC reopens and Windows asks you to allow it."
+		pc.Actions = []Action{{ID: "self.elevate", Label: "Restart as administrator", Primary: true}}
 	}
 	add(pc)
 
@@ -415,7 +421,8 @@ func (a *App) refresh() {
 	ph := Check{ID: "phone", Group: "Phone", Title: "Paired phone"}
 	for _, c := range clients {
 		st.Devices = append(st.Devices, Device{Name: c.Name, UUID: c.UUID, Connected: c.Connected,
-			DisplayMode: c.DisplayMode, ModeOK: c.DisplayMode == "" || is16by9(c.DisplayMode)})
+			DisplayMode: c.DisplayMode, ModeOK: c.DisplayMode == "" || is16by9(c.DisplayMode),
+			FullControl: c.Perm&apolloPermAll == apolloPermAll})
 	}
 	sort.SliceStable(st.Devices, func(i, j int) bool { return st.Devices[i].Connected && !st.Devices[j].Connected })
 	st.CanPair = loginOK

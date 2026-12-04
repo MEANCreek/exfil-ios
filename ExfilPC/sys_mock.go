@@ -67,7 +67,7 @@ func init() {
 		_ = os.MkdirAll(sysDataDir(), 0o755)
 		b, _ := json.Marshal(settings)
 		_ = os.WriteFile(settingsPath(), b, 0o600)
-		mock.clients = []ApolloClient{{Name: "iPhone Duo", UUID: "c1", Connected: true}}
+		mock.clients = []ApolloClient{{Name: "iPhone Duo", UUID: "c1", Connected: true, Perm: apolloPermAll}}
 	}
 }
 
@@ -342,14 +342,22 @@ func (mockApollo) RoundTrip(r *http.Request) (*http.Response, error) {
 			return reply(200, map[string]any{"status": false})
 		}
 		mock.Lock()
-		mock.clients = append(mock.clients, ApolloClient{Name: str("name"), UUID: fmt.Sprint("c", len(mock.clients)+1), DisplayMode: "2853x2007x60"})
+		// Like Apollo: the first device gets everything, later ones list and view only
+		perm := uint32(0x3 << 24)
+		if len(mock.clients) == 0 {
+			perm = apolloPermAll
+		}
+		mock.clients = append(mock.clients, ApolloClient{Name: str("name"), UUID: fmt.Sprint("c", len(mock.clients)+1), DisplayMode: "2853x2007x60", Perm: perm})
 		mock.Unlock()
 		return reply(200, map[string]any{"status": true})
 	case "/api/clients/update":
 		mock.Lock()
 		for i := range mock.clients {
 			if mock.clients[i].UUID == str("uuid") {
-				mock.clients[i].DisplayMode = ""
+				mock.clients[i].DisplayMode = str("display_mode")
+				if p, ok := body["perm"].(float64); ok {
+					mock.clients[i].Perm = uint32(p) & apolloPermAll
+				}
 			}
 		}
 		mock.Unlock()
@@ -426,4 +434,8 @@ func sysAddPortRule(name string, port int) error {
 	mock.speedRule = true
 	mock.Unlock()
 	return nil
+}
+
+func sysRelaunchElevated() error {
+	return errors.New("the pretend PC is already running as administrator")
 }

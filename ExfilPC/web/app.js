@@ -175,9 +175,12 @@ function renderDevices(devices) {
     el("div", {},
       el("div", { class: "device-name" }, d.name || "Unnamed"),
       el("div", { class: "device-sub" + (d.modeOK ? "" : " bad") },
-        d.connected ? "Streaming now" : d.displayMode ? "Fixed at " + d.displayMode + (d.modeOK ? "" : " · not 16:9") : "Paired")),
+        d.connected ? "Streaming now" : d.displayMode ? "Fixed at " + d.displayMode + (d.modeOK ? "" : " · not 16:9") : "Paired",
+        d.fullControl ? "" : " · limited control")),
     el("div", {},
       !d.modeOK ? el("button", { class: "btn small primary", onclick: () => runAction({ id: "display.clear:" + d.uuid }) }, "Unfix") : null,
+      !d.modeOK && !d.fullControl ? " " : null,
+      !d.fullControl ? el("button", { class: "btn small primary", title: "Let it use touch, mouse, keyboard and controllers, and launch games", onclick: () => runAction({ id: "device.full:" + d.uuid }) }, "Full control") : null,
       " ",
       el("button", { class: "btn small danger", onclick: () => runAction({ id: "device.unpair:" + d.uuid, label: "Remove " + d.name, confirm: `Remove ${d.name}? It will need the PIN again to connect.` }) }, "Remove"),
     ),
@@ -267,6 +270,7 @@ function render(s) {
 
   renderChecks(s.checks);
   renderDevices(s.devices);
+  if (document.activeElement !== $("fullCtl")) $("fullCtl").checked = !!s.fullControlNew;
   renderStream(s.stream);
   $("pairForm").hidden = !s.canPair;
   $("pairBlocked").hidden = s.canPair;
@@ -305,6 +309,15 @@ document.querySelectorAll("[data-action]").forEach((b) => {
     const a = check ? check.actions.find((a) => a.id === id) : { id, label: b.textContent };
     runAction(a);
   };
+});
+
+$("fullCtl").addEventListener("change", async (e) => {
+  const on = e.target.checked;
+  try {
+    await api("/api/fullcontrol", { on });
+    toast(on ? "New devices get full control" : "New devices can only view streams until you allow more");
+    refresh();
+  } catch (err) { e.target.checked = !on; toast(err.message); }
 });
 
 // PIN: digits only

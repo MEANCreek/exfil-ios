@@ -160,6 +160,9 @@ func (a *App) doUpdate(logf func(string, ...any)) error {
 	if u == nil {
 		return errors.New("no update is waiting")
 	}
+	if !sysIsAdmin() {
+		return errors.New("updating needs administrator rights: press Restart as administrator (This PC row), then Update")
+	}
 	logf("Downloading Exfil PC %s", u.Version)
 	sumsPath, err := download(u.sumsURL, "SHA256SUMS.txt", func(string, ...any) {})
 	if err != nil {

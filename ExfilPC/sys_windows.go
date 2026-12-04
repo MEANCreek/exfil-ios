@@ -570,3 +570,24 @@ func sysAddPortRule(name string, port int) error {
 	}
 	return nil
 }
+
+// sysRelaunchElevated reopens Exfil PC with administrator rights (Windows shows
+// its UAC prompt) and closes this copy. Saying No leaves this copy running.
+func sysRelaunchElevated() error {
+	verb, _ := windows.UTF16PtrFromString("runas")
+	exe, _ := windows.UTF16PtrFromString(sysExePath())
+	args, _ := windows.UTF16PtrFromString(strings.Join(os.Args[1:], " "))
+	dir, _ := windows.UTF16PtrFromString(filepath.Dir(sysExePath()))
+	if err := windows.ShellExecute(0, verb, exe, args, dir, windows.SW_SHOWNORMAL); err != nil {
+		if errors.Is(err, windows.ERROR_CANCELLED) {
+			return errors.New("Windows didn't get permission. Press the button again and choose Yes.")
+		}
+		return err
+	}
+	logLine("restarting as administrator")
+	go func() {
+		time.Sleep(300 * time.Millisecond) // let the button's answer reach the window
+		os.Exit(0)
+	}()
+	return nil
+}

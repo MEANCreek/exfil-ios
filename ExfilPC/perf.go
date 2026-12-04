@@ -6,6 +6,7 @@ package main
 
 import (
 	crand "crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -164,7 +165,14 @@ func doSpeedTestRule(logf func(string, ...any)) error {
 //   GET /exfil/speedtest/ping                 → 204, no body
 //   GET /exfil/speedtest/download?bytes=N     → N random bytes (capped at 64 MB),
 //                                               429 when 4 downloads are running
-// No auth: it only ever sends random bytes. Nothing else is served on the port.
+//   GET /exfil/info                           → {"version", "tailscale_ipv4", "tailscale_ipv6",
+//                                                "lan_ipv4": ["192.168.1.42", ...]}
+//                                               so the phone, paired at home, learns the
+//                                               address that works away from home, and,
+//                                               reaching the PC over Tailscale, learns its
+//                                               home address (default-route adapter first)
+// No auth: it sends random bytes and this PC's Tailscale and home addresses, which
+// only the home network and the tailnet can reach (see sysAddPortRule).
 
 const (
 	speedTestPort          = 47920
@@ -190,6 +198,11 @@ func newSpeedTest() *speedTest {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	st.mux.HandleFunc("GET /exfil/speedtest/download", st.download)
+	st.mux.HandleFunc("GET /exfil/info", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(phoneInfo())
+	})
 	return st
 }
 
@@ -256,4 +269,79 @@ func startSpeedTest() {
 			speedTestMu.Unlock()
 		}
 	}()
+}
+
+// PhoneInfo is what /exfil/info returns. Empty strings mean Tailscale isn't up.
+// LANIPv4 is always an array (empty, never null), default-route adapter first.
+type PhoneInfo struct {
+	Version       string   `json:"version"`
+	TailscaleIPv4 string   `json:"tailscale_ipv4"`
+	TailscaleIPv6 string   `json:"tailscale_ipv6"`
+	LANIPv4       []string `json:"lan_ipv4"`
+}
+
+var (
+	tailscaleV4 = mustCIDR("100.64.0.0/10")
+	tailscaleV6 = mustCIDR("fd7a:115c:a1e0::/48")
+)
+
+func mustCIDR(s string) *net.IPNet {
+	_, n, err := net.ParseCIDR(s)
+	if err != nil {
+		panic(err)
+	}
+	return n
+}
+
+func phoneInfo() PhoneInfo {
+	info := PhoneInfo{Version: version}
+	addrs, _ := net.InterfaceAddrs()
+	info.TailscaleIPv4, info.TailscaleIPv6 = tailscaleAddrs(addrs)
+	info.LANIPv4 = preferFirst(lanAddresses(), defaultRouteIPv4())
+	if info.LANIPv4 == nil {
+		info.LANIPv4 = []string{}
+	}
+	return info
+}
+
+// defaultRouteIPv4 is the local address Windows would send internet traffic
+// from. A UDP "dial" only picks a route; nothing is sent. "" if there's none.
+func defaultRouteIPv4() string {
+	c, err := net.Dial("udp4", "1.1.1.1:53")
+	if err != nil {
+		return ""
+	}
+	defer c.Close()
+	if a, ok := c.LocalAddr().(*net.UDPAddr); ok {
+		return a.IP.String()
+	}
+	return ""
+}
+
+// preferFirst moves first to the front of list if it's there.
+func preferFirst(list []string, first string) []string {
+	for i, s := range list {
+		if s == first && i > 0 {
+			out := append([]string{first}, list[:i]...)
+			return append(out, list[i+1:]...)
+		}
+	}
+	return list
+}
+
+// tailscaleAddrs picks this PC's Tailscale addresses out of its interface addresses.
+func tailscaleAddrs(addrs []net.Addr) (v4, v6 string) {
+	for _, a := range addrs {
+		ipn, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		switch {
+		case v4 == "" && ipn.IP.To4() != nil && tailscaleV4.Contains(ipn.IP):
+			v4 = ipn.IP.String()
+		case v6 == "" && ipn.IP.To4() == nil && tailscaleV6.Contains(ipn.IP):
+			v6 = ipn.IP.String()
+		}
+	}
+	return v4, v6
 }

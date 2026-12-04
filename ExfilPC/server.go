@@ -78,6 +78,21 @@ func (s *server) handler() http.Handler {
 			return
 		}
 		logLine("Paired " + name)
+		if clients, err := s.app.api.clients(); err == nil {
+			s.app.grantFullControl(clients)
+		}
+		s.app.poke(false)
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("/api/fullcontrol", s.api(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ On bool }
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if err := setFullControlForNew(in.On); err != nil {
+			writeErr(w, err.Error())
+			return
+		}
 		s.app.poke(false)
 		writeJSON(w, map[string]bool{"ok": true})
 	}))
