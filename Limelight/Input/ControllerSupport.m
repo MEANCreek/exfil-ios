@@ -13,6 +13,7 @@
 #import "ExfilGamepad.h"
 
 #import "DataManager.h"
+#import "Utils.h"
 #include "Limelight.h"
 
 @import GameController;
@@ -33,6 +34,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     id<ControllerSupportDelegate> _delegate;
     
     float accumulatedDeltaX;
+    double _mouseSensitivity;   // Exfil: hardware mouse speed, read when the stream starts
     float accumulatedDeltaY;
     float accumulatedScrollX;
     float accumulatedScrollY;
@@ -887,8 +889,8 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
         if (![ControllerSupport gcMouseOwnsInput]) {
             return;
         }
-        self->accumulatedDeltaX += deltaX / MOUSE_SPEED_DIVISOR;
-        self->accumulatedDeltaY += -deltaY / MOUSE_SPEED_DIVISOR;
+        self->accumulatedDeltaX += deltaX * self->_mouseSensitivity / MOUSE_SPEED_DIVISOR;
+        self->accumulatedDeltaY += -deltaY * self->_mouseSensitivity / MOUSE_SPEED_DIVISOR;
         
         short truncatedDeltaX = (short)self->accumulatedDeltaX;
         short truncatedDeltaY = (short)self->accumulatedDeltaY;
@@ -1127,6 +1129,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     _multiController = streamConfig.multiController;
     _swapABXYButtons = streamConfig.swapABXYButtons;
     _delegate = delegate;
+    _mouseSensitivity = [Utils exfilMouseSensitivity];
 
     _oscController = [[Controller alloc] init];
     _oscController.playerIndex = 0;

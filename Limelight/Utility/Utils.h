@@ -113,6 +113,9 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (int) exfilLightBitrateKbps;            // cap for that mode (0 = no cap)
 + (BOOL) exfilAutoFadeControls;          // default YES
 + (void) setExfilAutoFadeControls:(BOOL)on;
++ (BOOL) exfilIsTailscaleAddress:(NSString*)address;   // 100.64/10 or fd7a:115c:a1e0::/48, port optional
++ (double) exfilMouseSensitivity;        // hardware mouse, 0.2 ... 4.0, default 1.0
++ (void) setExfilMouseSensitivity:(double)value;
 + (double) exfilLookSensitivity;         // combat look, 0.3 ... 3.0, default 1.0
 + (void) setExfilLookSensitivity:(double)value;
 + (void) exfilImpact:(UIImpactFeedbackStyle)style;

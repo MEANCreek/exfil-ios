@@ -117,6 +117,20 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
         _videoThread.name = @"Exfil video";
         _videoThread.qualityOfService = NSQualityOfServiceUserInteractive;
         [_videoThread start];
+
+        // Exfil: frames are shown as soon as they're decoded, but something still
+        // has to hold the screen at the stream's rate. Without it a ProMotion
+        // screen (iPad Pro, newer iPhones) is free to drop its refresh rate
+        // between frames, which shows up as stutter. This display link does no
+        // work; it only asks for the frame rate.
+        _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(exfilHoldRefreshRate:)];
+        if (@available(iOS 15.0, tvOS 15.0, *)) {
+            _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(self->frameRate, self->frameRate, self->frameRate);
+        }
+        else {
+            _displayLink.preferredFramesPerSecond = self->frameRate;
+        }
+        [_displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
         return;
     }
 
@@ -148,6 +162,10 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
         }
     }
     dispatch_semaphore_signal(_videoThreadDone);
+}
+
+- (void)exfilHoldRefreshRate:(CADisplayLink *)sender
+{
 }
 
 - (void)displayLinkCallback:(CADisplayLink *)sender

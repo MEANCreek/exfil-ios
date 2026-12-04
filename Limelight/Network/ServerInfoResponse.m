@@ -34,7 +34,10 @@
     
     // We might get an IPv4 loopback address if we're using GS IPv6 Forwarder
     NSString *lanAddr = [[self getStringTag:TAG_LOCAL_IP] trim];
-    if (![lanAddr hasPrefix:@"127."]) {
+    // Exfil: Apollo reports the address we reached it on. Over Tailscale that's the
+    // 100.x address, which must not replace the PC's home address, or every later
+    // stream goes through Tailscale even on the home Wi-Fi.
+    if (![lanAddr hasPrefix:@"127."] && ![Utils exfilIsTailscaleAddress:lanAddr]) {
         unsigned short localPort;
         
         // If we reached this host through this port, store our port there

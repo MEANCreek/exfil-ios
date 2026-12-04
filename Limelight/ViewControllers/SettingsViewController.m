@@ -145,6 +145,7 @@ static const NSInteger kExfilSectionTag = 7701;     // a card's title
     UILabel* _exfilResolutionLabel;
     UILabel* _exfilPointerLabel;
     UILabel* _exfilLookLabel;
+    UILabel* _exfilMouseLabel;
     UILabel* _exfilPadLookLabel;
     UIButton* _exfilCloseButton; // pinned top-right; the only way back when the panel fills a narrow screen
 }
@@ -1003,6 +1004,15 @@ BOOL isCustomResolution(CGSize res) {
     [pointer addTarget:self action:@selector(exfilPointerSpeedChanged:) forControlEvents:UIControlEventValueChanged];
     [self.scrollView addSubview:pointer];
 
+    _exfilMouseLabel = [self exfilHeading:@""];
+    [self updateExfilMouseLabel];
+    UISlider* mouse = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 200, 34)];
+    mouse.minimumValue = 0.2;
+    mouse.maximumValue = 4.0;
+    mouse.value = [Utils exfilMouseSensitivity];
+    [mouse addTarget:self action:@selector(exfilMouseChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:mouse];
+
     _exfilLookLabel = [self exfilHeading:@""];
     [self updateExfilLookLabel];
     UISlider* look = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 200, 34)];
@@ -1029,6 +1039,8 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPointerAcceleration] ? 1 : 0 action:@selector(exfilAccelerationChanged:)],
         [self exfilHeading:@"SCROLL STRIP SPEED"],
         [self exfilSegments:@[@"½×", @"1×", @"2×", @"3×"] selected:[Utils exfilScrollSpeedIndex] action:@selector(exfilScrollSpeedChanged:)],
+        [self exfilSection:@"MOUSE & KEYBOARD"],
+        _exfilMouseLabel, mouse,
         [self exfilCardButton:@"USING A MOUSE & KEYBOARD" symbol:@"computermouse" action:@selector(exfilMouseKeyboardTapped)],
         [self exfilSection:@"COMBAT CONTROLS"],
         _exfilLookLabel, look,
@@ -1183,6 +1195,20 @@ BOOL isCustomResolution(CGSize res) {
     }
     [Utils setExfilPointerSpeed:snapped];
     [self updateExfilPointerLabel];
+}
+
+// A hardware mouse's speed in the game, on top of the game's own sensitivity
+- (void) updateExfilMouseLabel {
+    _exfilMouseLabel.attributedText = [self exfilName:@"MOUSE SENSITIVITY" value:[NSString stringWithFormat:@"%.1f×", [Utils exfilMouseSensitivity]]];
+}
+
+- (void) exfilMouseChanged:(UISlider*)slider {
+    double snapped = round(slider.value * 10) / 10.0;
+    if (snapped != [Utils exfilMouseSensitivity]) {
+        [Utils exfilSelectionTick];
+    }
+    [Utils setExfilMouseSensitivity:snapped];
+    [self updateExfilMouseLabel];
 }
 
 - (void) updateExfilLookLabel {

@@ -492,6 +492,19 @@ static BOOL ExfilIsHomeAddress(const struct sockaddr* sa) {
 }
 
 + (BOOL) exfilAway { return sExfilAway; }
+
++ (BOOL) exfilIsTailscaleAddress:(NSString*)address {
+    if (address.length == 0) return NO;
+    NSString* host = [self addressPortStringToAddress:address] ?: address;
+    struct in_addr v4;
+    if (inet_pton(AF_INET, host.UTF8String, &v4) == 1) {
+        return (ntohl(v4.s_addr) & 0xFFC00000) == 0x64400000;   // 100.64.0.0/10
+    }
+    return [host.lowercaseString hasPrefix:@"fd7a:115c:a1e0:"];
+}
+
++ (double) exfilMouseSensitivity { return MIN(MAX([ExfilDefault(@"ExfilMouseSensitivity", @1.0) doubleValue], 0.2), 4.0); }
++ (void) setExfilMouseSensitivity:(double)value { [[NSUserDefaults standardUserDefaults] setDouble:value forKey:@"ExfilMouseSensitivity"]; }
 + (NSInteger) exfilAwayMode { return MIN(MAX([ExfilDefault(@"ExfilAwayMode", @1) integerValue], 0), 2); }
 + (void) setExfilAwayMode:(NSInteger)mode { [[NSUserDefaults standardUserDefaults] setInteger:mode forKey:@"ExfilAwayMode"]; }
 + (void) setExfilSessionMode:(NSInteger)mode { sExfilSessionMode = mode; }
