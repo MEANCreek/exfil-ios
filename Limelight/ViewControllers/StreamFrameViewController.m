@@ -2410,9 +2410,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
         _title = ExfilLinkLabel([Utils exfilFontOfSize:30], [Utils exfilBone], 3);
         _detail = ExfilLinkLabel([Utils exfilBodyFontOfSize:14], [[Utils exfilKhaki] colorWithAlphaComponent:0.85], 1.5);
         _status = ExfilLinkLabel([Utils exfilFontOfSize:15], [Utils exfilBone], 2);
-        _status.textAlignment = NSTextAlignmentLeft;
         _timer = ExfilLinkLabel([UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold], [[Utils exfilKhaki] colorWithAlphaComponent:0.7], 1);
-        _timer.textAlignment = NSTextAlignmentRight;
         _tip = ExfilLinkLabel([Utils exfilBodyFontOfSize:12], [[Utils exfilKhaki] colorWithAlphaComponent:0.55], 1.5);
         for (UILabel* l in @[_eyebrow, _title, _detail, _status, _timer, _tip]) [self addSubview:l];
 
@@ -2514,8 +2512,10 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     [super layoutSubviews];
     CGRect b = self.bounds;
     UIEdgeInsets safe = self.safeAreaInsets;
-    // Center on the picture's area (above the portrait buttons), kept inside the safe area
-    CGRect area = UIEdgeInsetsInsetRect(b, safe);
+    // Center on the picture's area (above the portrait buttons), kept inside the safe area.
+    // Equal margins left and right, so a camera notch on one side doesn't push it off-center.
+    CGFloat side = MAX(safe.left, safe.right);
+    CGRect area = UIEdgeInsetsInsetRect(b, UIEdgeInsetsMake(safe.top, side, safe.bottom, side));
     if (!CGRectIsEmpty(_contentRect)) {
         CGRect inside = CGRectIntersection(_contentRect, area);
         area = CGRectIsEmpty(inside) ? _contentRect : inside;
@@ -2541,8 +2541,8 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     _title.attributedText = _title.attributedText.string.length > 0 ? [[NSAttributedString alloc] initWithString:_title.attributedText.string attributes:@{
         NSFontAttributeName: _title.font, NSForegroundColorAttributeName: _title.textColor, NSKernAttributeName: @(compact ? 2 : 3) }] : nil;
     CGFloat eyebrowH = compact ? 0 : 22, titleH = compact ? 28 : 36, titleGap = 4;
-    CGFloat detailH = compact ? 18 : 20, detailGap = compact ? 14 : 22, barH = 10, barGap = compact ? 8 : 10, statusH = 20;
-    CGFloat total = eyebrowH + titleH + titleGap + detailH + detailGap + barH + barGap + statusH;
+    CGFloat detailH = compact ? 18 : 20, detailGap = compact ? 14 : 22, barH = 10, barGap = compact ? 8 : 10, statusH = 20, timerH = 16;
+    CGFloat total = eyebrowH + titleH + titleGap + detailH + detailGap + barH + barGap + statusH + timerH;
 
     CGFloat w = MIN(360, frame.size.width - 24);
     CGFloat left = floor(CGRectGetMidX(frame) - w / 2);
@@ -2557,8 +2557,9 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
         _segments[i].frame = CGRectMake(left + i * (segW + gap), y, segW, barH);
     }
     y += barH + barGap;
-    _status.frame = CGRectMake(left, y, w - 70, statusH);
-    _timer.frame = CGRectMake(left + w - 70, y, 70, statusH);
+    // Status and timer centered under the bar, like everything else
+    _status.frame = CGRectMake(left, y, w, statusH); y += statusH;
+    _timer.frame = CGRectMake(left, y, w, timerH);
 
     _tip.frame = CGRectMake(left, y1 - 30, w, 18);
     if (_sweep.superview != nil && _sweep.layer.animationKeys.count == 0) [self startSweep];
