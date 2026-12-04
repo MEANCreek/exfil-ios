@@ -2524,6 +2524,11 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     ExfilCombatOverlay *_exfilCombat;
     UIButton *_exfilCombatButton;
     UIButton *_exfilLayoutButton;
+    UIButton *_exfilLookButton;       // combat look sensitivity, right from the dock
+    UIView *_exfilLookPanel;
+    UIButton *_exfilLookDismiss;
+    UILabel *_exfilLookValue;
+    UISlider *_exfilLookSlider;
     BOOL _exfilInventory;          // combat controls set aside while the inventory is open
     UIView *_exfilBackToCombat;     // the TAB button kept on screen while the inventory is open
     NSLayoutConstraint *_exfilStripCenterY;
@@ -3477,6 +3482,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [self exfilDivider],
         _exfilCombatButton,
         (_exfilLayoutButton = [self exfilButtonWithSymbol:@"rectangle.3.group" label:@"Edit combat layout" action:@selector(exfilEditLayoutTapped)]),
+        (_exfilLookButton = [self exfilButtonWithSymbol:@"dial.medium" label:@"Combat look sensitivity" action:@selector(exfilLookTapped)]),
         [self exfilButtonWithSymbol:@"chevron.down" label:@"Hide controls" action:@selector(exfilHideTapped)],
         [self exfilExitButton],
     ]];
@@ -4162,6 +4168,8 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [UIView animateWithDuration:0.2 animations:^{ tab.alpha = 1; }];
         _exfilBackToCombat = tab;
         _exfilLayoutButton.hidden = YES;
+        _exfilLookButton.hidden = YES;
+        [self exfilCloseLookPanel];
 
         // Scroll strip for the stash, always shown here, moved down clear of TAB
         CGFloat stripTop = CGRectGetMaxY(tabFrame) + 14;
@@ -4200,9 +4208,122 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     _exfilCombatButton.hidden = !available;
     [self updateExfilScreensButton];
     _exfilLayoutButton.hidden = (_exfilCombat == nil || _exfilInventory);
+    _exfilLookButton.hidden = _exfilLayoutButton.hidden;
+    if (_exfilLookButton.hidden) [self exfilCloseLookPanel];
     if (!available && _exfilCombat != nil) {
         [self setExfilCombat:NO];
     }
+}
+
+#pragma mark Combat look sensitivity
+
+// A small panel above the dock: how fast the combat look pad turns the view.
+// Only the on-screen combat controls use it; the mouse speed in Settings and
+// the game's own sensitivity stay as they are. It applies right away.
+- (void) exfilLookTapped {
+    if (_exfilLookPanel != nil) { [self exfilCloseLookPanel]; return; }
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [_exfilFadeTimer invalidate];
+
+    _exfilLookDismiss = [UIButton buttonWithType:UIButtonTypeCustom];
+    _exfilLookDismiss.frame = self.view.bounds;
+    _exfilLookDismiss.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _exfilLookDismiss.accessibilityLabel = @"Close look sensitivity";
+    [_exfilLookDismiss addTarget:self action:@selector(exfilCloseLookPanel) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:_exfilLookDismiss];
+
+    UIVisualEffectView* panel = ExfilPanelView();
+    CGFloat w = MIN(340, self.view.bounds.size.width - 32), h = 118;
+    CGRect dock = [_exfilDock convertRect:_exfilDock.bounds toView:self.view];
+    CGFloat y = CGRectGetMinY(dock) - h - 10;
+    if (y < self.view.safeAreaInsets.top + 8) y = CGRectGetMaxY(dock) + 10;
+    panel.frame = CGRectMake(round(CGRectGetMidX(dock) - w / 2), y, w, h);
+    UIView* c = panel.contentView;
+
+    UILabel* title = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, w - 110, 22)];
+    title.attributedText = [[NSAttributedString alloc] initWithString:@"LOOK SENSITIVITY" attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:16], NSKernAttributeName: @1.5, NSForegroundColorAttributeName: [Utils exfilBone] }];
+    [c addSubview:title];
+    _exfilLookValue = [[UILabel alloc] initWithFrame:CGRectMake(w - 96, 12, 80, 22)];
+    _exfilLookValue.textAlignment = NSTextAlignmentRight;
+    _exfilLookValue.font = [Utils exfilFontOfSize:18];
+    _exfilLookValue.textColor = [Utils exfilKhaki];
+    [c addSubview:_exfilLookValue];
+
+    UIButton* minus = [self exfilLookStepButton:@"minus" label:@"Lower" action:@selector(exfilLookMinus)];
+    UIButton* plus = [self exfilLookStepButton:@"plus" label:@"Higher" action:@selector(exfilLookPlus)];
+    minus.frame = CGRectMake(10, 42, 40, 40);
+    plus.frame = CGRectMake(w - 50, 42, 40, 40);
+    [c addSubview:minus];
+    [c addSubview:plus];
+    _exfilLookSlider = [[UISlider alloc] initWithFrame:CGRectMake(56, 47, w - 112, 30)];
+    _exfilLookSlider.minimumValue = 0.3;
+    _exfilLookSlider.maximumValue = 3.0;
+    _exfilLookSlider.value = [Utils exfilLookSensitivity];
+    _exfilLookSlider.minimumTrackTintColor = [Utils exfilKhaki];
+    _exfilLookSlider.maximumTrackTintColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.25];
+    _exfilLookSlider.thumbTintColor = [Utils exfilBone];
+    _exfilLookSlider.accessibilityLabel = @"Combat look sensitivity";
+    [_exfilLookSlider addTarget:self action:@selector(exfilLookSliderChanged:) forControlEvents:UIControlEventValueChanged];
+    [c addSubview:_exfilLookSlider];
+
+    UILabel* note = [[UILabel alloc] initWithFrame:CGRectMake(16, 88, w - 32, 18)];
+    note.attributedText = [[NSAttributedString alloc] initWithString:@"ON-SCREEN COMBAT LOOK ONLY · MOUSE AND GAME UNCHANGED" attributes:@{
+        NSFontAttributeName: [Utils exfilBodyFontOfSize:11], NSKernAttributeName: @0.8,
+        NSForegroundColorAttributeName: [[Utils exfilKhaki] colorWithAlphaComponent:0.7] }];
+    note.adjustsFontSizeToFitWidth = YES;
+    note.minimumScaleFactor = 0.7;
+    [c addSubview:note];
+
+    [self.view addSubview:panel];
+    _exfilLookPanel = panel;
+    [self exfilUpdateLookValue];
+    panel.alpha = 0;
+    panel.transform = CGAffineTransformMakeScale(0.96, 0.96);
+    [UIView animateWithDuration:0.18 animations:^{ panel.alpha = 1; panel.transform = CGAffineTransformIdentity; }];
+}
+
+- (UIButton*) exfilLookStepButton:(NSString*)symbol label:(NSString*)label action:(SEL)action {
+    UIButton* b = [UIButton buttonWithType:UIButtonTypeCustom];
+    [b setImage:[[UIImage systemImageNamed:symbol withConfiguration:ExfilSymbolConfig(15)] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+    b.tintColor = [Utils exfilBone];
+    b.layer.cornerRadius = [Utils exfilCorner];
+    b.layer.borderWidth = 0.75;
+    b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.4].CGColor;
+    b.accessibilityLabel = label;
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void) exfilSetLookSensitivity:(double)value {
+    double snapped = MIN(MAX(round(value * 10) / 10.0, 0.3), 3.0);
+    if (snapped != [Utils exfilLookSensitivity]) [Utils exfilSelectionTick];
+    [Utils setExfilLookSensitivity:snapped];
+    [self exfilUpdateLookValue];
+}
+
+- (void) exfilUpdateLookValue {
+    double v = [Utils exfilLookSensitivity];
+    _exfilLookValue.text = [NSString stringWithFormat:@"%.1f×", v];
+    if (!_exfilLookSlider.isTracking) _exfilLookSlider.value = v;
+    _exfilLookSlider.accessibilityValue = _exfilLookValue.text;
+}
+
+- (void) exfilLookSliderChanged:(UISlider*)slider { [self exfilSetLookSensitivity:slider.value]; }
+- (void) exfilLookMinus { [self exfilSetLookSensitivity:[Utils exfilLookSensitivity] - 0.1]; }
+- (void) exfilLookPlus { [self exfilSetLookSensitivity:[Utils exfilLookSensitivity] + 0.1]; }
+
+- (void) exfilCloseLookPanel {
+    if (_exfilLookPanel == nil) return;
+    UIView* panel = _exfilLookPanel;
+    _exfilLookPanel = nil;
+    _exfilLookSlider = nil;
+    _exfilLookValue = nil;
+    [_exfilLookDismiss removeFromSuperview];
+    _exfilLookDismiss = nil;
+    [UIView animateWithDuration:0.15 animations:^{ panel.alpha = 0; } completion:^(BOOL f) { [panel removeFromSuperview]; }];
+    if (self.isViewLoaded) [self showExfilToast:[NSString stringWithFormat:@"LOOK %.1f×", [Utils exfilLookSensitivity]]];
+    [self wakeExfilControls];
 }
 
 - (void) exfilEditLayoutTapped {
