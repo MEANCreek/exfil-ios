@@ -94,6 +94,8 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (CGSize) exfilMirrorStreamSize;
 + (BOOL) exfilPortraitTrackpadEnabled;     // trackpad under the portrait buttons; default YES
 + (void) setExfilPortraitTrackpadEnabled:(BOOL)value;
++ (BOOL) exfilPortraitButtonsScroll;      // extra buttons scroll sideways in one row (trackpad keeps its size); default NO = new rows
++ (void) setExfilPortraitButtonsScroll:(BOOL)value;
 + (CGFloat) exfilPortraitTrayHeight;       // height of the button area (excluding the home-indicator inset)
 + (void) setExfilPortraitTrayHeight:(CGFloat)value;
 + (CGFloat) exfilPortraitTrayHeightForScreenHeight:(CGFloat)screenHeight; // clamped to fit

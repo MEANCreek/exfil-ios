@@ -1825,7 +1825,7 @@ static const CGFloat kExfilTrayHandle = 28;
     b.titleLabel.numberOfLines = 2;
     b.titleLabel.textAlignment = NSTextAlignmentCenter;
     b.titleLabel.adjustsFontSizeToFitWidth = YES;
-    b.titleLabel.minimumScaleFactor = 0.6;
+    b.titleLabel.minimumScaleFactor = 0.5;
     [b setAttributedTitle:title forState:UIControlStateNormal];
     b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
     b.layer.cornerRadius = [Utils exfilCorner];
@@ -1872,12 +1872,26 @@ static const CGFloat kExfilTrayHandle = 28;
     [self viewWithTag:2].hidden = self.padMode;
     self.backgroundColor = self.padMode ? UIColor.clearColor : [UIColor colorWithRed:0.07 green:0.075 blue:0.06 alpha:0.97];
 
-    const CGFloat pad = 10, gap = self.padMode ? 10 : 6, minW = self.padMode ? 96 : 62;
-    NSInteger cols = MAX(3, (NSInteger)floor((w - 2 * pad + gap) / (minW + gap)));
-    CGFloat bw = floor((w - 2 * pad - (cols - 1) * gap) / cols);
+    // Buttons fill the row and shrink as you add more; only past the
+    // narrowest size do they wrap to a new row (or scroll, if chosen)
+    const CGFloat pad = 10, gap = self.padMode ? 10 : 6;
+    const CGFloat minW = self.padMode ? 96 : (padOn ? 46 : 54);
+    const CGFloat maxW = self.padMode ? 170 : 110; // wide screens (iPad): keep buttons key-sized
     NSMutableArray<UIView*>* tiles = [_buttons mutableCopy];
     if (!_addButton.hidden) [tiles addObject:_addButton];
-    NSInteger rows = MAX(1, (NSInteger)(tiles.count + cols - 1) / cols);
+    NSInteger n = MAX(1, (NSInteger)tiles.count);
+    BOOL scrollRow = padOn && [Utils exfilPortraitButtonsScroll];
+    NSInteger maxCols = MAX(1, (NSInteger)floor((w - 2 * pad + gap) / (minW + gap)));
+    NSInteger cols, rows;
+    if (scrollRow) {
+        cols = n; rows = 1;
+    } else {
+        cols = MIN(maxCols, n);
+        rows = (n + cols - 1) / cols;
+        cols = (n + rows - 1) / rows; // even rows: 7 buttons → 4 + 3, not 6 + 1
+    }
+    CGFloat bw = floor((w - 2 * pad - (cols - 1) * gap) / cols);
+    bw = MIN(MAX(bw, minW), maxW);
     CGFloat bh, used, top;
     if (padOn) {
         // Buttons along the top, the trackpad fills the rest
@@ -1904,16 +1918,19 @@ static const CGFloat kExfilTrayHandle = 28;
         used = rows * bh + (rows - 1) * gap;
         top = MAX(2, floor((areaH - used) / 2) - 2);
     }
-    bw = MIN(bw, self.padMode ? 170 : 110); // wide screens (iPad): keep buttons key-sized
+    CGFloat contentW = w;
     for (NSInteger i = 0; i < (NSInteger)tiles.count; i++) {
         NSInteger r = i / cols, c = i % cols;
         // Center each row, so a short row isn't stuck to the left
         NSInteger inRow = MIN(cols, (NSInteger)tiles.count - r * cols);
         CGFloat rowW = inRow * bw + (inRow - 1) * gap;
-        CGFloat left = floor((w - rowW) / 2);
+        CGFloat left = MAX(pad, floor((w - rowW) / 2));
         tiles[i].frame = CGRectMake(left + c * (bw + gap), top + r * (bh + gap), bw, bh);
+        contentW = MAX(contentW, left + rowW + pad);
     }
-    _scroll.contentSize = CGSizeMake(w, top + used + 8);
+    _scroll.alwaysBounceHorizontal = contentW > w;
+    _scroll.showsHorizontalScrollIndicator = contentW > w;
+    _scroll.contentSize = CGSizeMake(contentW, top + used + 8);
 }
 
 #pragma mark Pressing

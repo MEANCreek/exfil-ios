@@ -254,7 +254,12 @@ int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, v
 {
     int err;
     SDL_AudioSpec want, have;
-    
+
+    // Exfil: SDL otherwise uses the "ambient" audio category, which the Mute toggle
+    // silences (iPads are often left muted in Control Center) and which SDL puts back
+    // whenever it reopens the session, undoing the setCategory call below
+    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
+
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
         Log(LOG_E, @"Failed to initialize audio subsystem: %s\n", SDL_GetError());
         return -1;

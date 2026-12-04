@@ -1050,6 +1050,8 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPortraitTrayEnabled] ? 1 : 0 action:@selector(exfilPortraitTrayChanged:)],
         [self exfilHeading:@"TRACKPAD UNDER THE BUTTONS"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPortraitTrackpadEnabled] ? 1 : 0 action:@selector(exfilPortraitTrackpadChanged:)],
+        [self exfilHeading:@"WHEN BUTTONS DON'T FIT IN ONE ROW"],
+        [self exfilSegments:@[@"Add a row", @"Scroll sideways"] selected:[Utils exfilPortraitButtonsScroll] ? 1 : 0 action:@selector(exfilPortraitScrollChanged:)],
         [self exfilCardButton:@"RESET PORTRAIT BUTTONS" symbol:@"arrow.counterclockwise" action:@selector(exfilResetPortraitTapped)],
         [self exfilSection:@"BLUETOOTH CONTROLLER"],
         [self exfilHeading:@"CONTROLLER PLAYS AS"],
@@ -1119,6 +1121,11 @@ BOOL isCustomResolution(CGSize res) {
 - (void) exfilPortraitTrackpadChanged:(UIControl*)control {
     [Utils setExfilPortraitTrackpadEnabled:[(id)control selectedSegmentIndex] == 1];
     [self updateExfilResolutionRow];
+}
+
+- (void) exfilPortraitScrollChanged:(UISegmentedControl*)control {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [Utils setExfilPortraitButtonsScroll:control.selectedSegmentIndex == 1];
 }
 
 - (void) exfilResetPortraitTapped {

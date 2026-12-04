@@ -396,6 +396,8 @@ static id ExfilDefault(NSString* key, id fallback) {
 + (CGSize) exfilMirrorStreamSize { return CGSizeMake(1920, 1080); }
 + (BOOL) exfilPortraitTrackpadEnabled { return [ExfilDefault(@"ExfilPortraitTrackpad", @YES) boolValue]; }
 + (void) setExfilPortraitTrackpadEnabled:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPortraitTrackpad"]; }
++ (BOOL) exfilPortraitButtonsScroll { return [ExfilDefault(@"ExfilPortraitButtonsScroll", @NO) boolValue]; }
++ (void) setExfilPortraitButtonsScroll:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPortraitButtonsScroll"]; }
 + (CGFloat) exfilPortraitTrayHeight {
     // Room for a row of buttons, plus the trackpad under them when it's on
     return [ExfilDefault(@"ExfilPortraitTrayHeight", @([self exfilPortraitTrackpadEnabled] ? 250.0 : 88.0)) doubleValue];
