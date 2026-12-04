@@ -2287,6 +2287,9 @@ static const CGFloat kExfilTrayHandle = 28;
 static const NSInteger kExfilLinkSteps = 6;
 
 @interface ExfilLinkView : UIView
+// The part of the screen the picture uses (view coordinates); the panel is
+// centered there, clear of the portrait buttons. Empty = the whole safe area.
+@property (nonatomic) CGRect contentRect;
 - (void) resetWithTitle:(NSString*)title detail:(NSString*)detail;
 - (void) setStep:(NSInteger)step text:(NSString*)text;
 - (void) finish;
@@ -2435,14 +2438,27 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     }];
 }
 
+- (void) setContentRect:(CGRect)contentRect {
+    if (CGRectEqualToRect(contentRect, _contentRect)) return;
+    _contentRect = contentRect;
+    [self setNeedsLayout];
+}
+
 - (void) layoutSubviews {
     [super layoutSubviews];
     CGRect b = self.bounds;
     UIEdgeInsets safe = self.safeAreaInsets;
-    CGRect frame = CGRectInset(UIEdgeInsetsInsetRect(b, safe), 18, 18);
+    // Center on the picture's area (above the portrait buttons), kept inside the safe area
+    CGRect area = UIEdgeInsetsInsetRect(b, safe);
+    if (!CGRectIsEmpty(_contentRect)) {
+        CGRect inside = CGRectIntersection(_contentRect, area);
+        area = CGRectIsEmpty(inside) ? _contentRect : inside;
+    }
+    BOOL compact = area.size.height < 300 || area.size.width < 300;
+    CGRect frame = CGRectInset(area, compact ? 10 : 18, compact ? 10 : 18);
 
-    // Corner brackets around the whole screen
-    CGFloat L = MIN(28, frame.size.width / 6);
+    // Corner brackets around the picture's area
+    CGFloat L = MIN(compact ? 20 : 28, MIN(frame.size.width, frame.size.height) / 5);
     UIBezierPath* p = [UIBezierPath bezierPath];
     CGFloat x0 = CGRectGetMinX(frame), x1 = CGRectGetMaxX(frame), y0 = CGRectGetMinY(frame), y1 = CGRectGetMaxY(frame);
     [p moveToPoint:CGPointMake(x0, y0 + L)]; [p addLineToPoint:CGPointMake(x0, y0)]; [p addLineToPoint:CGPointMake(x0 + L, y0)];
@@ -2452,24 +2468,33 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     _brackets.path = p.CGPath;
     _brackets.frame = b;
 
-    CGFloat w = MIN(360, frame.size.width - 40);
+    // Compact (folded, upright): no eyebrow or tip, a smaller title, tighter rows
+    _eyebrow.hidden = compact;
+    _tip.hidden = compact || frame.size.height < 360;
+    _title.font = [Utils exfilFontOfSize:compact ? 22 : 30];
+    _title.attributedText = _title.attributedText.string.length > 0 ? [[NSAttributedString alloc] initWithString:_title.attributedText.string attributes:@{
+        NSFontAttributeName: _title.font, NSForegroundColorAttributeName: _title.textColor, NSKernAttributeName: @(compact ? 2 : 3) }] : nil;
+    CGFloat eyebrowH = compact ? 0 : 22, titleH = compact ? 28 : 36, titleGap = 4;
+    CGFloat detailH = compact ? 18 : 20, detailGap = compact ? 14 : 22, barH = 10, barGap = compact ? 8 : 10, statusH = 20;
+    CGFloat total = eyebrowH + titleH + titleGap + detailH + detailGap + barH + barGap + statusH;
+
+    CGFloat w = MIN(360, frame.size.width - 24);
     CGFloat left = floor(CGRectGetMidX(frame) - w / 2);
-    CGFloat total = 16 + 6 + 36 + 4 + 20 + 22 + 10 + 10 + 20;
     CGFloat y = floor(CGRectGetMidY(frame) - total / 2);
-    _eyebrow.frame = CGRectMake(left, y, w, 16); y += 22;
-    _title.frame = CGRectMake(left, y, w, 36); y += 40;
-    _detail.frame = CGRectMake(left, y, w, 20); y += 42;
+    if (!compact) { _eyebrow.frame = CGRectMake(left, y, w, 16); }
+    y += eyebrowH;
+    _title.frame = CGRectMake(left, y, w, titleH); y += titleH + titleGap;
+    _detail.frame = CGRectMake(left, y, w, detailH); y += detailH + detailGap;
 
     CGFloat gap = 4, segW = (w - gap * (kExfilLinkSteps - 1)) / kExfilLinkSteps;
     for (NSInteger i = 0; i < kExfilLinkSteps; i++) {
-        _segments[i].frame = CGRectMake(left + i * (segW + gap), y, segW, 10);
+        _segments[i].frame = CGRectMake(left + i * (segW + gap), y, segW, barH);
     }
-    y += 20;
-    _status.frame = CGRectMake(left, y, w - 70, 20);
-    _timer.frame = CGRectMake(left + w - 70, y, 70, 20);
+    y += barH + barGap;
+    _status.frame = CGRectMake(left, y, w - 70, statusH);
+    _timer.frame = CGRectMake(left + w - 70, y, 70, statusH);
 
-    CGFloat tipY = MIN(y1 - 34, CGRectGetMaxY(b) - safe.bottom - 40);
-    _tip.frame = CGRectMake(left, MAX(y + 40, tipY), w, 18);
+    _tip.frame = CGRectMake(left, y1 - 30, w, 18);
     if (_sweep.superview != nil && _sweep.layer.animationKeys.count == 0) [self startSweep];
 }
 
@@ -2755,6 +2780,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     _linkView = [[ExfilLinkView alloc] initWithFrame:self.view.bounds];
     _linkView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:_linkView];
+    _linkView.contentRect = streamRect;
     [_linkView resetWithTitle:@"Establishing link" detail:[self exfilLinkDetail]];
     [self addExfilControls];
 #else
@@ -3959,6 +3985,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
 - (void) viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    _linkView.contentRect = [self exfilStreamRect];
     [self layoutExfilTray];
     [self layoutExfilDockOffVideo];
     [self layoutExfilHud];
@@ -4671,6 +4698,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     NSString* restartTitle = _exfilRestartText != nil
         ? [_exfilRestartText stringByReplacingOccurrencesOfString:@"..." withString:@""] : @"Fitting your screen";
     [_linkView resetWithTitle:restartTitle detail:[self exfilLinkDetail]];
+    _linkView.contentRect = [self exfilStreamRect];
     [self.view bringSubviewToFront:_linkView];
     [self exfilBringControlsToFront];
 #endif
