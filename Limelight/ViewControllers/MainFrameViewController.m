@@ -683,7 +683,7 @@ static NSMutableSet* hostList;
     else if ([Utils matchScreenEnabled]) {
         // Ask the PC for a display exactly the size of the screen in use
         UIWindow* window = self.view.window ?: UIApplication.sharedApplication.windows.firstObject;
-        CGSize size = [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale];
+        CGSize size = [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width];
         _streamConfig.width = (int)size.width;
         _streamConfig.height = (int)size.height;
         Log(LOG_I, @"Matching the screen: streaming at %dx%d", _streamConfig.width, _streamConfig.height);

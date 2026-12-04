@@ -43,7 +43,11 @@ FOUNDATION_EXPORT NSString *const deviceName;
 // the iPhone Duo folds or unfolds, or the device rotates).
 + (BOOL) matchScreenEnabled;
 + (void) setMatchScreenEnabled:(BOOL)enabled;
-+ (CGSize) streamSizeForBounds:(CGSize)points scale:(CGFloat)scale;
+// portrait: the device is upright (the stream area above the tray can still be
+// wider than tall, but it isn't a 16:9 game screen, so it keeps its own pixels)
++ (CGSize) streamSizeForBounds:(CGSize)points scale:(CGFloat)scale portrait:(BOOL)portrait;
++ (NSInteger) exfilResolutionChoice;     // 0 = 720p, 1 = 1080p, 2 = native (default)
++ (void) setExfilResolutionChoice:(NSInteger)choice;
 
 #if !TARGET_OS_TV
 // Exfil's look: dark olive-black, worn khaki, a green flare accent.

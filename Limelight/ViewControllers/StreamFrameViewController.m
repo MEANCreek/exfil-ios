@@ -2278,6 +2278,209 @@ static const CGFloat kExfilTrayHandle = 28;
 
 @end
 
+#if !TARGET_OS_TV
+#pragma mark - Exfil connecting screen
+
+// Shown while the phone and the PC set up the stream: a dark tactical
+// screen with corner brackets, a segmented progress bar for the handshake
+// steps, the current step in words, and an elapsed timer.
+static const NSInteger kExfilLinkSteps = 6;
+
+@interface ExfilLinkView : UIView
+- (void) resetWithTitle:(NSString*)title detail:(NSString*)detail;
+- (void) setStep:(NSInteger)step text:(NSString*)text;
+- (void) finish;
+@end
+
+@implementation ExfilLinkView {
+    UILabel* _eyebrow;
+    UILabel* _title;
+    UILabel* _detail;
+    NSArray<UIView*>* _segments;
+    UILabel* _status;
+    UILabel* _timer;
+    UILabel* _tip;
+    CAShapeLayer* _brackets;
+    UIView* _sweep;
+    NSTimer* _clock;
+    CFTimeInterval _startTime;
+    NSInteger _step;
+}
+
+static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
+    UILabel* l = [[UILabel alloc] init];
+    l.font = font;
+    l.textColor = color;
+    l.textAlignment = NSTextAlignmentCenter;
+    l.adjustsFontSizeToFitWidth = YES;
+    l.minimumScaleFactor = 0.6;
+    l.userInteractionEnabled = NO;
+    l.tag = (NSInteger)(kern * 10);
+    return l;
+}
+
+- (void) setText:(NSString*)text on:(UILabel*)label {
+    label.attributedText = [[NSAttributedString alloc] initWithString:(text ?: @"").uppercaseString attributes:@{
+        NSFontAttributeName: label.font, NSForegroundColorAttributeName: label.textColor,
+        NSKernAttributeName: @(label.tag / 10.0) }];
+}
+
+- (instancetype) initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = [UIColor colorWithRed:0.035 green:0.04 blue:0.032 alpha:1];
+        self.userInteractionEnabled = NO;
+        self.accessibilityViewIsModal = NO;
+
+        _brackets = [CAShapeLayer layer];
+        _brackets.strokeColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.5].CGColor;
+        _brackets.fillColor = UIColor.clearColor.CGColor;
+        _brackets.lineWidth = 1.5;
+        [self.layer addSublayer:_brackets];
+
+        _eyebrow = ExfilLinkLabel([Utils exfilFontOfSize:12], [[Utils exfilKhaki] colorWithAlphaComponent:0.75], 5);
+        _title = ExfilLinkLabel([Utils exfilFontOfSize:30], [Utils exfilBone], 3);
+        _detail = ExfilLinkLabel([Utils exfilBodyFontOfSize:14], [[Utils exfilKhaki] colorWithAlphaComponent:0.85], 1.5);
+        _status = ExfilLinkLabel([Utils exfilFontOfSize:15], [Utils exfilBone], 2);
+        _status.textAlignment = NSTextAlignmentLeft;
+        _timer = ExfilLinkLabel([UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold], [[Utils exfilKhaki] colorWithAlphaComponent:0.7], 1);
+        _timer.textAlignment = NSTextAlignmentRight;
+        _tip = ExfilLinkLabel([Utils exfilBodyFontOfSize:12], [[Utils exfilKhaki] colorWithAlphaComponent:0.55], 1.5);
+        for (UILabel* l in @[_eyebrow, _title, _detail, _status, _timer, _tip]) [self addSubview:l];
+
+        NSMutableArray* segs = [NSMutableArray array];
+        for (NSInteger i = 0; i < kExfilLinkSteps; i++) {
+            UIView* s = [[UIView alloc] init];
+            s.layer.borderWidth = 1;
+            s.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35].CGColor;
+            s.clipsToBounds = YES;
+            [self addSubview:s];
+            [segs addObject:s];
+        }
+        _segments = segs;
+
+        // A bright sliver that runs across the step in progress
+        _sweep = [[UIView alloc] init];
+        _sweep.backgroundColor = [[Utils exfilFlare] colorWithAlphaComponent:0.55];
+
+        [self setText:@"Exfil · secure link" on:_eyebrow];
+        [self setText:@"Swipe from the left edge to cancel" on:_tip];
+    }
+    return self;
+}
+
+- (void) resetWithTitle:(NSString*)title detail:(NSString*)detail {
+    [self.layer removeAllAnimations];
+    self.alpha = 1;
+    self.hidden = NO;
+    [self setText:title on:_title];
+    [self setText:detail on:_detail];
+    _startTime = CACurrentMediaTime();
+    _step = -1;
+    [self setStep:0 text:@"Contacting your PC"];
+    [self tick];
+    [_clock invalidate];
+    __weak typeof(self) weakSelf = self;
+    _clock = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer* t) { [weakSelf tick]; }];
+    [self setNeedsLayout];
+}
+
+- (void) tick {
+    int secs = (int)(CACurrentMediaTime() - _startTime);
+    _timer.text = [NSString stringWithFormat:@"T+%02d:%02d", secs / 60, secs % 60];
+}
+
+- (void) setStep:(NSInteger)step text:(NSString*)text {
+    step = MIN(MAX(step, 0), kExfilLinkSteps - 1);
+    if (step < _step) return;   // stages only move forward
+    _step = step;
+    [self setText:[@"▸ " stringByAppendingString:text ?: @""] on:_status];
+    self.accessibilityLabel = text;
+    for (NSInteger i = 0; i < kExfilLinkSteps; i++) {
+        UIView* s = _segments[i];
+        s.backgroundColor = i < step ? [[Utils exfilKhaki] colorWithAlphaComponent:0.8] : UIColor.clearColor;
+        s.layer.borderColor = (i == step ? [[Utils exfilFlare] colorWithAlphaComponent:0.8]
+                               : [[Utils exfilKhaki] colorWithAlphaComponent:i < step ? 0.8 : 0.35]).CGColor;
+    }
+    [_sweep removeFromSuperview];
+    [_segments[step] addSubview:_sweep];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+    [self startSweep];
+}
+
+- (void) startSweep {
+    UIView* seg = _sweep.superview;
+    if (seg == nil || seg.bounds.size.width <= 0) return;
+    CGFloat w = MAX(8, seg.bounds.size.width * 0.35);
+    _sweep.frame = CGRectMake(-w, 0, w, seg.bounds.size.height);
+    [_sweep.layer removeAllAnimations];
+    CABasicAnimation* run = [CABasicAnimation animationWithKeyPath:@"position.x"];
+    run.fromValue = @(-w / 2);
+    run.toValue = @(seg.bounds.size.width + w / 2);
+    run.duration = 0.9;
+    run.repeatCount = HUGE_VALF;
+    run.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [_sweep.layer addAnimation:run forKey:@"sweep"];
+}
+
+- (void) finish {
+    [_clock invalidate];
+    _clock = nil;
+    [self setStep:kExfilLinkSteps - 1 text:@"Link established"];
+    for (UIView* s in _segments) s.backgroundColor = [[Utils exfilFlare] colorWithAlphaComponent:0.7];
+    [UIView animateWithDuration:0.35 delay:0.15 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.alpha = 0;
+    } completion:^(BOOL done) {
+        if (done) self.hidden = YES;
+    }];
+}
+
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    UIEdgeInsets safe = self.safeAreaInsets;
+    CGRect frame = CGRectInset(UIEdgeInsetsInsetRect(b, safe), 18, 18);
+
+    // Corner brackets around the whole screen
+    CGFloat L = MIN(28, frame.size.width / 6);
+    UIBezierPath* p = [UIBezierPath bezierPath];
+    CGFloat x0 = CGRectGetMinX(frame), x1 = CGRectGetMaxX(frame), y0 = CGRectGetMinY(frame), y1 = CGRectGetMaxY(frame);
+    [p moveToPoint:CGPointMake(x0, y0 + L)]; [p addLineToPoint:CGPointMake(x0, y0)]; [p addLineToPoint:CGPointMake(x0 + L, y0)];
+    [p moveToPoint:CGPointMake(x1 - L, y0)]; [p addLineToPoint:CGPointMake(x1, y0)]; [p addLineToPoint:CGPointMake(x1, y0 + L)];
+    [p moveToPoint:CGPointMake(x1, y1 - L)]; [p addLineToPoint:CGPointMake(x1, y1)]; [p addLineToPoint:CGPointMake(x1 - L, y1)];
+    [p moveToPoint:CGPointMake(x0 + L, y1)]; [p addLineToPoint:CGPointMake(x0, y1)]; [p addLineToPoint:CGPointMake(x0, y1 - L)];
+    _brackets.path = p.CGPath;
+    _brackets.frame = b;
+
+    CGFloat w = MIN(360, frame.size.width - 40);
+    CGFloat left = floor(CGRectGetMidX(frame) - w / 2);
+    CGFloat total = 16 + 6 + 36 + 4 + 20 + 22 + 10 + 10 + 20;
+    CGFloat y = floor(CGRectGetMidY(frame) - total / 2);
+    _eyebrow.frame = CGRectMake(left, y, w, 16); y += 22;
+    _title.frame = CGRectMake(left, y, w, 36); y += 40;
+    _detail.frame = CGRectMake(left, y, w, 20); y += 42;
+
+    CGFloat gap = 4, segW = (w - gap * (kExfilLinkSteps - 1)) / kExfilLinkSteps;
+    for (NSInteger i = 0; i < kExfilLinkSteps; i++) {
+        _segments[i].frame = CGRectMake(left + i * (segW + gap), y, segW, 10);
+    }
+    y += 20;
+    _status.frame = CGRectMake(left, y, w - 70, 20);
+    _timer.frame = CGRectMake(left + w - 70, y, 70, 20);
+
+    CGFloat tipY = MIN(y1 - 34, CGRectGetMaxY(b) - safe.bottom - 40);
+    _tip.frame = CGRectMake(left, MAX(y + 40, tipY), w, 18);
+    if (_sweep.superview != nil && _sweep.layer.animationKeys.count == 0) [self startSweep];
+}
+
+- (void) didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window == nil) { [_clock invalidate]; _clock = nil; }
+}
+
+@end
+#endif
+
 @implementation StreamFrameViewController {
     ControllerSupport *_controllerSupport;
     StreamManager *_streamMan;
@@ -2291,6 +2494,9 @@ static const CGFloat kExfilTrayHandle = 28;
     UILabel *_stageLabel;
     UILabel *_tipLabel;
     UIActivityIndicatorView *_spinner;
+#if !TARGET_OS_TV
+    ExfilLinkView *_linkView;
+#endif
     StreamView *_streamView;
     UIScrollView *_scrollView;
     BOOL _userIsInteracting;
@@ -2533,13 +2739,34 @@ static const CGFloat kExfilTrayHandle = 28;
         [self.view addSubview:_streamView];
     }
     
+#if !TARGET_OS_TV
+    // Exfil's own connecting screen replaces Moonlight's spinner and stage text
+    _linkView = [[ExfilLinkView alloc] initWithFrame:self.view.bounds];
+    _linkView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_linkView];
+    [_linkView resetWithTitle:@"Establishing link" detail:[self exfilLinkDetail]];
+    [self addExfilControls];
+#else
     [self.view addSubview:_stageLabel];
     [self.view addSubview:_spinner];
-#if !TARGET_OS_TV
-    [self addExfilControls];
-#endif
     [self.view addSubview:_tipLabel];
+#endif
 }
+
+#if !TARGET_OS_TV
+// "Home network · Native 1348×830": where the stream runs and how sharp it is
+- (NSString*) exfilLinkDetail {
+    NSString* where = [Utils exfilOnCellular] ? @"Cellular" : [Utils exfilAway] ? @"Via Tailscale" : @"Home network";
+    NSString* size = [NSString stringWithFormat:@"%d×%d", self.streamConfig.width, self.streamConfig.height];
+    if ([ExfilExternalDisplay renderHost] != nil) return [NSString stringWithFormat:@"%@ · Display %@", where, size];
+    if ([Utils exfilMirrorPCScreen]) return [NSString stringWithFormat:@"%@ · Mirror %@", where, size];
+    if ([Utils matchScreenEnabled]) {
+        NSString* choice = @[@"720p", @"1080p", @"Native"][[Utils exfilResolutionChoice]];
+        return [NSString stringWithFormat:@"%@ · %@ %@", where, choice, size];
+    }
+    return [NSString stringWithFormat:@"%@ · %@", where, size];
+}
+#endif
 
 - (UIView *)viewForZoomingInScrollView:(UIScrollView *)scrollView {
     return _streamView;
@@ -2822,7 +3049,7 @@ static const CGFloat kExfilTrayHandle = 28;
     UIWindow* window = self.view.window;
     CGSize size = mirror ? [Utils exfilMirrorStreamSize]
         : [Utils matchScreenEnabled] && window != nil
-        ? [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale]
+        ? [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width]
         : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
     _exfilRestartText = mirror ? @"Switching to your PC's screen..." : @"Giving the phone its own screen...";
     [self restartStreamWithSize:size];
@@ -3004,7 +3231,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     UIWindow* window = self.view.window;
     CGSize size = [Utils exfilMirrorPCScreen] ? [Utils exfilMirrorStreamSize]
         : [Utils matchScreenEnabled] && window != nil
-        ? [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale]
+        ? [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width]
         : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
     _exfilRestartText = mode == 2 ? @"Switching to a light stream..." : @"Switching to a balanced stream...";
     [self restartStreamWithSize:size];
@@ -4116,6 +4343,14 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         // the first frame of video.
         self->_stageLabel.hidden = YES;
         self->_tipLabel.hidden = YES;
+#if !TARGET_OS_TV
+        [self->_linkView setStep:5 text:@"Waiting for the first frame"];
+        // If the first frame never reports in, don't leave the screen covered
+        ExfilLinkView* link = self->_linkView;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!link.hidden && link.alpha > 0) [link finish];
+        });
+#endif
         
         [self->_streamView showOnScreenControls];
         
@@ -4245,7 +4480,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         _exfilRestartText = external ? @"Moving the picture to your display..." : @"Moving the picture back to this screen...";
         CGSize size = external ? [ExfilExternalDisplay streamSize]
             : [Utils exfilMirrorPCScreen] ? [Utils exfilMirrorStreamSize]
-            : [Utils matchScreenEnabled] ? [Utils streamSizeForBounds:area scale:window.screen.scale]
+            : [Utils matchScreenEnabled] ? [Utils streamSizeForBounds:area scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width]
             : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
         [self restartStreamWithSize:size];
         return;
@@ -4253,7 +4488,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     if (external) return;   // the phone turning or folding doesn't change the monitor
     CGSize want = [Utils exfilMirrorPCScreen] ? [Utils exfilMirrorStreamSize]
         : [Utils matchScreenEnabled]
-        ? [Utils streamSizeForBounds:area scale:window.screen.scale]
+        ? [Utils streamSizeForBounds:area scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width]
         : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
     CGRect have = _scrollView != nil ? _scrollView.frame : _streamView.frame;
     if ((int)want.width == self.streamConfig.width && (int)want.height == self.streamConfig.height &&
@@ -4280,6 +4515,13 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     self.streamConfig.height = (int)size.height;
 
     CGRect bounds = self.view.bounds;
+#if !TARGET_OS_TV
+    NSString* restartTitle = _exfilRestartText != nil
+        ? [_exfilRestartText stringByReplacingOccurrencesOfString:@"..." withString:@""] : @"Fitting your screen";
+    [_linkView resetWithTitle:restartTitle detail:[self exfilLinkDetail]];
+    [self.view bringSubviewToFront:_linkView];
+    [self exfilBringControlsToFront];
+#endif
     [_stageLabel setText:_exfilRestartText ?: [NSString stringWithFormat:@"Resizing to %d×%d...", (int)size.width, (int)size.height]];
     _exfilRestartText = nil;
     [_stageLabel sizeToFit];
@@ -4431,6 +4673,13 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [self->_stageLabel setText:titleCase];
         [self->_stageLabel sizeToFit];
         self->_stageLabel.center = CGPointMake(self.view.frame.size.width / 2, self->_stageLabel.center.y);
+#if !TARGET_OS_TV
+        NSString* name = [NSString stringWithUTF8String:stageName];
+        if ([name hasSuffix:@"establishment"]) [self->_linkView setStep:4 text:@"Opening the video feed"];
+        else if ([name hasSuffix:@"stream initialization"] && ![name hasPrefix:@"audio"]) [self->_linkView setStep:3 text:@"Securing the channels"];
+        else if ([name hasPrefix:@"audio"] || [name hasPrefix:@"RTSP"]) [self->_linkView setStep:2 text:@"Handshake with your PC"];
+        else [self->_linkView setStep:1 text:@"Locating your PC"];
+#endif
     });
 }
 
@@ -4592,6 +4841,9 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
 - (void) videoContentShown {
     [_spinner stopAnimating];
+#if !TARGET_OS_TV
+    dispatch_async(dispatch_get_main_queue(), ^{ [self->_linkView finish]; });
+#endif
     [self.view setBackgroundColor:[UIColor blackColor]];
 }
 

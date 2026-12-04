@@ -899,7 +899,7 @@ BOOL isCustomResolution(CGSize res) {
 #if !TARGET_OS_TV
 - (CGSize) exfilScreenStreamSize {
     UIWindow* window = self.view.window ?: UIApplication.sharedApplication.windows.firstObject;
-    return [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale];
+    return [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width];
 }
 #endif
 
@@ -1074,6 +1074,8 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSegments:@[@"Phone-shaped", @"Mirror my PC"] selected:[Utils exfilMirrorPCScreen] ? 1 : 0 action:@selector(exfilMirrorChanged:)],
         [self exfilHeading:@"MATCH SCREEN RESOLUTION"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils matchScreenEnabled] ? 1 : 0 action:@selector(exfilMatchScreenChanged:)],
+        [self exfilHeading:@"SHARPNESS"],
+        [self exfilSegments:@[@"720p", @"1080p", @"Native"] selected:[Utils exfilResolutionChoice] action:@selector(exfilResolutionChoiceChanged:)],
         [self exfilHeading:@"ON CELLULAR"],
         [self exfilSegments:@[@"Full", @"Balanced", @"Light"] selected:[Utils exfilCellularMode] action:@selector(exfilCellularChanged:)],
         [self exfilHeading:@"AWAY FROM HOME (OTHER WI-FI)"],
@@ -1252,6 +1254,13 @@ BOOL isCustomResolution(CGSize res) {
     // Mirror leaves the PC's screen alone, so a game being played there doesn't hitch
     [Utils setExfilMirrorPCScreen:[(id)c selectedSegmentIndex] == 1];
     [self updateExfilResolutionRow];
+}
+
+- (void) exfilResolutionChoiceChanged:(UISegmentedControl*)c {
+    // With Match Screen on, the most the picture may be; Native = every pixel of the screen
+    [Utils setExfilResolutionChoice:c.selectedSegmentIndex];
+    [self updateExfilResolutionRow];
+    [self updateBitrate];
 }
 
 - (void) exfilMatchScreenChanged:(UISegmentedControl*)c {

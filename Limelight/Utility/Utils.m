@@ -87,39 +87,52 @@ static NSString* const kMatchScreenKey = @"ExfilMatchScreen";
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kMatchScreenKey];
 }
 
-+ (CGSize) streamSizeForBounds:(CGSize)points scale:(CGFloat)scale {
++ (NSInteger) exfilResolutionChoice {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"ExfilResolutionChoice"];
+    return v == nil ? 2 : MIN(MAX([v integerValue], 0), 2);
+}
++ (void) setExfilResolutionChoice:(NSInteger)choice { [[NSUserDefaults standardUserDefaults] setInteger:choice forKey:@"ExfilResolutionChoice"]; }
+
++ (CGSize) streamSizeForBounds:(CGSize)points scale:(CGFloat)scale portrait:(BOOL)portrait {
     // Encoders need even dimensions
     int width = ((int)lround(points.width * scale)) & ~1;
     int height = ((int)lround(points.height * scale)) & ~1;
 
 #if !TARGET_OS_TV
-    // On cellular or away from home, cap the picture size: fewer pixels to encode, send and decode
+    // The most the picture may be: the chosen resolution, and lower on
+    // cellular or away from home (fewer pixels to encode, send and decode)
+    int capLong = INT_MAX, capShort = INT_MAX;
+    NSInteger choice = [self exfilResolutionChoice];
+    if (choice == 0) { capLong = 1280; capShort = 720; }
+    else if (choice == 1) { capLong = 1920; capShort = 1080; }
     if ([self exfilLightModeActive]) {
-        int capLong = [self exfilLightMode] == 2 ? 1280 : 1920;
-        int capShort = [self exfilLightMode] == 2 ? 720 : 1080;
-        BOOL landscape = width > height;
-        int maxW = landscape ? capLong : capShort, maxH = landscape ? capShort : capLong;
-        if (width > maxW || height > maxH) {
-            double k = MIN((double)maxW / width, (double)maxH / height);
-            width = ((int)(width * k)) & ~1;
-            height = ((int)(height * k)) & ~1;
-        }
+        capLong = MIN(capLong, [self exfilLightMode] == 2 ? 1280 : 1920);
+        capShort = MIN(capShort, [self exfilLightMode] == 2 ? 720 : 1080);
     }
+    BOOL landscape = width > height;
+    int maxW = landscape ? capLong : capShort, maxH = landscape ? capShort : capLong;
 
     // Games are made for 16:9. In landscape, use the largest standard 16:9
     // resolution that fits the screen instead of the screen's own odd shape
     // (the unfolded Duo is ~1.42:1), so the game isn't stretched; the phone
-    // shows thin black bars instead.
-    if (width > height && [self exfilLandscape169]) {
+    // shows thin black bars instead. Upright, the picture above the buttons
+    // keeps the screen's own pixels, one for one, so small text stays sharp.
+    if (landscape && !portrait && [self exfilLandscape169]) {
         static const int sizes[][2] = { {3840, 2160}, {2560, 1440}, {1920, 1080}, {1600, 900}, {1280, 720} };
         for (int i = 0; i < 5; i++) {
-            if (sizes[i][0] <= width && sizes[i][1] <= height) {
+            if (sizes[i][0] <= MIN(width, maxW) && sizes[i][1] <= MIN(height, maxH)) {
                 return CGSizeMake(sizes[i][0], sizes[i][1]);
             }
         }
         // Smaller than 720p: keep 16:9 at whatever fits
         int w = MIN(width, (int)(height * 16 / 9)) & ~1;
         return CGSizeMake(MAX(w, 2), MAX((w * 9 / 16) & ~1, 2));
+    }
+
+    if (width > maxW || height > maxH) {
+        double k = MIN((double)maxW / width, (double)maxH / height);
+        width = ((int)(width * k)) & ~1;
+        height = ((int)(height * k)) & ~1;
     }
 #endif
 
