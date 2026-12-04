@@ -276,7 +276,9 @@ func sysStartDetached(exe string, args ...string) error {
 	return nil
 }
 
-func showWindow(string) bool { return false }
+func runUI(string, bool, *App) bool                 { return false }
+func signalRunningCopy(show, afterUpdate bool) bool { return false }
+func restartArgs() []string                         { return nil }
 
 func fatal(msg string) {
 	fmt.Fprintln(os.Stderr, msg)

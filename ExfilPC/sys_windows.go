@@ -435,10 +435,11 @@ func sysReplaceSelfAndRestart(newExe string) error {
 		return fmt.Errorf("couldn't put the new version in place: %w", err)
 	}
 	_ = os.Remove(newExe)
-	if err := exec.Command(cur, os.Args[1:]...).Start(); err != nil {
+	if err := exec.Command(cur, restartArgs()...).Start(); err != nil {
 		return fmt.Errorf("installed, but couldn't restart. Open Exfil PC again: %w", err)
 	}
 	logLine("updated; restarting")
+	removeTray()
 	os.Exit(0)
 	return nil
 }

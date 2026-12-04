@@ -4,7 +4,7 @@ package main
 // sys_mock.go has a pretend PC used on a Mac to develop and preview the UI.
 // Both files define the same sys* functions (sysService, sysFirewallRules,
 // sysRegistryClearSubkeys, sysRunInstaller, …) plus apolloTransport,
-// showWindow, fatal and isMock.
+// runUI, signalRunningCopy, restartArgs, fatal and isMock.
 
 type GPU struct {
 	Name          string `json:"name"`

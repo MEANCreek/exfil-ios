@@ -91,6 +91,7 @@ SectionEnd
 Section "Uninstall"
   SetShellVarContext all
   nsExec::Exec 'taskkill /f /im "${EXE}"'
+  nsExec::Exec 'schtasks /delete /tn "Exfil PC" /f' ; the "Start with Windows" task Exfil PC made
   Sleep 500
   Delete "$SMPROGRAMS\${APP}.lnk"
   Delete "$DESKTOP\${APP}.lnk"

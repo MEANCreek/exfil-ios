@@ -15,6 +15,8 @@ One program for the gaming PC. It takes a fresh Windows PC to "ready to stream t
 | Repairs the 4:3 / stretched picture | Apollo's FAQ fix: stops Apollo, backs up `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Configuration`, `Connectivity` and `ScaleFactors` to `.reg` files in `%ProgramData%\Exfil PC\backups`, clears their subkeys, starts Apollo again. It also finds and removes per-device "Display Mode Override" sizes that aren't 16:9. |
 | Shows the status | "READY TO STREAM" / "SETUP NEEDED" / "STREAMING", the home and Tailscale addresses, and while a phone plays: device, app, upload Mbps, GPU encoder load, time. |
 
+**Lives in the system tray.** Closing the window keeps Exfil PC running in the tray (so the phone's address lookup and speed test on port 47920 keep working); right-click the icon for Open, Restart Apollo, Start with Windows and Quit. "Start with Windows" is a scheduled task named *Exfil PC* that runs `ExfilPC.exe --tray` at sign-in with admin rights (Windows skips admin apps in the Run key). Exfil PC sets `system_tray = disabled` in `sunshine.conf`, so Apollo's own icon goes away the next time Apollo restarts and only Exfil's shows. Starting Exfil PC again just brings up the running copy's window.
+
 **Set up this PC** runs every needed step in order. The only things left to the person are Windows' own prompts (UAC, the driver prompt), signing in to Tailscale in the browser, and typing the PIN.
 
 ## Install it on a PC

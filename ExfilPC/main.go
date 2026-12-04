@@ -32,7 +32,14 @@ func logLine(s string) {
 
 func main() {
 	browser := flag.Bool("browser", false, "show the UI in the default browser instead of a window")
+	tray := flag.Bool("tray", false, "start in the system tray without opening the window (used at sign-in)")
+	updated := flag.Bool("updated", false, "started by the updater: wait for the old copy to exit")
 	flag.Parse()
+
+	// One copy at a time: a second start just brings up the running one's window
+	if !*browser && signalRunningCopy(!*tray, *updated) {
+		return
+	}
 
 	loadSettings()
 	logLine("Exfil PC " + version + " started")
@@ -48,7 +55,7 @@ func main() {
 	}
 	go func() { _ = http.Serve(ln, srv.handler()) }()
 
-	if *browser || !showWindow(srv.url()) {
+	if *browser || !runUI(srv.url(), *tray, app) {
 		// No WebView2 (or not Windows): use the browser and keep running.
 		fmt.Println("Exfil PC is running at", srv.url())
 		sysOpenURL(srv.url())

@@ -20,6 +20,10 @@ type Settings struct {
 	// PermHandled lists the devices (Apollo UUIDs) Exfil PC already set
 	// permissions for once; it never touches them again.
 	PermHandled []string `json:"permHandled,omitempty"`
+	// NoAutostart turns off "Start with Windows" (in the tray icon's menu).
+	NoAutostart bool `json:"noAutostart,omitempty"`
+	// TrayHintShown: the "still running in the tray" note was shown once.
+	TrayHintShown bool `json:"trayHintShown,omitempty"`
 }
 
 var (
@@ -53,6 +57,16 @@ func saveSettings() error {
 		return err
 	}
 	return os.Rename(tmp, settingsPath())
+}
+
+// setSetting changes settings and saves them.
+func setSetting(change func(*Settings)) {
+	settingsMu.Lock()
+	change(&settings)
+	settingsMu.Unlock()
+	if err := saveSettings(); err != nil {
+		logLine("Couldn't save settings: " + err.Error())
+	}
 }
 
 func getSettings() Settings {

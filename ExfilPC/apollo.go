@@ -149,6 +149,23 @@ func writeApolloConf(set map[string]string) (backup string, err error) {
 	return backup, os.WriteFile(path, []byte(mergeConf(string(old), set)), 0o644)
 }
 
+// hideApolloTray turns off Apollo's own tray icon (Exfil PC's icon stands in
+// for it). Apollo reads this at start, so its icon goes away the next time
+// Apollo restarts. Only touches an existing sunshine.conf.
+func hideApolloTray() {
+	if _, err := os.Stat(apolloConfPath()); err != nil {
+		return
+	}
+	if readApolloConf()["system_tray"] == "disabled" {
+		return
+	}
+	if _, err := writeApolloConf(map[string]string{"system_tray": "disabled"}); err != nil {
+		logLine("Couldn't turn off Apollo's tray icon: " + err.Error())
+		return
+	}
+	logLine("Turned off Apollo's tray icon (Exfil PC's icon replaces it after Apollo restarts)")
+}
+
 // ---------------------------------------------------------------- tuning
 
 type Profile struct {
