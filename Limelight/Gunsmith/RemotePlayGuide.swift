@@ -295,7 +295,7 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
             part("ON YOUR PC", symbol: "desktopcomputer") {
                 step(1, "Open the installer", "Open Downloads and double-click ExfilPC-Setup.exe.")
                 step(2, "Get past the blue warning",
-                     "If Windows says \"Windows protected your PC\", click More info → Run anyway. Exfil PC is safe; it just isn't signed by a big company.")
+                     "If Windows says \"Windows protected your PC\", click More info → Run anyway. Windows shows this for apps that aren't code-signed yet.")
                 step(3, "Say Yes", "When Windows asks \"Do you want to allow this app to make changes?\", click Yes.")
                 step(4, "Next, then Finish", "Exfil PC installs to Program Files and opens. It's in the Start menu from then on.")
             }
