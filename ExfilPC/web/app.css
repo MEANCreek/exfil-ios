@@ -1,4 +1,4 @@
-/* Exfil's palette, from the iOS app (GunsmithViews.swift: GS.khaki, bone, flare, bad, ink) */
+/* Exfil's palette, from the iOS app (ExfilUI/ExfilStyle.swift: GS.khaki, bone, flare, bad, ink) */
 :root {
   --khaki: #c4b585;
   --bone: #d6ccab;

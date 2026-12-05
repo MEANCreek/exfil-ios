@@ -9,6 +9,7 @@
 
 import SwiftUI
 import UIKit
+import Combine
 
 /// Posted when the walkthrough's "Add my PC" button is tapped; the PC list shows its Add PC prompt.
 let ExfilShowAddPCNotification = Notification.Name("ExfilShowAddPC")

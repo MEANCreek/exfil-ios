@@ -1019,16 +1019,10 @@ static NSMutableSet* hostList;
     [_settingsButton setTarget:self.revealViewController];
     [_settingsButton setAction:@selector(revealToggle:)];
 
-    // Exfil: Gunsmith button (works without connecting to a PC)
-    UIBarButtonItem* gunsmith = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"wrench.and.screwdriver.fill"]
-                                                                 style:UIBarButtonItemStylePlain
-                                                                target:self
-                                                                action:@selector(openGunsmith)];
-    gunsmith.accessibilityLabel = @"Gunsmith";
-    gunsmith.tintColor = [Utils exfilKhaki];
-    NSMutableArray* rightItems = [self.navigationItem.rightBarButtonItems mutableCopy] ?: [NSMutableArray array];
-    [rightItems addObject:gunsmith];
-    self.navigationItem.rightBarButtonItems = rightItems;
+    // Exfil: the Gunsmith was removed; delete what it saved on this device
+    NSFileManager* fm = NSFileManager.defaultManager;
+    [fm removeItemAtURL:[[fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"exfil-builds.json"] error:nil];
+    [fm removeItemAtURL:[[fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"exfil-gunsmith-catalog-v2.json"] error:nil];
     // Exfil: plain stencilled bar buttons, without iOS's rounded glass behind them
     if (@available(iOS 26.0, *)) {
         NSMutableArray* items = [NSMutableArray arrayWithArray:self.navigationItem.leftBarButtonItems ?: @[]];
@@ -1586,12 +1580,6 @@ static NSMutableSet* hostList;
     if (reveal != nil && screenWidth > 0) {
         reveal.rearViewRevealWidth = MIN(510, screenWidth - 64);
     }
-}
-#endif
-
-#if !TARGET_OS_TV
-- (void)openGunsmith {
-    [self presentViewController:[GunsmithLauncher makeViewController] animated:YES completion:nil];
 }
 #endif
 

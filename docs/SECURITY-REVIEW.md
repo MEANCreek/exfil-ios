@@ -50,7 +50,7 @@ Nothing found lets a stranger reach your PC or your data, and no personal info i
 
 ## iOS app
 
-- No analytics, tracking or third-party SDKs. The privacy manifest declares no collected data. Network traffic goes only to the user's own PC, tarkov.dev (Gunsmith) and Moonlight's test servers (connection test).
+- No analytics, tracking or third-party SDKs. The privacy manifest declares no collected data. Network traffic goes only to the user's own PC and Moonlight's test servers (connection test).
 - After pairing, PC HTTPS calls (including clipboard) are pinned to the PC's certificate.
 - The `/exfil/info` address import is plain HTTP, but a spoofed answer can only point the app at an address whose certificate won't match. Worst case is a failed connection.
 - Clipboard is sent and read only when the user taps it. No URL schemes, no file sharing.

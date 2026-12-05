@@ -13,11 +13,9 @@
 		E7F11A0000000000000000B2 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = E7F11A0000000000000000B1 /* PrivacyInfo.xcprivacy */; };
 		E7F11A0000000000000000A3 /* ExfilGamepad.m in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A0000000000000000A2 /* ExfilGamepad.m */; };
 		E7F11A0000000000000000A4 /* ExfilGamepad.m in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A0000000000000000A2 /* ExfilGamepad.m */; };
-		E7F11A000000000000000100 /* GunsmithData.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A000000000000000000 /* GunsmithData.swift */; };
-		E7F11A000000000000000101 /* GunsmithBuild.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A000000000000000001 /* GunsmithBuild.swift */; };
 		E7F11A000000000000000103 /* RemotePlayGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A000000000000000003 /* RemotePlayGuide.swift */; };
 		E7F11A000000000000000104 /* SpeedTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A000000000000000004 /* SpeedTest.swift */; };
-		E7F11A000000000000000102 /* GunsmithViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A000000000000000002 /* GunsmithViews.swift */; };
+		E7F11A000000000000000102 /* ExfilStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A000000000000000002 /* ExfilStyle.swift */; };
 		693B3A9B218638CD00982F7B /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = 693B3A9A218638CD00982F7B /* Settings.bundle */; };
 		98181BE92791277400E43572 /* libSDL2.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 98181BE82791275D00E43572 /* libSDL2.a */; };
 		98181BEB2791278F00E43572 /* libSDL2.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 98181BEA2791278300E43572 /* libSDL2.a */; };
@@ -186,11 +184,9 @@
 		E7F11A0000000000000000C5 /* Rajdhani-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = Rajdhani-OFL.txt; sourceTree = "<group>"; };
 		E7F11A0000000000000000A1 /* ExfilGamepad.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ExfilGamepad.h; sourceTree = "<group>"; };
 		E7F11A0000000000000000A2 /* ExfilGamepad.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ExfilGamepad.m; sourceTree = "<group>"; };
-		E7F11A000000000000000000 /* GunsmithData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GunsmithData.swift; sourceTree = "<group>"; };
-		E7F11A000000000000000001 /* GunsmithBuild.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GunsmithBuild.swift; sourceTree = "<group>"; };
 		E7F11A000000000000000003 /* RemotePlayGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePlayGuide.swift; sourceTree = "<group>"; };
 		E7F11A000000000000000004 /* SpeedTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeedTest.swift; sourceTree = "<group>"; };
-		E7F11A000000000000000002 /* GunsmithViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GunsmithViews.swift; sourceTree = "<group>"; };
+		E7F11A000000000000000002 /* ExfilStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExfilStyle.swift; sourceTree = "<group>"; };
 		566E9D2B2770B23A00EF7BFE /* Moonlight v1.7.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "Moonlight v1.7.xcdatamodel"; sourceTree = "<group>"; };
 		693B3A9A218638CD00982F7B /* Settings.bundle */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.plug-in"; path = Settings.bundle; sourceTree = "<group>"; };
 		9803CCAB254F9EAF00EE185E /* ConnectionCallbacks.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ConnectionCallbacks.h; sourceTree = "<group>"; };
@@ -397,16 +393,14 @@
 			path = Fonts;
 			sourceTree = "<group>";
 		};
-		E7F11A000000000000000200 /* Gunsmith */ = {
+		E7F11A000000000000000200 /* ExfilUI */ = {
 			isa = PBXGroup;
 			children = (
-				E7F11A000000000000000000 /* GunsmithData.swift */,
-				E7F11A000000000000000001 /* GunsmithBuild.swift */,
-				E7F11A000000000000000002 /* GunsmithViews.swift */,
+				E7F11A000000000000000002 /* ExfilStyle.swift */,
 				E7F11A000000000000000003 /* RemotePlayGuide.swift */,
 				E7F11A000000000000000004 /* SpeedTest.swift */,
 			);
-			path = Gunsmith;
+			path = ExfilUI;
 			sourceTree = "<group>";
 		};
 		9896219423D15C2900211983 /* X1Kit */ = {
@@ -496,7 +490,7 @@
 				FB89461519F646E200339C8A /* Stream */,
 				FB89461E19F646E200339C8A /* Utility */,
 				FB89462319F646E200339C8A /* ViewControllers */,
-				E7F11A000000000000000200 /* Gunsmith */,
+				E7F11A000000000000000200 /* ExfilUI */,
 				E7F11A0000000000000000C7 /* Fonts */,
 				FBD3495F1A004453002D2A60 /* Database */,
 				FB290CFA19B2C406004C83CF /* Supporting Files */,
@@ -939,9 +933,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				E7F11A000000000000000100 /* GunsmithData.swift in Sources */,
-				E7F11A000000000000000101 /* GunsmithBuild.swift in Sources */,
-				E7F11A000000000000000102 /* GunsmithViews.swift in Sources */,
+				E7F11A000000000000000102 /* ExfilStyle.swift in Sources */,
 				E7F11A000000000000000103 /* RemotePlayGuide.swift in Sources */,
 				E7F11A000000000000000104 /* SpeedTest.swift in Sources */,
 				FB290D0719B2C406004C83CF /* Limelight.xcdatamodeld in Sources */,
