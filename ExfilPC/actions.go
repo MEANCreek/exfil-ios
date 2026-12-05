@@ -349,6 +349,7 @@ func doInstallSelf(logf func(string, ...any)) error {
 		return err
 	}
 	logf("Installed to %s and added to the Start menu as Exfil PC", dst)
+	logf("Quit this copy and open Exfil PC from the Start menu: only the installed copy starts with Windows.")
 	return nil
 }
 

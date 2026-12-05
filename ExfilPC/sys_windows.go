@@ -356,6 +356,13 @@ $b=(Get-NetAdapterStatistics -ErrorAction SilentlyContinue | Measure-Object Sent
 	return c
 }
 
+// sysInProgramFiles says whether this exe sits under Program Files, which only
+// administrators can change.
+func sysInProgramFiles() bool {
+	dir := strings.ToLower(filepath.Clean(sysProgramFiles())) + `\`
+	return strings.HasPrefix(strings.ToLower(filepath.Clean(sysExePath())), dir)
+}
+
 // sysInstallSelf copies this exe into Program Files and adds a Start menu shortcut.
 func sysInstallSelf() (string, error) {
 	src := sysExePath()

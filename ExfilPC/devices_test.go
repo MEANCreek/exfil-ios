@@ -7,7 +7,7 @@ import (
 
 func TestPermAllMatchesApollo(t *testing.T) {
 	// crypto.h: inputs = 0x1F << 8, operations = 0x1F << 16, actions = 0x7 << 24
-	if want := uint32(0x1F<<8 | 0x1F<<16 | 0x7<<24); apolloPermAll != want {
+	if want := uint32(0x1F<<8 | 0x3<<16 | 0x7<<24); apolloPermAll != want {
 		t.Fatalf("got %#x want %#x", apolloPermAll, want)
 	}
 }

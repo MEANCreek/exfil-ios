@@ -41,8 +41,8 @@ final class RemotePlayGuideLauncher: NSObject {
 
 private enum Links {
     static let tailscaleAppStore = URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!
-    static let exfilPC = "https://github.com/MEANCreek/exfil-pc/releases/latest/download/ExfilPC.zip"
-    static let exfilPCShort = "github.com/MEANCreek/exfil-pc/releases/latest"
+    static let exfilPC = "https://meancreek.github.io/exfil-pc/"
+    static let exfilPCShort = "meancreek.github.io/exfil-pc"
 }
 
 /// Whether Tailscale's VPN is up on this device: a tunnel interface with a
@@ -279,11 +279,11 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: 2).fill(Color.black.opacity(0.5)))
                         .overlay(RoundedRectangle(cornerRadius: 2).stroke(GS.line, lineWidth: 1))
-                    Text("Then click ExfilPC.zip under Assets.")
+                    Text("Then click Download for Windows.")
                         .font(GS.body(15))
                         .foregroundStyle(GS.bone.opacity(0.65))
                 }
-                step(3, "Download ExfilPC.zip",
+                step(3, "Download ExfilPC-Setup.exe",
                      "It's saved to your Downloads folder. If the browser warns about it, choose Keep.")
             }
         }
@@ -293,15 +293,13 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
         VStack(alignment: .leading, spacing: 22) {
             title("RUN IT", "Windows is cautious with new programs, so this takes a few clicks.")
             part("ON YOUR PC", symbol: "desktopcomputer") {
-                step(1, "Unzip it", "Open Downloads, right-click ExfilPC.zip → Extract All → Extract.")
-                step(2, "Run as administrator",
-                     "In the folder that opens, right-click ExfilPC.exe → Run as administrator. It needs this to install programs.")
-                step(3, "Get past the blue warning",
+                step(1, "Open the installer", "Open Downloads and double-click ExfilPC-Setup.exe.")
+                step(2, "Get past the blue warning",
                      "If Windows says \"Windows protected your PC\", click More info → Run anyway. Exfil PC is safe; it just isn't signed by a big company.")
-                step(4, "Say Yes", "When Windows asks \"Do you want to allow this app to make changes?\", click Yes.")
+                step(3, "Say Yes", "When Windows asks \"Do you want to allow this app to make changes?\", click Yes.")
+                step(4, "Next, then Finish", "Exfil PC installs to Program Files and opens. It's in the Start menu from then on.")
             }
             part("GOOD TO KNOW", symbol: "lightbulb") {
-                tip("Want it in the Start menu? Click Install Exfil PC on this PC at the top right of Exfil PC.")
                 tip("Exfil PC keeps itself up to date.")
             }
         }

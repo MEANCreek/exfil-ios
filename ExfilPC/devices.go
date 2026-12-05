@@ -12,11 +12,12 @@ import (
 	"slices"
 )
 
-// apolloPermAll is crypto::PERM::_all in Apollo's src/crypto.h: every input
-// (controller, touch, pen, mouse, keyboard), every operation (clipboard both
-// ways, file upload and download, server commands) and every action (list,
-// view, launch).
-const apolloPermAll uint32 = 0x071F1F00
+// apolloPermAll is what Exfil needs, from crypto::PERM in Apollo's src/crypto.h:
+// every input (controller, touch, pen, mouse, keyboard 0x1F00), the clipboard
+// both ways (0x30000) and every action (list, view, launch 0x7000000). It
+// leaves out file upload and download (0xC0000) and server commands
+// (0x100000), which Exfil doesn't use; Apollo's page can still grant them.
+const apolloPermAll uint32 = 0x07031F00
 
 // permPlan decides, for devices seen for the first time, which to grant.
 // handled is the list of devices already dealt with; the result is the new

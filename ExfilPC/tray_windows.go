@@ -12,6 +12,7 @@ package main
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -413,6 +414,13 @@ func restartArgs() []string {
 // tray at sign-in. A task, not the Run key, because Exfil PC runs as admin
 // and Windows skips admin apps in the Run key. It also runs on battery.
 func setAutostart(on bool) error {
+	if on && !sysInProgramFiles() {
+		// The task runs with admin rights at every sign-in. From a folder the
+		// user can write to (Downloads), any program could swap the exe and get
+		// admin silently, so only an installed copy may start with Windows.
+		_ = setAutostart(false)
+		return errors.New("only an installed copy can start with Windows: use ExfilPC-Setup.exe")
+	}
 	if !on {
 		out, err := sysRun("schtasks", "/delete", "/tn", taskName, "/f")
 		if err != nil && !strings.Contains(strings.ToLower(out), "cannot find") {
