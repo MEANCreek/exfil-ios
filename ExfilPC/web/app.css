@@ -210,7 +210,7 @@ h3 { margin: 18px 0 8px; font-size: 12px; letter-spacing: 2.5px; color: var(--kh
 
 /* ---------- modal & toast */
 .modal { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; background: rgba(0,0,0,.6); padding: 16px; }
-.modal[hidden], .job[hidden], .toast[hidden] { display: none; }
+[hidden] { display: none !important; }
 .dialog { width: min(480px, 100%); border: 1px solid var(--khaki); border-radius: 16px; padding: 20px; background: #15160f; }
 .dialog p { color: var(--bone); margin: 0 0 12px; }
 .dialog-buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }

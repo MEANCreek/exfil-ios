@@ -240,7 +240,7 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
             }
             part("WHAT WE'LL DO", symbol: "map") {
                 step(1, "Download Exfil PC", "A small program for your PC that sets everything up there for you.")
-                step(2, "Run it", "Open it as administrator.")
+                step(2, "Run it", "Install it, then open it.")
                 step(3, "Set up the PC", "One button installs the streaming software and Tailscale.")
                 step(4, "Tailscale on your \(device)", "So Exfil can reach the PC from anywhere.")
                 step(5, "Add and pair your PC", "Type its address, then a 4-digit PIN.")
