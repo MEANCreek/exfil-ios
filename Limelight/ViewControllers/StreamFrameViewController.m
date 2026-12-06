@@ -1,0 +1,5233 @@
+//
+//  StreamFrameViewController.m
+//  Moonlight
+//
+//  Created by Diego Waxemberg on 1/18/14.
+//  Copyright (c) 2015 Moonlight Stream. All rights reserved.
+//
+
+#import "StreamFrameViewController.h"
+#import "MainFrameViewController.h"
+#import "VideoDecoderRenderer.h"
+#import "StreamManager.h"
+#import "HttpManager.h"
+#import "ControllerSupport.h"
+#import "ExfilGamepad.h"
+#import "DataManager.h"
+#import "Utils.h"
+
+#if !TARGET_OS_TV
+#include <Limelight.h>
+// On-screen combat controls for the unfolded, landscape screen: a floating
+// WASD joystick on the left (push fully forward to sprint), a look area on
+// the right, FIRE and ADS (held mouse buttons) plus jump, crouch, reload
+// and interact. Every held key and button is released when it goes away.
+@interface ExfilCombatOverlay : UIView
+@property (nonatomic, copy) void (^onInventory)(void);   // TAB tapped
+@property (nonatomic, copy) void (^onBind)(NSInteger role, NSString* name, CGRect frame); // hold a small button
+- (void) reloadBindingLabels;
+@property (nonatomic, copy) void (^onEditDone)(void);      // layout editing finished
+@property (nonatomic, copy) void (^onAddButton)(void);     // "+ ADD" in the editor
+- (void) reloadCustomButtons;
+- (void) selectRoleForEditing:(NSInteger)role;
+- (CGRect) viewFrameForRole:(NSInteger)role;
+- (void) setEditingLayout:(BOOL)editing;
+- (void) releaseAll;
+- (CGRect) tabButtonFrame;                                // in the overlay's coordinates
+@end
+
+@interface ExfilPortraitTray : UIView
+@property (nonatomic, weak) UIViewController* host;
+@property (nonatomic, copy) void (^onToast)(NSString* text);
+@property (nonatomic, copy) void (^onDragHeight)(CGFloat height);  // while dragging the bar
+@property (nonatomic, copy) void (^onDragEnded)(CGFloat height);
+@property (nonatomic) CGFloat bottomInset;                         // home-indicator space under the buttons
+@property (nonatomic) CGFloat scrollSlotWidth;                     // room kept right of the trackpad for the scroll strip
+@property (nonatomic, readonly) CGRect scrollSlot;                 // where it goes, in the tray's coordinates (empty: none)
+@property (nonatomic) BOOL padMode;                                // full-screen keybind pad: big keys, no trackpad or resize bar
+@property (nonatomic) CGFloat topReserve;                          // room under the resize bar kept for the control bar
+- (void) reloadButtons;
+- (void) releaseAll;
+@end
+
+// Exfil: the phone's screen while the picture is on a plugged-in monitor. Pick how
+// the phone plays: a big trackpad, a keybind pad of your keys, or the combat controller.
+@interface ExfilExternalPad : UIView
+@property (nonatomic, copy) void (^onMode)(NSInteger mode);       // 0 trackpad, 1 keybind pad, 2 controller
+@property (nonatomic, readonly) ExfilPortraitTray* keybindPad;
+@property (nonatomic) NSInteger mode;
+@property (nonatomic) BOOL needsSideways;                          // controller chosen while upright
+@property (nonatomic) UIEdgeInsets contentInsets;                  // room for the dock and monitor
+- (instancetype) initWithHost:(UIViewController*)host toast:(void (^)(NSString* text))toast;
+- (void) releaseAll;
+@end
+
+@interface ExfilScrollStrip : UIView
+@property (nonatomic, copy) void (^onInteraction)(void);
+@property (nonatomic, readonly) BOOL isTracking;
+@end
+#endif
+
+
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <Limelight.h>
+
+#if TARGET_OS_TV
+#import <AVFoundation/AVDisplayCriteria.h>
+#import <AVKit/AVDisplayManager.h>
+#import <AVKit/UIWindow.h>
+#endif
+
+@interface AVDisplayCriteria()
+@property(readonly) int videoDynamicRange;
+@property(readonly, nonatomic) float refreshRate;
+- (id)initWithRefreshRate:(float)arg1 videoDynamicRange:(int)arg2;
+@end
+
+#if !TARGET_OS_TV
+#pragma mark - Exfil glass and scroll strip
+
+static UIImageSymbolConfiguration* ExfilSymbolConfig(CGFloat size) {
+    return [UIImageSymbolConfiguration configurationWithPointSize:size weight:UIImageSymbolWeightMedium];
+}
+
+/// A soft light falling on the top edge of the glass
+@interface ExfilSheenView : UIView
+@end
+@implementation ExfilSheenView
++ (Class) layerClass { return [CAGradientLayer class]; }
+- (instancetype) initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        CAGradientLayer* g = (CAGradientLayer*)self.layer;
+        g.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.10].CGColor,
+                     (id)[UIColor colorWithWhite:1 alpha:0.02].CGColor,
+                     (id)[UIColor colorWithWhite:0 alpha:0.10].CGColor];
+        g.locations = @[@0, @0.45, @1];
+        self.userInteractionEnabled = NO;
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    }
+    return self;
+}
+@end
+
+/// A label with room around its text (for the toast capsule)
+@interface ExfilPaddedLabel : UILabel
+@end
+@implementation ExfilPaddedLabel
+- (CGSize) intrinsicContentSize {
+    CGSize size = [super intrinsicContentSize];
+    return CGSizeMake(size.width + 44, size.height);
+}
+@end
+
+/// Flat, near-square dark panel with corner brackets (dock, scroll strip, monitor)
+@interface ExfilPanelEffectView : UIVisualEffectView
+@end
+@implementation ExfilPanelEffectView
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    [Utils layoutExfilBrackets:self];
+}
+@end
+
+static UIVisualEffectView* ExfilPanelView(void) {
+    ExfilPanelEffectView* view = [[ExfilPanelEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+    view.contentView.backgroundColor = [UIColor colorWithRed:0.06 green:0.06 blue:0.052 alpha:0.72];
+    view.layer.cornerRadius = [Utils exfilCorner];
+    view.layer.cornerCurve = kCACornerCurveCircular;
+    view.layer.borderWidth = 1;
+    view.layer.borderColor = [Utils exfilLineColor].CGColor;
+    view.clipsToBounds = YES;
+    view.translatesAutoresizingMaskIntoConstraints = NO;
+    return view;
+}
+
+// Liquid Glass where available, frosted blur otherwise, tinted olive
+static UIVisualEffectView* ExfilGlassView(CGFloat cornerRadius) {
+    UIVisualEffect* effect;
+    if (@available(iOS 26.0, *)) {
+        UIGlassEffect* glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
+        glass.tintColor = [UIColor colorWithRed:0.10 green:0.11 blue:0.08 alpha:0.55];
+        glass.interactive = YES;
+        effect = glass;
+    } else {
+        effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
+    }
+    UIVisualEffectView* view = [[UIVisualEffectView alloc] initWithEffect:effect];
+    view.layer.cornerRadius = cornerRadius;
+    view.layer.cornerCurve = kCACornerCurveContinuous;
+    view.layer.borderWidth = 0.75;
+    view.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.28].CGColor;
+    view.clipsToBounds = YES;
+    view.translatesAutoresizingMaskIntoConstraints = NO;
+    [view.contentView addSubview:[[ExfilSheenView alloc] initWithFrame:view.contentView.bounds]];
+    return view;
+}
+
+static const double kExfilScrollSpeeds[] = { 0.5, 1.0, 2.0, 3.0 };
+static NSString* const kExfilScrollSpeedNames[] = { @"½×", @"1×", @"2×", @"3×" };
+
+// A joystick-style scroll strip: drag the thumb up or down and the PC
+// scrolls continuously, faster the further you push it; let go and it
+// springs back. Tap the speed badge to cycle ½× / 1× / 2× / 3×.
+
+#pragma mark - Exfil combat overlay
+
+static const short kVK_W = 0x57, kVK_A = 0x41, kVK_S = 0x53, kVK_D = 0x44;
+static const short kVK_SHIFT = 0xA0;
+
+typedef NS_ENUM(NSInteger, ExfilCombatRole) {
+    ExfilRoleNone, ExfilRoleStick, ExfilRoleLook, ExfilRoleFire, ExfilRoleFireLeft, ExfilRoleAds,
+    ExfilRoleJump, ExfilRoleCrouch, ExfilRoleReload, ExfilRoleInteract, ExfilRoleTab,
+    ExfilRoleScope, ExfilRoleMode,
+};
+
+#pragma mark - Exfil combat key bindings
+//
+// The small combat buttons can be bound to a key (optionally with Alt, Ctrl
+// or Shift), the mouse wheel or the middle mouse button. Stored as
+// {"type": "key"|"wheelUp"|"wheelDown"|"mmb", "vk": int, "mods": int}.
+
+// Custom buttons you add yourself: [{"id", "label", "binding"}], roles from 100 up
+static const NSInteger kExfilCustomRoleBase = 100;
+static NSString* const kExfilCustomKey = @"ExfilCustomButtons";
+
+static NSArray<NSDictionary*>* ExfilCustomButtons(void) {
+    return [[NSUserDefaults standardUserDefaults] arrayForKey:kExfilCustomKey] ?: @[];
+}
+
+static void ExfilSaveCustomButtons(NSArray<NSDictionary*>* list) {
+    [[NSUserDefaults standardUserDefaults] setObject:list forKey:kExfilCustomKey];
+}
+
+static NSDictionary* ExfilCustomForRole(NSInteger role) {
+    NSArray* list = ExfilCustomButtons();
+    NSInteger i = role - kExfilCustomRoleBase;
+    return (role >= kExfilCustomRoleBase && i < (NSInteger)list.count) ? list[i] : nil;
+}
+
+static BOOL ExfilRoleIsBindable(NSInteger role) {
+    return role == ExfilRoleJump || role == ExfilRoleCrouch || role == ExfilRoleReload ||
+           role == ExfilRoleInteract || role == ExfilRoleScope || role == ExfilRoleMode ||
+           role >= kExfilCustomRoleBase;
+}
+
+static NSString* ExfilRoleName(NSInteger role) {
+    if (role >= kExfilCustomRoleBase) return [ExfilCustomForRole(role)[@"label"] uppercaseString] ?: @"BUTTON";
+    switch (role) {
+        case ExfilRoleJump: return @"JUMP";
+        case ExfilRoleCrouch: return @"CROUCH";
+        case ExfilRoleReload: return @"RELOAD";
+        case ExfilRoleInteract: return @"INTERACT";
+        case ExfilRoleScope: return @"SCOPE";
+        case ExfilRoleMode: return @"FIRE MODE";
+        default: return @"";
+    }
+}
+
+static NSDictionary* ExfilDefaultBinding(NSInteger role) {
+    switch (role) {
+        case ExfilRoleJump: return @{ @"type": @"key", @"vk": @0x20, @"mods": @0 };
+        case ExfilRoleCrouch: return @{ @"type": @"key", @"vk": @0x43, @"mods": @0 };
+        case ExfilRoleReload: return @{ @"type": @"key", @"vk": @0x52, @"mods": @0 };
+        case ExfilRoleInteract: return @{ @"type": @"key", @"vk": @0x46, @"mods": @0 };
+        case ExfilRoleMode: return @{ @"type": @"key", @"vk": @0x42, @"mods": @0 };
+        default: return nil; // SCOPE starts unassigned: Tarkov setups differ
+    }
+}
+
+static NSString* ExfilLayoutName(NSInteger role) {
+    if (role >= kExfilCustomRoleBase) return [@"CUSTOM-" stringByAppendingString:ExfilCustomForRole(role)[@"id"] ?: @"?"];
+    switch (role) {
+        case ExfilRoleStick: return @"STICK";
+        case ExfilRoleFire: return @"FIRE";
+        case ExfilRoleFireLeft: return @"FIRE_LEFT";
+        case ExfilRoleAds: return @"ADS";
+        case ExfilRoleTab: return @"TAB";
+        default: return ExfilRoleName(role);
+    }
+}
+
+static NSString* const kExfilLayoutKey = @"ExfilCombatLayout";
+
+static NSString* ExfilBindingKey(NSInteger role) { return [NSString stringWithFormat:@"ExfilBind-%@", ExfilRoleName(role)]; }
+
+static NSDictionary* ExfilBinding(NSInteger role) {
+    if (role >= kExfilCustomRoleBase) return ExfilCustomForRole(role)[@"binding"];
+    NSDictionary* saved = [[NSUserDefaults standardUserDefaults] dictionaryForKey:ExfilBindingKey(role)];
+    return saved ?: ExfilDefaultBinding(role);
+}
+
+static void ExfilSetBinding(NSInteger role, NSDictionary* binding) {
+    if (role >= kExfilCustomRoleBase) {
+        NSMutableArray* list = [ExfilCustomButtons() mutableCopy];
+        NSInteger i = role - kExfilCustomRoleBase;
+        if (i >= (NSInteger)list.count) return;
+        NSMutableDictionary* item = [list[i] mutableCopy];
+        if (binding) item[@"binding"] = binding; else [item removeObjectForKey:@"binding"];
+        list[i] = item;
+        ExfilSaveCustomButtons(list);
+        return;
+    }
+    if (binding) [[NSUserDefaults standardUserDefaults] setObject:binding forKey:ExfilBindingKey(role)];
+    else [[NSUserDefaults standardUserDefaults] removeObjectForKey:ExfilBindingKey(role)];
+}
+
+static void ExfilPerformBinding(NSDictionary* b) {
+    if (b == nil) return;
+    NSString* type = b[@"type"];
+    if ([type isEqualToString:@"wheelUp"]) { LiSendHighResScrollEvent(120); return; }
+    if ([type isEqualToString:@"wheelDown"]) { LiSendHighResScrollEvent(-120); return; }
+    if ([type isEqualToString:@"mmb"]) {
+        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_MIDDLE);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_MIDDLE);
+        });
+        return;
+    }
+    short vk = [b[@"vk"] shortValue];
+    char mods = (char)[b[@"mods"] intValue];
+    // Hold the modifiers around the key, like a real key combination
+    if (mods & MODIFIER_ALT) LiSendKeyboardEvent(0xA4, KEY_ACTION_DOWN, 0);
+    if (mods & MODIFIER_CTRL) LiSendKeyboardEvent(0xA2, KEY_ACTION_DOWN, 0);
+    if (mods & MODIFIER_SHIFT) LiSendKeyboardEvent(0xA0, KEY_ACTION_DOWN, 0);
+    LiSendKeyboardEvent(vk, KEY_ACTION_DOWN, mods);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        LiSendKeyboardEvent(vk, KEY_ACTION_UP, mods);
+        if (mods & MODIFIER_SHIFT) LiSendKeyboardEvent(0xA0, KEY_ACTION_UP, 0);
+        if (mods & MODIFIER_CTRL) LiSendKeyboardEvent(0xA2, KEY_ACTION_UP, 0);
+        if (mods & MODIFIER_ALT) LiSendKeyboardEvent(0xA4, KEY_ACTION_UP, 0);
+    });
+}
+
+@implementation ExfilCombatOverlay {
+    UIView* _stickBase;
+    UIView* _stickKnob;
+    NSMutableDictionary<NSNumber*, UIView*>* _buttons;   // role -> button view
+    NSMapTable<UITouch*, NSNumber*>* _roles;       // live touch -> role
+    NSMapTable<UITouch*, NSValue*>* _lastPoint;    // for look deltas
+    CGPoint _stickCenter;
+    NSMutableSet<NSNumber*>* _keysDown;
+    BOOL _sprinting;
+    CGPoint _lookRemainder;
+    NSInteger _fireCount;                          // fingers holding either FIRE button
+    BOOL _adsLatched;                              // ADS locked on by a quick tap
+    NSMapTable<UITouch*, NSNumber*>* _startTime;
+    NSMapTable<UITouch*, NSValue*>* _startPoint;
+    UIImageView* _adsLock;
+    NSMapTable<UITouch*, NSTimer*>* _holdTimers;   // hold a small button to rebind it
+    NSHashTable<UITouch*>* _consumed;              // touches that opened the rebind picker
+
+    // Custom layout: role name -> {x, y (fractions of the screen), s (size scale)}
+    NSMutableDictionary<NSString*, NSDictionary*>* _layout;
+    NSMutableDictionary<NSNumber*, NSNumber*>* _baseRadius;
+    UIButton* _keyButton;
+    UIButton* _deleteButton;
+    CGFloat _stickRadius;
+    BOOL _editing;
+    NSInteger _selected;                           // control being edited (ExfilRoleNone if none)
+    UITouch* _editTouch;
+    CGPoint _dragOffset;
+    UIView* _editBar;
+    UISlider* _sizeSlider;
+    UILabel* _editHint;
+}
+
+static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by the layout)
+
+- (instancetype) initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    self.multipleTouchEnabled = YES;
+    self.backgroundColor = [UIColor clearColor];
+    _roles = [NSMapTable strongToStrongObjectsMapTable];
+    _lastPoint = [NSMapTable strongToStrongObjectsMapTable];
+    _keysDown = [NSMutableSet set];
+    _startTime = [NSMapTable strongToStrongObjectsMapTable];
+    _startPoint = [NSMapTable strongToStrongObjectsMapTable];
+    _holdTimers = [NSMapTable strongToStrongObjectsMapTable];
+    _consumed = [NSHashTable hashTableWithOptions:NSPointerFunctionsStrongMemory];
+    _layout = [([[NSUserDefaults standardUserDefaults] dictionaryForKey:kExfilLayoutKey] ?: @{}) mutableCopy];
+    _stickRadius = kStickRadius;
+    _selected = ExfilRoleNone;
+
+    _stickBase = ExfilGlassView(kStickRadius);
+    _stickBase.translatesAutoresizingMaskIntoConstraints = YES;
+    _stickBase.userInteractionEnabled = NO;
+    _stickBase.bounds = CGRectMake(0, 0, kStickRadius * 2, kStickRadius * 2);
+    [self addSubview:_stickBase];
+    _stickKnob = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 62, 62)];
+    _stickKnob.backgroundColor = [Utils exfilKhaki];
+    _stickKnob.layer.cornerRadius = 31;
+    _stickKnob.userInteractionEnabled = NO;
+    _stickKnob.layer.shadowColor = UIColor.blackColor.CGColor;
+    _stickKnob.layer.shadowOpacity = 0.45;
+    _stickKnob.layer.shadowRadius = 10;
+    _stickKnob.layer.shadowOffset = CGSizeMake(0, 4);
+    _stickKnob.layer.borderWidth = 1;
+    _stickKnob.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.35].CGColor;
+    [self addSubview:_stickKnob];
+
+    _buttons = [@{
+        @(ExfilRoleFire):     [self buttonWithTitle:@"FIRE" symbol:nil radius:52],
+        @(ExfilRoleFireLeft): [self buttonWithTitle:@"FIRE" symbol:nil radius:38],
+        @(ExfilRoleAds):      [self buttonWithTitle:@"ADS" symbol:nil radius:38],
+        @(ExfilRoleJump):     [self buttonWithTitle:nil symbol:@"chevron.up.2" radius:30],
+        @(ExfilRoleCrouch):   [self buttonWithTitle:nil symbol:@"chevron.down.2" radius:30],
+        @(ExfilRoleReload):   [self buttonWithTitle:nil symbol:@"arrow.triangle.2.circlepath" radius:30],
+        @(ExfilRoleInteract): [self buttonWithTitle:nil symbol:@"hand.raised.fill" radius:28],
+        @(ExfilRoleTab):      [self buttonWithTitle:@"TAB" symbol:nil radius:28],
+        @(ExfilRoleScope):    [self buttonWithTitle:nil symbol:@"plus.magnifyingglass" radius:26],
+        @(ExfilRoleMode):     [self buttonWithTitle:@"MODE" symbol:nil radius:26],
+    } mutableCopy];
+    for (UIView* b in _buttons.allValues) {
+        [self addSubview:b];
+    }
+    NSMutableDictionary* radii = [NSMutableDictionary dictionary];
+    for (NSNumber* role in _buttons) radii[role] = @(_buttons[role].bounds.size.width / 2);
+    _baseRadius = radii;
+    [self buildEditBar];
+    [self reloadCustomButtons];
+    // Lock badge shown while ADS is locked on
+    UIView* ads = _buttons[@(ExfilRoleAds)];
+    _adsLock = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"lock.fill" withConfiguration:ExfilSymbolConfig(11)]];
+    _adsLock.tintColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1];
+    _adsLock.backgroundColor = [Utils exfilFlare];
+    _adsLock.contentMode = UIViewContentModeCenter;
+    _adsLock.frame = CGRectMake(0, 0, 22, 22);
+    _adsLock.layer.cornerRadius = 11;
+    _adsLock.clipsToBounds = YES;
+    _adsLock.hidden = YES;
+    [self addSubview:_adsLock];
+    (void)ads;
+    // A small key label under every bindable button
+    for (NSNumber* role in _buttons) {
+        if (ExfilRoleIsBindable(role.integerValue) && role.integerValue < kExfilCustomRoleBase) [self addKeyLabelForRole:role.integerValue];
+    }
+    [self reloadBindingLabels];
+    return self;
+}
+
+- (void) addKeyLabelForRole:(NSInteger)role {
+    UILabel* label = [[UILabel alloc] init];
+    label.font = [Utils exfilFontOfSize:12];
+    label.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.85];
+    label.textAlignment = NSTextAlignmentCenter;
+    label.tag = 7000 + role;
+    label.userInteractionEnabled = NO;
+    [self addSubview:label];
+}
+
+/// Rebuild the buttons you added (after adding, renaming or deleting one)
+- (void) reloadCustomButtons {
+    for (NSNumber* role in [_buttons.allKeys copy]) {
+        if (role.integerValue < kExfilCustomRoleBase) continue;
+        [_buttons[role] removeFromSuperview];
+        [[self viewWithTag:7000 + role.integerValue] removeFromSuperview];
+        [_buttons removeObjectForKey:role];
+        [_baseRadius removeObjectForKey:role];
+    }
+    NSArray* list = ExfilCustomButtons();
+    for (NSUInteger i = 0; i < list.count; i++) {
+        NSInteger role = kExfilCustomRoleBase + i;
+        NSString* label = [list[i][@"label"] uppercaseString];
+        UIView* b = [self buttonWithTitle:label symbol:nil radius:28];
+        UILabel* ink = [b viewWithTag:2];
+        if ([ink isKindOfClass:[UILabel class]]) {
+            ink.adjustsFontSizeToFitWidth = YES;
+            ink.minimumScaleFactor = 0.5;
+        }
+        [self addSubview:b];
+        _buttons[@(role)] = b;
+        _baseRadius[@(role)] = @28;
+        [self addKeyLabelForRole:role];
+        if (_editing) {
+            b.layer.borderWidth = 1;
+            b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.8].CGColor;
+        }
+    }
+    if (_editBar) [self bringSubviewToFront:_editBar];
+    [self reloadBindingLabels];
+}
+
+- (UIView*) buttonWithTitle:(NSString*)title symbol:(NSString*)symbol radius:(CGFloat)r {
+    UIVisualEffectView* b = ExfilGlassView(r);
+    b.translatesAutoresizingMaskIntoConstraints = YES;
+    b.userInteractionEnabled = NO;
+    b.bounds = CGRectMake(0, 0, r * 2, r * 2);
+    UIView* fill = [[UIView alloc] initWithFrame:b.bounds];
+    fill.backgroundColor = [Utils exfilKhaki];
+    fill.alpha = 0;
+    fill.tag = 1;
+    [b.contentView addSubview:fill];
+    if (title != nil) {
+        UILabel* label = [[UILabel alloc] initWithFrame:b.bounds];
+        label.attributedText = [[NSAttributedString alloc] initWithString:title attributes:@{ NSKernAttributeName: @1.2 }];
+        label.font = [Utils exfilFontOfSize:r > 45 ? 24 : 19];
+        label.textColor = [Utils exfilBone];
+        label.textAlignment = NSTextAlignmentCenter;
+        label.tag = 2;
+        [b.contentView addSubview:label];
+    } else {
+        UIImageView* icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol withConfiguration:ExfilSymbolConfig(17)]];
+        icon.tintColor = [Utils exfilBone];
+        icon.contentMode = UIViewContentModeCenter;
+        icon.frame = b.bounds;
+        icon.tag = 2;
+        [b.contentView addSubview:icon];
+    }
+    return b;
+}
+
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+    UIEdgeInsets safe = self.safeAreaInsets;
+    CGFloat right = W - MAX(safe.right, 12), bottom = H - MAX(safe.bottom, 12);
+    _buttons[@(ExfilRoleFire)].center     = CGPointMake(right - 90,  bottom - 150);
+    _buttons[@(ExfilRoleAds)].center      = CGPointMake(right - 210, bottom - 90);
+    _buttons[@(ExfilRoleJump)].center     = CGPointMake(right - 40,  bottom - 270);
+    _buttons[@(ExfilRoleCrouch)].center   = CGPointMake(right - 40,  bottom - 40);
+    _buttons[@(ExfilRoleReload)].center   = CGPointMake(right - 210, bottom - 220);
+    _buttons[@(ExfilRoleInteract)].center = CGPointMake(right - 130, bottom - 290);
+    _buttons[@(ExfilRoleTab)].center      = CGPointMake(right - 40,  bottom - 370);
+    _buttons[@(ExfilRoleScope)].center    = CGPointMake(right - 310, bottom - 150);
+    _buttons[@(ExfilRoleMode)].center     = CGPointMake(right - 130, bottom - 375);
+    // Left FIRE sits above the joystick so the right thumb is free to look
+    _buttons[@(ExfilRoleFireLeft)].center = CGPointMake(MAX(safe.left, 12) + 70, bottom - 330);
+
+    // Buttons you added start in a row across the upper middle
+    for (NSNumber* role in _buttons) {
+        NSInteger i = role.integerValue - kExfilCustomRoleBase;
+        if (i < 0) continue;
+        _buttons[role].center = CGPointMake(W * 0.5 - 105 + (i % 4) * 70, H * 0.3 + (i / 4) * 72);
+    }
+
+    // Your layout: saved positions and sizes override the defaults
+    for (NSNumber* role in _buttons) {
+        [self applySizeForRole:role.integerValue];
+        NSDictionary* saved = _layout[ExfilLayoutName(role.integerValue)];
+        if (saved[@"x"] != nil) {
+            _buttons[role].center = CGPointMake([saved[@"x"] doubleValue] * W, [saved[@"y"] doubleValue] * H);
+        }
+    }
+    [self applySizeForRole:ExfilRoleStick];
+
+    for (NSNumber* role in _buttons) {
+        UILabel* label = [self viewWithTag:7000 + role.integerValue];
+        if (![label isKindOfClass:[UILabel class]]) continue;
+        UIView* b = _buttons[role];
+        [label sizeToFit];
+        label.center = CGPointMake(b.center.x, b.center.y + b.bounds.size.height / 2 + 9);
+    }
+    UIView* ads = _buttons[@(ExfilRoleAds)];
+    _adsLock.center = CGPointMake(ads.center.x + ads.bounds.size.width * 0.37, ads.center.y - ads.bounds.size.height * 0.37);
+    [self layoutEditBar];
+    if (![_roles.objectEnumerator.allObjects containsObject:@(ExfilRoleStick)]) {
+        [self restStick];
+    }
+}
+
+// Where the joystick waits when nobody is touching it
+- (void) restStick {
+    UIEdgeInsets safe = self.safeAreaInsets;
+    NSDictionary* saved = _layout[ExfilLayoutName(ExfilRoleStick)];
+    if (saved[@"x"] != nil) {
+        _stickCenter = CGPointMake([saved[@"x"] doubleValue] * self.bounds.size.width, [saved[@"y"] doubleValue] * self.bounds.size.height);
+    } else {
+        _stickCenter = CGPointMake(MAX(safe.left, 12) + 150, self.bounds.size.height - MAX(safe.bottom, 12) - 150);
+    }
+    _stickBase.center = _stickCenter;
+    _stickKnob.center = _stickCenter;
+    _stickBase.alpha = _editing ? 1 : 0.55;
+    _stickKnob.alpha = _editing ? 1 : 0.72;
+}
+
+- (ExfilCombatRole) roleForPoint:(CGPoint)p {
+    ExfilCombatRole best = ExfilRoleNone;
+    CGFloat bestDistance = CGFLOAT_MAX;
+    for (NSNumber* role in _buttons) {
+        UIView* b = _buttons[role];
+        CGFloat d = hypot(p.x - b.center.x, p.y - b.center.y);
+        if (d <= b.bounds.size.width / 2 + 10 && d < bestDistance) {
+            best = role.integerValue;
+            bestDistance = d;
+        }
+    }
+    if (best != ExfilRoleNone) return best;
+    // Left 42% moves, the rest looks around
+    return (p.x < self.bounds.size.width * 0.42) ? ExfilRoleStick : ExfilRoleLook;
+}
+
+#pragma mark Input
+
+- (void) key:(short)vk down:(BOOL)down {
+    NSNumber* k = @(vk);
+    if (down == [_keysDown containsObject:k]) return;
+    LiSendKeyboardEvent(vk, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, 0);
+    if (down) [_keysDown addObject:k]; else [_keysDown removeObject:k];
+}
+
+- (void) setButton:(ExfilCombatRole)role pressed:(BOOL)pressed {
+    UIView* b = _buttons[@(role)];
+    UIView* fill = [b viewWithTag:1];
+    UIView* ink = [b viewWithTag:2];
+    UIColor* color = pressed ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] : [Utils exfilBone];
+    [UIView animateWithDuration:0.08 animations:^{
+        fill.alpha = pressed ? 1 : 0;
+        b.transform = pressed ? CGAffineTransformMakeScale(0.93, 0.93) : CGAffineTransformIdentity;
+    }];
+    if ([ink isKindOfClass:[UILabel class]]) ((UILabel*)ink).textColor = color; else ink.tintColor = color;
+}
+
+- (void) fireDown {
+    if (_fireCount++ == 0) {
+        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+    }
+}
+
+- (void) fireUp {
+    if (_fireCount > 0 && --_fireCount == 0) {
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+    }
+}
+
+- (void) setAdsLatched:(BOOL)latched {
+    _adsLatched = latched;
+    _adsLock.hidden = !latched;
+    [self setButton:ExfilRoleAds pressed:latched];
+    if (latched) {
+        _adsLock.transform = CGAffineTransformMakeScale(0.3, 0.3);
+        [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.8 options:0 animations:^{
+            self->_adsLock.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }
+}
+
+- (void) updateStickWithPoint:(CGPoint)p {
+    CGFloat dx = p.x - _stickCenter.x, dy = p.y - _stickCenter.y;
+    CGFloat dist = hypot(dx, dy);
+    CGFloat clamped = MIN(dist, _stickRadius);
+    CGFloat ux = dist > 0 ? dx / dist : 0, uy = dist > 0 ? dy / dist : 0;
+    _stickKnob.center = CGPointMake(_stickCenter.x + ux * clamped, _stickCenter.y + uy * clamped);
+
+    BOOL active = clamped > _stickRadius * 0.22;
+    [self key:kVK_W down:active && uy < -0.38];
+    [self key:kVK_S down:active && uy > 0.38];
+    [self key:kVK_A down:active && ux < -0.38];
+    [self key:kVK_D down:active && ux > 0.38];
+
+    // Push the stick fully forward to sprint
+    BOOL sprint = dist > _stickRadius * 1.05 && uy < -0.85;
+    if (sprint != _sprinting) {
+        _sprinting = sprint;
+        [self key:kVK_SHIFT down:sprint];
+        [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+        _stickBase.layer.borderColor = (sprint ? [Utils exfilFlare] : [[Utils exfilKhaki] colorWithAlphaComponent:0.35]).CGColor;
+        _stickBase.layer.borderWidth = sprint ? 2 : 0.5;
+    }
+}
+
+- (void) releaseStick {
+    for (NSNumber* k in @[@(kVK_W), @(kVK_A), @(kVK_S), @(kVK_D), @(kVK_SHIFT)]) {
+        [self key:k.shortValue down:NO];
+    }
+    _sprinting = NO;
+    _stickBase.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35].CGColor;
+    _stickBase.layer.borderWidth = 0.5;
+    [UIView animateWithDuration:0.2 animations:^{ [self restStick]; }];
+}
+
+- (void) look:(UITouch*)touch {
+    CGPoint now = [touch locationInView:self];
+    CGPoint last = [[_lastPoint objectForKey:touch] CGPointValue];
+    [_lastPoint setObject:[NSValue valueWithCGPoint:now] forKey:touch];
+    CGFloat gain = 2.2 * [Utils exfilLookSensitivity];
+    CGFloat x = (now.x - last.x) * gain + _lookRemainder.x;
+    CGFloat y = (now.y - last.y) * gain + _lookRemainder.y;
+    short sx = (short)x, sy = (short)y;
+    _lookRemainder = CGPointMake(x - sx, y - sy);
+    if (sx != 0 || sy != 0) {
+        LiSendMouseMoveEvent(sx, sy);
+    }
+}
+
+- (void) touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (_editing) {
+        [self editTouchBegan:touches.anyObject];
+        return;
+    }
+    for (UITouch* t in touches) {
+        CGPoint p = [t locationInView:self];
+        ExfilCombatRole role = [self roleForPoint:p];
+        // One finger per control (a second finger in the stick area looks instead)
+        if (role == ExfilRoleStick && [_roles.objectEnumerator.allObjects containsObject:@(ExfilRoleStick)]) {
+            role = ExfilRoleLook;
+        }
+        [_roles setObject:@(role) forKey:t];
+        [_lastPoint setObject:[NSValue valueWithCGPoint:p] forKey:t];
+        [_startPoint setObject:[NSValue valueWithCGPoint:p] forKey:t];
+        [_startTime setObject:@(CACurrentMediaTime()) forKey:t];
+        if (role >= kExfilCustomRoleBase) {
+            // Your buttons: fire on release, hold to rebind
+            [Utils exfilImpact:UIImpactFeedbackStyleLight];
+            [self setButton:role pressed:YES];
+            NSTimer* hold = [NSTimer scheduledTimerWithTimeInterval:0.7 target:self selector:@selector(holdFired:) userInfo:t repeats:NO];
+            [_holdTimers setObject:hold forKey:t];
+            continue;
+        }
+        switch (role) {
+            case ExfilRoleStick:
+                _stickCenter = p;  // the stick appears under your thumb
+                _stickBase.center = p;
+                _stickKnob.center = p;
+                _stickBase.alpha = 1;
+                _stickKnob.alpha = 1;
+                break;
+            case ExfilRoleFire:
+            case ExfilRoleFireLeft:
+                [self fireDown];
+                [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+                [self setButton:role pressed:YES];
+                break;
+            case ExfilRoleAds:
+                if (_adsLatched) {
+                    // Tap again to unlock
+                    [self setAdsLatched:NO];
+                    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+                    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+                    [_roles setObject:@(ExfilRoleLook) forKey:t]; // the rest of this touch just looks
+                } else {
+                    LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
+                    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+                    [self setButton:role pressed:YES];
+                }
+                break;
+            case ExfilRoleCrouch:
+            case ExfilRoleJump:
+            case ExfilRoleReload:
+            case ExfilRoleInteract:
+            case ExfilRoleScope:
+            case ExfilRoleMode: {
+                // Fires on release; holding opens the rebind picker instead
+                [Utils exfilImpact:UIImpactFeedbackStyleLight];
+                [self setButton:role pressed:YES];
+                NSTimer* hold = [NSTimer scheduledTimerWithTimeInterval:0.7 target:self selector:@selector(holdFired:) userInfo:t repeats:NO];
+                [_holdTimers setObject:hold forKey:t];
+                break;
+            }
+            case ExfilRoleTab:
+                [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+                [self setButton:role pressed:YES];
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+- (void) touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (_editing) {
+        if ([touches containsObject:_editTouch]) [self editTouchMoved:_editTouch];
+        return;
+    }
+    for (UITouch* t in touches) {
+        ExfilCombatRole role = [[_roles objectForKey:t] integerValue];
+        if (role == ExfilRoleStick) {
+            [self updateStickWithPoint:[t locationInView:self]];
+        } else if (role == ExfilRoleLook || role == ExfilRoleFire || role == ExfilRoleAds) {
+            // Drag FIRE or ADS to aim while shooting or aiming down sights
+            [self look:t];
+        }
+    }
+}
+
+- (void) endTouches:(NSSet<UITouch*>*)touches {
+    for (UITouch* t in touches) {
+        ExfilCombatRole role = [[_roles objectForKey:t] integerValue];
+        CFTimeInterval held = CACurrentMediaTime() - [[_startTime objectForKey:t] doubleValue];
+        CGPoint start = [[_startPoint objectForKey:t] CGPointValue];
+        CGPoint end = [t locationInView:self];
+        BOOL quickTap = held < 0.3 && hypot(end.x - start.x, end.y - start.y) < 12;
+        [_roles removeObjectForKey:t];
+        [_lastPoint removeObjectForKey:t];
+        [_startTime removeObjectForKey:t];
+        [_startPoint removeObjectForKey:t];
+        [[_holdTimers objectForKey:t] invalidate];
+        [_holdTimers removeObjectForKey:t];
+        BOOL consumed = [_consumed containsObject:t];
+        [_consumed removeObject:t];
+        if (role >= kExfilCustomRoleBase) {
+            [self setButton:role pressed:NO];
+            if (!consumed && t.phase != UITouchPhaseCancelled) {
+                NSDictionary* b = ExfilBinding(role);
+                if (b == nil && self.onBind) {
+                    self.onBind(role, ExfilRoleName(role), _buttons[@(role)].frame);
+                } else {
+                    ExfilPerformBinding(b);
+                }
+            }
+            continue;
+        }
+        switch (role) {
+            case ExfilRoleStick:
+                [self releaseStick];
+                break;
+            case ExfilRoleFire:
+            case ExfilRoleFireLeft:
+                [self fireUp];
+                [self setButton:role pressed:NO];
+                break;
+            case ExfilRoleAds:
+                if (quickTap && t.phase != UITouchPhaseCancelled) {
+                    // A quick tap locks ADS on: keep holding the right button
+                    [self setAdsLatched:YES];
+                    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+                } else {
+                    // Press and hold: release when the finger lifts
+                    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+                    [self setButton:role pressed:NO];
+                }
+                break;
+            case ExfilRoleCrouch:
+            case ExfilRoleJump:
+            case ExfilRoleReload:
+            case ExfilRoleInteract:
+            case ExfilRoleScope:
+            case ExfilRoleMode:
+                [self setButton:role pressed:NO];
+                if (!consumed && t.phase != UITouchPhaseCancelled) {
+                    NSDictionary* b = ExfilBinding(role);
+                    if (b == nil && self.onBind) {
+                        // Not set up yet (SCOPE): ask what it should press
+                        UIView* button = _buttons[@(role)];
+                        self.onBind(role, ExfilRoleName(role), button.frame);
+                    } else {
+                        ExfilPerformBinding(b);
+                    }
+                }
+                break;
+            case ExfilRoleTab:
+                [self setButton:role pressed:NO];
+                if (t.phase != UITouchPhaseCancelled && self.onInventory) {
+                    dispatch_async(dispatch_get_main_queue(), self.onInventory);
+                }
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+- (void) touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (_editing) { if ([touches containsObject:_editTouch]) { _editTouch = nil; [self saveLayout]; } return; }
+    [self endTouches:touches];
+}
+- (void) touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (_editing) { _editTouch = nil; [self saveLayout]; return; }
+    [self endTouches:touches];
+}
+
+#pragma mark Layout editing
+
+- (CGFloat) scaleForRole:(NSInteger)role {
+    NSNumber* scale = _layout[ExfilLayoutName(role)][@"s"];
+    return scale ? MIN(MAX(scale.doubleValue, 0.6), 1.8) : 1.0;
+}
+
+- (UIView*) viewForRole:(NSInteger)role {
+    return role == ExfilRoleStick ? _stickBase : _buttons[@(role)];
+}
+
+/// Resize a control to its base size x its layout scale
+- (void) applySizeForRole:(NSInteger)role {
+    CGFloat scale = [self scaleForRole:role];
+    if (role == ExfilRoleStick) {
+        _stickRadius = kStickRadius * scale;
+        _stickBase.bounds = CGRectMake(0, 0, _stickRadius * 2, _stickRadius * 2);
+        _stickBase.layer.cornerRadius = _stickRadius;
+        CGFloat knob = 62 * scale;
+        _stickKnob.bounds = CGRectMake(0, 0, knob, knob);
+        _stickKnob.layer.cornerRadius = knob / 2;
+        return;
+    }
+    UIVisualEffectView* b = (UIVisualEffectView*)_buttons[@(role)];
+    CGFloat r = [_baseRadius[@(role)] doubleValue] * scale;
+    if (fabs(b.bounds.size.width - r * 2) < 0.5) return;
+    CGAffineTransform t = b.transform;
+    b.transform = CGAffineTransformIdentity;
+    b.bounds = CGRectMake(0, 0, r * 2, r * 2);
+    b.layer.cornerRadius = r;
+    UIView* fill = [b viewWithTag:1];
+    UIView* ink = [b viewWithTag:2];
+    fill.frame = b.bounds;
+    ink.frame = b.bounds;
+    if ([ink isKindOfClass:[UILabel class]]) {
+        CGFloat base = [_baseRadius[@(role)] doubleValue] > 45 ? 24 : 19;
+        ((UILabel*)ink).font = [Utils exfilFontOfSize:base * scale];
+    } else if ([ink isKindOfClass:[UIImageView class]]) {
+        UIImageView* icon = (UIImageView*)ink;
+        icon.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:17 * scale weight:UIImageSymbolWeightSemibold];
+    }
+    b.transform = t;
+}
+
+- (void) buildEditBar {
+    UIVisualEffectView* bar = ExfilPanelView();
+    bar.translatesAutoresizingMaskIntoConstraints = YES;
+    bar.hidden = YES;
+
+    _editHint = [[UILabel alloc] init];
+    _editHint.font = [Utils exfilFontOfSize:17];
+    _editHint.textColor = [Utils exfilKhaki];
+    _editHint.text = @"DRAG TO MOVE · TAP ONE TO RESIZE";
+
+    _sizeSlider = [[UISlider alloc] init];
+    _sizeSlider.minimumValue = 0.6;
+    _sizeSlider.maximumValue = 1.8;
+    _sizeSlider.value = 1;
+    _sizeSlider.enabled = NO;
+    _sizeSlider.minimumValueImage = [UIImage systemImageNamed:@"circle.fill" withConfiguration:ExfilSymbolConfig(7)];
+    _sizeSlider.maximumValueImage = [UIImage systemImageNamed:@"circle.fill" withConfiguration:ExfilSymbolConfig(15)];
+    _sizeSlider.tintColor = [Utils exfilKhaki];
+    [_sizeSlider addTarget:self action:@selector(sizeChanged:) forControlEvents:UIControlEventValueChanged];
+    [_sizeSlider.widthAnchor constraintEqualToConstant:170].active = YES;
+
+    UIButton* (^pill)(NSString*, SEL, BOOL) = ^UIButton* (NSString* title, SEL action, BOOL primary) {
+        UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+        [button setTitle:title forState:UIControlStateNormal];
+        button.titleLabel.font = [Utils exfilFontOfSize:18];
+        [button setTitleColor:primary ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] : [Utils exfilBone] forState:UIControlStateNormal];
+        button.backgroundColor = primary ? [Utils exfilKhaki] : [UIColor colorWithWhite:1 alpha:0.08];
+        button.layer.cornerRadius = 2;
+        button.contentEdgeInsets = UIEdgeInsetsMake(6, 14, 6, 14);
+        [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+        return button;
+    };
+    _keyButton = pill(@"KEY", @selector(rebindSelected), NO);
+    _deleteButton = pill(@"DELETE", @selector(deleteSelected), NO);
+    [_deleteButton setTitleColor:[UIColor colorWithRed:0.95 green:0.45 blue:0.4 alpha:1] forState:UIControlStateNormal];
+    _keyButton.hidden = YES;
+    _deleteButton.hidden = YES;
+    UIStackView* top = [[UIStackView alloc] initWithArrangedSubviews:@[_editHint, _sizeSlider]];
+    top.spacing = 14;
+    top.alignment = UIStackViewAlignmentCenter;
+    UIStackView* bottom = [[UIStackView alloc] initWithArrangedSubviews:@[
+        _keyButton, _deleteButton, pill(@"+ ADD BUTTON", @selector(addTapped), NO),
+        pill(@"RESET", @selector(resetLayout), NO), pill(@"DONE", @selector(doneEditing), YES),
+    ]];
+    bottom.spacing = 10;
+    bottom.alignment = UIStackViewAlignmentCenter;
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[top, bottom]];
+    row.axis = UILayoutConstraintAxisVertical;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 8;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [bar.contentView addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.topAnchor constraintEqualToAnchor:bar.contentView.topAnchor constant:8],
+        [row.bottomAnchor constraintEqualToAnchor:bar.contentView.bottomAnchor constant:-8],
+        [row.leadingAnchor constraintEqualToAnchor:bar.contentView.leadingAnchor constant:18],
+        [row.trailingAnchor constraintEqualToAnchor:bar.contentView.trailingAnchor constant:-10],
+    ]];
+    _editBar = bar;
+    [self addSubview:bar];
+}
+
+- (void) layoutEditBar {
+    if (_editBar.hidden) return;
+    CGSize size = [_editBar systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
+    _editBar.bounds = CGRectMake(0, 0, size.width, size.height);
+    _editBar.center = CGPointMake(self.bounds.size.width / 2, self.safeAreaInsets.top + 16 + size.height / 2);
+    [self bringSubviewToFront:_editBar];
+}
+
+- (void) setEditingLayout:(BOOL)editing {
+    if (editing == _editing) return;
+    if (editing) [self releaseAll];
+    _editing = editing;
+    _editBar.hidden = !editing;
+    [self selectRole:ExfilRoleNone];
+    for (NSNumber* role in _buttons) {
+        _buttons[role].layer.borderWidth = editing ? 1 : 0.5;
+        _buttons[role].layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:editing ? 0.8 : 0.35].CGColor;
+    }
+    _stickBase.layer.borderWidth = editing ? 1 : 0.5;
+    _stickBase.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:editing ? 0.8 : 0.35].CGColor;
+    [self restStick];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+}
+
+- (void) selectRoleForEditing:(NSInteger)role { [self selectRole:role]; }
+
+- (CGRect) viewFrameForRole:(NSInteger)role {
+    UIView* v = [self viewForRole:role];
+    return v ? v.frame : CGRectMake(self.bounds.size.width / 2, self.bounds.size.height / 3, 1, 1);
+}
+
+- (void) addTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    if (self.onAddButton) self.onAddButton();
+}
+
+- (void) rebindSelected {
+    if (_selected == ExfilRoleNone || !ExfilRoleIsBindable(_selected) || !self.onBind) return;
+    self.onBind(_selected, ExfilRoleName(_selected), [self viewForRole:_selected].frame);
+}
+
+- (void) deleteSelected {
+    if (_selected < kExfilCustomRoleBase) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    NSMutableArray* list = [ExfilCustomButtons() mutableCopy];
+    NSInteger i = _selected - kExfilCustomRoleBase;
+    if (i < (NSInteger)list.count) {
+        [_layout removeObjectForKey:ExfilLayoutName(_selected)];
+        [list removeObjectAtIndex:i];
+        ExfilSaveCustomButtons(list);
+        [self saveLayout];
+    }
+    _selected = ExfilRoleNone;
+    [self reloadCustomButtons];
+    [self selectRole:ExfilRoleNone];
+    [self setNeedsLayout];
+}
+
+- (void) selectRole:(NSInteger)role {
+    if (_selected != ExfilRoleNone && [self viewForRole:_selected] != nil) {
+        UIView* old = [self viewForRole:_selected];
+        old.layer.borderWidth = 1;
+        old.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.8].CGColor;
+    }
+    _selected = role;
+    _keyButton.hidden = !(role != ExfilRoleNone && ExfilRoleIsBindable(role));
+    _deleteButton.hidden = role < kExfilCustomRoleBase;
+    if (role == ExfilRoleNone) {
+        _sizeSlider.enabled = NO;
+        _editHint.text = @"DRAG TO MOVE · TAP ONE TO RESIZE";
+        [self setNeedsLayout];
+        return;
+    }
+    UIView* view = [self viewForRole:role];
+    [self bringSubviewToFront:view];
+    if (role == ExfilRoleStick) [self bringSubviewToFront:_stickKnob];
+    UIView* keyLabel = [self viewWithTag:7000 + role];
+    if (keyLabel != nil) [self bringSubviewToFront:keyLabel];
+    [self bringSubviewToFront:_editBar];
+    view.layer.borderWidth = 2.5;
+    view.layer.borderColor = [Utils exfilFlare].CGColor;
+    _sizeSlider.enabled = YES;
+    _sizeSlider.value = [self scaleForRole:role];
+    NSString* name = role == ExfilRoleStick ? @"JOYSTICK"
+        : role >= kExfilCustomRoleBase ? ExfilRoleName(role)
+        : [ExfilLayoutName(role) stringByReplacingOccurrencesOfString:@"_" withString:@" "];
+    _editHint.text = [NSString stringWithFormat:@"%@ · SIZE", name];
+    [self setNeedsLayout];
+}
+
+- (NSInteger) editRoleAtPoint:(CGPoint)p {
+    NSInteger best = ExfilRoleNone;
+    CGFloat bestDistance = CGFLOAT_MAX;
+    for (NSNumber* role in _buttons) {
+        UIView* b = _buttons[role];
+        CGFloat d = hypot(p.x - b.center.x, p.y - b.center.y);
+        if (d <= b.bounds.size.width / 2 + 8 && d < bestDistance) { best = role.integerValue; bestDistance = d; }
+    }
+    if (best == ExfilRoleNone && hypot(p.x - _stickBase.center.x, p.y - _stickBase.center.y) <= _stickRadius + 8) {
+        best = ExfilRoleStick;
+    }
+    return best;
+}
+
+- (void) editTouchBegan:(UITouch*)t {
+    CGPoint p = [t locationInView:self];
+    NSInteger role = [self editRoleAtPoint:p];
+    [self selectRole:role];
+    if (role == ExfilRoleNone) return;
+    [Utils exfilSelectionTick];
+    _editTouch = t;
+    UIView* view = [self viewForRole:role];
+    _dragOffset = CGPointMake(view.center.x - p.x, view.center.y - p.y);
+}
+
+- (void) editTouchMoved:(UITouch*)t {
+    if (_selected == ExfilRoleNone) return;
+    CGPoint p = [t locationInView:self];
+    UIView* view = [self viewForRole:_selected];
+    CGFloat r = view.bounds.size.width / 2;
+    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+    CGPoint c = CGPointMake(MIN(MAX(p.x + _dragOffset.x, r), W - r), MIN(MAX(p.y + _dragOffset.y, r), H - r));
+    NSMutableDictionary* entry = [(_layout[ExfilLayoutName(_selected)] ?: @{}) mutableCopy];
+    entry[@"x"] = @(c.x / W);
+    entry[@"y"] = @(c.y / H);
+    _layout[ExfilLayoutName(_selected)] = entry;
+    if (_selected == ExfilRoleStick) [self restStick];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+}
+
+- (void) sizeChanged:(UISlider*)slider {
+    if (_selected == ExfilRoleNone) return;
+    NSMutableDictionary* entry = [(_layout[ExfilLayoutName(_selected)] ?: @{}) mutableCopy];
+    entry[@"s"] = @(round(slider.value * 20) / 20.0);
+    _layout[ExfilLayoutName(_selected)] = entry;
+    [self applySizeForRole:_selected];
+    if (_selected == ExfilRoleStick) [self restStick];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+    [self saveLayout];
+}
+
+- (void) saveLayout {
+    [[NSUserDefaults standardUserDefaults] setObject:_layout forKey:kExfilLayoutKey];
+}
+
+- (void) resetLayout {
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [_layout removeAllObjects];
+    [self saveLayout];
+    [self selectRole:ExfilRoleNone];
+    [UIView animateWithDuration:0.3 animations:^{
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+        [self restStick];
+    }];
+}
+
+- (void) doneEditing {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [self saveLayout];
+    [self setEditingLayout:NO];
+    if (self.onEditDone) self.onEditDone();
+}
+
+- (void) reloadBindingLabels {
+    for (NSNumber* role in _buttons) {
+        UILabel* label = [self viewWithTag:7000 + role.integerValue];
+        if (![label isKindOfClass:[UILabel class]]) continue;
+        NSDictionary* b = ExfilBinding(role.integerValue);
+        label.text = ExfilBindingLabel(b);
+        label.textColor = b ? [[Utils exfilBone] colorWithAlphaComponent:0.85] : [Utils exfilFlare];
+    }
+    [self setNeedsLayout];
+}
+
+- (void) holdFired:(NSTimer*)timer {
+    UITouch* t = timer.userInfo;
+    NSNumber* role = [_roles objectForKey:t];
+    [_holdTimers removeObjectForKey:t];
+    if (role == nil || !ExfilRoleIsBindable(role.integerValue)) return;
+    CGPoint start = [[_startPoint objectForKey:t] CGPointValue];
+    CGPoint now = [t locationInView:self];
+    if (hypot(now.x - start.x, now.y - start.y) > 14) return;
+    [_consumed addObject:t];
+    [self setButton:role.integerValue pressed:NO];
+    [Utils exfilImpact:UIImpactFeedbackStyleHeavy];
+    if (self.onBind) {
+        UIView* b = _buttons[role];
+        self.onBind(role.integerValue, ExfilRoleName(role.integerValue), b.frame);
+    }
+}
+
+- (CGRect) tabButtonFrame {
+    [self layoutIfNeeded];
+    UIView* tab = _buttons[@(ExfilRoleTab)];
+    return CGRectMake(tab.center.x - tab.bounds.size.width / 2, tab.center.y - tab.bounds.size.height / 2,
+                      tab.bounds.size.width, tab.bounds.size.height);
+}
+
+- (void) releaseAll {
+    NSMutableSet<UITouch*>* all = [NSMutableSet set];
+    for (UITouch* t in _roles.keyEnumerator) [all addObject:t];
+    [self endTouches:all];
+    if (_adsLatched) {
+        [self setAdsLatched:NO];
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+    }
+    if (_fireCount > 0) {
+        _fireCount = 0;
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+    }
+    for (NSNumber* k in [_keysDown copy]) {
+        [self key:k.shortValue down:NO];
+    }
+}
+
+@end
+
+#pragma mark - Exfil shared editor helpers (stream and Settings)
+
+/// Present once any alert that's still closing has gone, from the top-most screen
+static void ExfilPresent(UIViewController* host, UIViewController* vc, int attempt) {
+    UIViewController* top = host;
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
+    if ((top.presentedViewController || top.isBeingPresented || top.isBeingDismissed) && attempt < 20) {
+        __weak UIViewController* weakHost = host;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (weakHost) ExfilPresent(weakHost, vc, attempt + 1);
+        });
+        return;
+    }
+    [top presentViewController:vc animated:YES completion:nil];
+}
+
+static void ExfilAskKey(UIViewController* host, int mods, NSString* name, void (^done)(NSDictionary*), void (^toast)(NSString*)) {
+    NSString* prefix = (mods & MODIFIER_ALT) ? @"Alt + " : (mods & MODIFIER_CTRL) ? @"Ctrl + " : (mods & MODIFIER_SHIFT) ? @"Shift + " : @"";
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"%@%@", prefix, name]
+                                                                   message:@"Type a letter or number, or a key name: SPACE, TAB, ESC, ENTER, CTRL, SHIFT, ALT, CAPS, F1–F12."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
+        field.placeholder = @"e.g. B, 4, F5, SPACE";
+        field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        int vk = ExfilParseKeyName(alert.textFields.firstObject.text ?: @"");
+        if (vk == 0) {
+            if (toast) toast(@"UNKNOWN KEY · TRY AGAIN");
+            return;
+        }
+        done(@{ @"type": @"key", @"vk": @(vk), @"mods": @(mods) });
+    }]];
+    ExfilPresent(host, alert, 0);
+}
+
+static void ExfilPresentBindPicker(UIViewController* host, ExfilCombatOverlay* overlay, NSInteger role, CGRect frame, void (^toast)(NSString*)) {
+    NSString* name = ExfilRoleName(role);
+    NSString* message = role == ExfilRoleScope
+        ? @"Pick what this button presses. Use the key you set for scope magnification in Tarkov's Settings → Controls."
+        : @"Pick what this button presses in Tarkov.";
+    UIAlertController* sheet = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"BIND %@", name]
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak UIViewController* weakHost = host;
+    void (^save)(NSDictionary*) = ^(NSDictionary* binding) {
+        ExfilSetBinding(role, binding);
+        [overlay reloadBindingLabels];
+        if (toast) toast([NSString stringWithFormat:@"%@ → %@", name, ExfilBindingLabel(ExfilBinding(role))]);
+    };
+    void (^askKey)(int) = ^(int mods) {
+        if (weakHost) ExfilAskKey(weakHost, mods, name, save, toast);
+    };
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(0); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Alt + key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(MODIFIER_ALT); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Ctrl + key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(MODIFIER_CTRL); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Shift + key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(MODIFIER_SHIFT); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Mouse wheel up" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"wheelUp" }); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Mouse wheel down" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"wheelDown" }); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Middle mouse button" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"mmb" }); }]];
+    if (role < kExfilCustomRoleBase) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Reset to default" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* a) { save(nil); }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = overlay;
+    sheet.popoverPresentationController.sourceRect = frame;
+    ExfilPresent(host, sheet, 0);
+}
+
+/// "+ ADD BUTTON": name it, then pick what it presses
+static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* overlay, void (^toast)(NSString*)) {
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"NEW BUTTON"
+                                                                   message:@"A short name for the button (up to 6 letters), e.g. HEAL, NADE, LEAN."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
+        field.placeholder = @"NAME";
+        field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    __weak UIViewController* weakHost = host;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Next" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        NSString* label = [[alert.textFields.firstObject.text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] uppercaseString];
+        if (label.length == 0) label = @"BTN";
+        if (label.length > 6) label = [label substringToIndex:6];
+        NSMutableArray* list = [ExfilCustomButtons() mutableCopy];
+        [list addObject:@{ @"id": NSUUID.UUID.UUIDString, @"label": label }];
+        ExfilSaveCustomButtons(list);
+        [overlay reloadCustomButtons];
+        NSInteger role = kExfilCustomRoleBase + list.count - 1;
+        [overlay selectRoleForEditing:role];
+        [overlay setNeedsLayout];
+        [overlay layoutIfNeeded];
+        if (weakHost) {
+            // Straight on to choosing its key, once the name alert has closed
+            ExfilPresentBindPicker(weakHost, overlay, role, [overlay viewFrameForRole:role], toast);
+        }
+    }]];
+    [host presentViewController:alert animated:YES completion:nil];
+}
+
+#pragma mark - Combat Controls editor (Settings)
+
+@implementation ExfilCombatEditorViewController {
+    ExfilCombatOverlay* _overlay;
+    UILabel* _note;
+    UIView* _turnPrompt; // iPad in portrait: the layout is for landscape, so ask to turn it
+}
+
+- (void) viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.blackColor;
+    [Utils applyExfilBackgroundToView:self.view];
+
+    _note = [[UILabel alloc] init];
+    _note.text = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
+        ? @"COMBAT CONTROLS · USED IN LANDSCAPE · HOLD A BUTTON IN A RAID TO REBIND IT TOO"
+        : @"COMBAT CONTROLS · USED UNFOLDED, IN LANDSCAPE · HOLD A BUTTON IN A RAID TO REBIND IT TOO";
+    _note.font = [Utils exfilFontOfSize:15];
+    _note.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.45];
+    _note.textAlignment = NSTextAlignmentCenter;
+    _note.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_note];
+    [NSLayoutConstraint activateConstraints:@[
+        [_note.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [_note.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-6],
+    ]];
+
+    _overlay = [[ExfilCombatOverlay alloc] initWithFrame:self.view.bounds];
+    _overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_overlay];
+
+    __weak typeof(self) weakSelf = self;
+    __weak ExfilCombatOverlay* weakOverlay = _overlay;
+    _overlay.onBind = ^(NSInteger role, NSString* name, CGRect frame) {
+        if (weakSelf) ExfilPresentBindPicker(weakSelf, weakOverlay, role, frame, nil);
+    };
+    _overlay.onAddButton = ^{
+        if (weakSelf) ExfilPresentAddButton(weakSelf, weakOverlay, nil);
+    };
+    _overlay.onEditDone = ^{
+        [weakSelf dismissViewControllerAnimated:YES completion:nil];
+    };
+
+    // iPads don't lock this screen to landscape (they rotate freely), so in
+    // portrait show a prompt instead of a layout that wouldn't match a raid
+    _turnPrompt = [[UIView alloc] init];
+    _turnPrompt.translatesAutoresizingMaskIntoConstraints = NO;
+    _turnPrompt.hidden = YES;
+    [self.view addSubview:_turnPrompt];
+    UIImageView* icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"rotate.right"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:54 weight:UIImageSymbolWeightLight]]];
+    icon.tintColor = [Utils exfilKhaki];
+    UILabel* title = [[UILabel alloc] init];
+    title.attributedText = [[NSAttributedString alloc] initWithString:@"TURN SIDEWAYS TO EDIT" attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:30], NSForegroundColorAttributeName: [Utils exfilBone], NSKernAttributeName: @2.5 }];
+    UILabel* detail = [[UILabel alloc] init];
+    detail.text = @"Combat controls are used in landscape, so the layout is edited that way too.";
+    detail.font = [Utils exfilBodyFontOfSize:17];
+    detail.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.65];
+    detail.numberOfLines = 0;
+    detail.textAlignment = NSTextAlignmentCenter;
+    UIButtonConfiguration* closeConfig = [UIButtonConfiguration filledButtonConfiguration];
+    closeConfig.baseBackgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.14];
+    closeConfig.baseForegroundColor = [Utils exfilKhaki];
+    closeConfig.background.strokeColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35];
+    closeConfig.background.strokeWidth = 0.75;
+    closeConfig.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    closeConfig.contentInsets = NSDirectionalEdgeInsetsMake(10, 22, 10, 22);
+    closeConfig.attributedTitle = [[NSAttributedString alloc] initWithString:@"CLOSE" attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:18], NSKernAttributeName: @1.2 }];
+    UIButton* close = [UIButton buttonWithConfiguration:closeConfig primaryAction:[UIAction actionWithHandler:^(UIAction* a) {
+        [weakSelf dismissViewControllerAnimated:YES completion:nil];
+    }]];
+    UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:@[icon, title, detail, close]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 14;
+    [stack setCustomSpacing:26 afterView:detail];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [_turnPrompt addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [_turnPrompt.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [_turnPrompt.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [_turnPrompt.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [_turnPrompt.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [stack.centerXAnchor constraintEqualToAnchor:_turnPrompt.centerXAnchor],
+        [stack.centerYAnchor constraintEqualToAnchor:_turnPrompt.centerYAnchor],
+        [stack.widthAnchor constraintLessThanOrEqualToConstant:420],
+        [detail.widthAnchor constraintLessThanOrEqualToConstant:420],
+    ]];
+}
+
+- (void) viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [Utils layoutExfilBackgroundInView:self.view];
+    BOOL portrait = self.view.bounds.size.height > self.view.bounds.size.width;
+    _turnPrompt.hidden = !portrait;
+    _overlay.hidden = portrait;
+    _note.hidden = portrait;
+}
+
+- (void) viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [_overlay setEditingLayout:YES];
+}
+
+- (UIInterfaceOrientationMask) supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+- (UIInterfaceOrientation) preferredInterfaceOrientationForPresentation { return UIInterfaceOrientationLandscapeRight; }
+- (BOOL) prefersStatusBarHidden { return YES; }
+
+@end
+
+@implementation ExfilScrollStrip {
+    UIVisualEffectView* _glass;
+    UIButton* _speedButton;
+    UIView* _track;
+    UIView* _thumb;
+    CGFloat _offset;       // thumb offset from the middle, in points
+    double _notches;       // scroll notches waiting to be sent
+    CADisplayLink* _link;
+    NSInteger _speedIndex;
+    UISelectionFeedbackGenerator* _tick;
+}
+
+- (instancetype) init {
+    self = [super initWithFrame:CGRectZero];
+    _glass = ExfilPanelView();
+    [self addSubview:_glass];
+
+    _speedIndex = [Utils exfilScrollSpeedIndex];
+
+    _speedButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _speedButton.titleLabel.font = [Utils exfilFontOfSize:17];
+    [_speedButton setTitleColor:[Utils exfilKhaki] forState:UIControlStateNormal];
+    _speedButton.accessibilityLabel = @"Scroll speed";
+    [_speedButton addTarget:self action:@selector(cycleSpeed) forControlEvents:UIControlEventTouchUpInside];
+    [_glass.contentView addSubview:_speedButton];
+
+    _track = [[UIView alloc] init];
+    _track.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.12];
+    _track.layer.cornerRadius = 3;
+    _track.userInteractionEnabled = NO;
+    [_glass.contentView addSubview:_track];
+
+    _thumb = [[UIView alloc] init];
+    _thumb.backgroundColor = [Utils exfilKhaki];
+    _thumb.layer.cornerRadius = 3;
+    _thumb.layer.cornerCurve = kCACornerCurveContinuous;
+    _thumb.userInteractionEnabled = NO;
+    UIImageView* grip = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.up.chevron.down" withConfiguration:ExfilSymbolConfig(13)]];
+    grip.tintColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:0.9];
+    grip.tag = 1;
+    [_thumb addSubview:grip];
+    [_glass.contentView addSubview:_thumb];
+
+    UIPanGestureRecognizer* pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panned:)];
+    [self addGestureRecognizer:pan];
+    UITapGestureRecognizer* tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)];
+    [self addGestureRecognizer:tap];
+
+    _tick = [[UISelectionFeedbackGenerator alloc] init];
+    self.accessibilityLabel = @"Scroll";
+    [self updateSpeedTitle];
+    return self;
+}
+
+- (BOOL) isTracking {
+    return _link != nil;
+}
+
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    _glass.frame = self.bounds;
+    CGFloat w = self.bounds.size.width;
+    _speedButton.frame = CGRectMake(0, 4, w, 34);
+    _track.frame = CGRectMake(w / 2 - 3, 44, 6, self.bounds.size.height - 56);
+    [self placeThumb];
+}
+
+- (CGFloat) maxOffset {
+    return MAX(0, _track.bounds.size.height / 2 - 26);
+}
+
+- (void) placeThumb {
+    CGFloat w = self.bounds.size.width;
+    _thumb.bounds = CGRectMake(0, 0, w - 12, 48);
+    _thumb.center = CGPointMake(w / 2, CGRectGetMidY(_track.frame) + _offset);
+    UIView* grip = [_thumb viewWithTag:1];
+    grip.center = CGPointMake(_thumb.bounds.size.width / 2, _thumb.bounds.size.height / 2);
+}
+
+- (void) updateSpeedTitle {
+    [_speedButton setTitle:kExfilScrollSpeedNames[_speedIndex] forState:UIControlStateNormal];
+}
+
+- (void) cycleSpeed {
+    _speedIndex = (_speedIndex + 1) % 4;
+    [Utils setExfilScrollSpeedIndex:_speedIndex];
+    [self updateSpeedTitle];
+    [Utils exfilSelectionTick];
+    if (self.onInteraction) self.onInteraction();
+}
+
+// Tap above or below the thumb to scroll one notch that way
+- (void) tapped:(UITapGestureRecognizer*)tap {
+    CGPoint p = [tap locationInView:self];
+    if (CGRectContainsPoint(_speedButton.frame, p)) {
+        return;
+    }
+    if (self.onInteraction) self.onInteraction();
+    [self sendNotches:(p.y < CGRectGetMidY(_track.frame)) ? 1 : -1];
+}
+
+- (void) panned:(UIPanGestureRecognizer*)pan {
+    if (self.onInteraction) self.onInteraction();
+    switch (pan.state) {
+        case UIGestureRecognizerStateBegan: {
+            [_tick prepare];
+            [_link invalidate];
+            _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(step:)];
+            [_link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+            [UIView animateWithDuration:0.15 animations:^{ self->_thumb.transform = CGAffineTransformMakeScale(1.06, 1.06); }];
+            break;
+        }
+        case UIGestureRecognizerStateChanged: {
+            CGFloat max = [self maxOffset];
+            _offset = MIN(MAX([pan translationInView:self].y, -max), max);
+            [self placeThumb];
+            break;
+        }
+        default: {
+            [_link invalidate];
+            _link = nil;
+            _offset = 0;
+            _notches = 0;
+            [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.6 initialSpringVelocity:0.8 options:0 animations:^{
+                self->_thumb.transform = CGAffineTransformIdentity;
+                [self placeThumb];
+            } completion:nil];
+            break;
+        }
+    }
+}
+
+- (void) step:(CADisplayLink*)link {
+    CGFloat max = [self maxOffset];
+    if (max <= 0) return;
+    double norm = _offset / max;                 // -1 (up) ... 1 (down)
+    double mag = fabs(norm);
+    if (mag < 0.08) return;                       // dead zone in the middle
+    mag = (mag - 0.08) / 0.92;
+    double perSecond = 14.0 * pow(mag, 1.6) * kExfilScrollSpeeds[_speedIndex]; // notches per second
+    double dt = link.targetTimestamp - link.timestamp;
+    _notches += perSecond * (dt > 0 ? dt : 1.0 / 60.0);
+    while (_notches >= 1) {
+        _notches -= 1;
+        [self sendNotches:(norm < 0) ? 1 : -1];
+    }
+}
+
+// Whole wheel notches (120 each), which every Windows game understands. Positive scrolls up.
+- (void) sendNotches:(int)notches {
+    LiSendHighResScrollEvent((short)(notches * 120));
+    [Utils exfilSelectionTick];
+}
+
+@end
+#endif
+
+#pragma mark - Exfil portrait trackpad
+//
+// A trackpad under the portrait buttons. It only counts the fingers on the
+// pad itself, so you can hold CTRL on a button with one thumb and move or
+// click with the other. One finger moves the mouse, a tap clicks, hold then
+// drag drags, two fingers tap for a right click or slide to scroll.
+
+@interface ExfilTrackpadView : UIView
+@end
+
+@implementation ExfilTrackpadView {
+    CGPoint _last, _origin;
+    CGPoint _remainder;
+    CFTimeInterval _lastMoveTime;
+    CGFloat _speed;
+    BOOL _moved, _dragging;
+    NSUInteger _peak;
+    NSTimer* _dragTimer;
+    UILabel* _label;
+    UILabel* _hint;
+}
+
+- (instancetype) initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.multipleTouchEnabled = YES;
+        [Utils styleExfilPanel:self];
+        self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035];
+        _label = [[UILabel alloc] init];
+        _label.attributedText = [[NSAttributedString alloc] initWithString:@"TRACKPAD" attributes:@{
+            NSFontAttributeName: [Utils exfilFontOfSize:15], NSKernAttributeName: @3,
+            NSForegroundColorAttributeName: [[Utils exfilKhaki] colorWithAlphaComponent:0.35] }];
+        _label.textAlignment = NSTextAlignmentCenter;
+        _label.userInteractionEnabled = NO;
+        [self addSubview:_label];
+        _hint = [[UILabel alloc] init];
+        _hint.text = @"TAP CLICK · HOLD + DRAG · 2 FINGERS RIGHT-CLICK / SCROLL";
+        _hint.font = [Utils exfilBodyFontOfSize:11];
+        _hint.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.3];
+        _hint.textAlignment = NSTextAlignmentCenter;
+        _hint.adjustsFontSizeToFitWidth = YES;
+        _hint.minimumScaleFactor = 0.7;
+        _hint.userInteractionEnabled = NO;
+        [self addSubview:_hint];
+        self.accessibilityLabel = @"Trackpad";
+    }
+    return self;
+}
+
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    _label.frame = CGRectMake(0, h / 2 - 12, w, 20);
+    _hint.frame = CGRectMake(10, h - 20, w - 20, 14);
+    _hint.hidden = h < 90;
+    [Utils layoutExfilBrackets:self];
+}
+
+- (NSSet<UITouch*>*) mine:(UIEvent*)event {
+    NSMutableSet* set = [NSMutableSet set];
+    for (UITouch* t in [event touchesForView:self]) {
+        if (t.phase != UITouchPhaseEnded && t.phase != UITouchPhaseCancelled) [set addObject:t];
+    }
+    return set;
+}
+
+- (CGPoint) centerOf:(NSSet<UITouch*>*)touches {
+    CGPoint sum = CGPointZero;
+    for (UITouch* t in touches) { CGPoint p = [t locationInView:self]; sum.x += p.x; sum.y += p.y; }
+    return touches.count ? CGPointMake(sum.x / touches.count, sum.y / touches.count) : CGPointZero;
+}
+
+// Same feel as the full-screen trackpad: precise when slow, faster when you swipe
+- (void) movePointerBy:(CGPoint)d {
+    CFTimeInterval now = CACurrentMediaTime();
+    CGFloat distance = hypot(d.x, d.y);
+    CFTimeInterval dt = MAX(now - _lastMoveTime, 1.0 / 240.0);
+    if (now - _lastMoveTime > 0.1) _speed = 0;
+    _speed = _speed * 0.6 + (distance / dt) * 0.4;
+    _lastMoveTime = now;
+    CGFloat base = 0.55 * (self.window.screen.scale > 0 ? self.window.screen.scale : 3.0) * [Utils exfilPointerSpeed];
+    CGFloat t = MIN(MAX((_speed - 120.0) / 1400.0, 0.0), 1.0);
+    CGFloat gain = [Utils exfilPointerAcceleration] ? base * (0.75 + 1.15 * t * t * (3 - 2 * t)) : base * 1.1;
+    CGFloat outX = d.x * gain + _remainder.x, outY = d.y * gain + _remainder.y;
+    int sx = (int)outX, sy = (int)outY;
+    _remainder = CGPointMake(outX - sx, outY - sy);
+    if (sx != 0 || sy != 0) LiSendMouseMoveEvent(sx, sy);
+}
+
+- (void) startDrag {
+    if (!_moved && !_dragging && _peak == 1) {
+        _dragging = YES;
+        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+        [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+        self.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.12];
+    }
+}
+
+- (void) touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    NSSet* mine = [self mine:event];
+    if (mine.count == 1 && touches.count == mine.count) {
+        _moved = NO;
+        _peak = 1;
+        _remainder = CGPointZero;
+        _origin = _last = [self centerOf:mine];
+        [_dragTimer invalidate];
+        _dragTimer = [NSTimer scheduledTimerWithTimeInterval:0.45 target:self selector:@selector(startDrag) userInfo:nil repeats:NO];
+    } else {
+        _peak = MAX(_peak, mine.count);
+        _origin = _last = [self centerOf:mine];
+    }
+}
+
+- (void) touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    NSSet* mine = [self mine:event];
+    CGPoint c = [self centerOf:mine];
+    if (mine.count == 1) {
+        [self movePointerBy:CGPointMake(c.x - _last.x, c.y - _last.y)];
+    } else if (mine.count >= 2 && c.y != _last.y) {
+        LiSendHighResScrollEvent((short)((c.y - _last.y) * 10));
+    }
+    if (hypot(c.x - _origin.x, c.y - _origin.y) >= 5) {
+        _moved = YES;
+        if (!_dragging) { [_dragTimer invalidate]; _dragTimer = nil; }
+    }
+    _last = c;
+}
+
+- (void) finishTouches:(NSSet<UITouch*>*)touches event:(UIEvent*)event cancelled:(BOOL)cancelled {
+    NSSet* mine = [self mine:event];
+    if (mine.count > 0) {
+        _last = [self centerOf:mine]; // a finger lifted: carry on from the one still down
+        _moved = YES;
+        return;
+    }
+    [_dragTimer invalidate];
+    _dragTimer = nil;
+    if (_dragging) {
+        _dragging = NO;
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+    } else if (!_moved && !cancelled) {
+        int button = _peak >= 2 ? BUTTON_RIGHT : BUTTON_LEFT;
+        [Utils exfilImpact:UIImpactFeedbackStyleLight];
+        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, button);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
+        });
+    }
+    self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035];
+    _peak = 0;
+}
+
+- (void) touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { [self finishTouches:touches event:event cancelled:NO]; }
+- (void) touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { [self finishTouches:touches event:event cancelled:YES]; }
+
+- (void) releaseAll {
+    [_dragTimer invalidate];
+    _dragTimer = nil;
+    if (_dragging) { _dragging = NO; LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT); }
+    self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035];
+}
+@end
+
+#pragma mark - Exfil portrait buttons
+//
+// In portrait, a tray under the stream holds a few buttons you choose
+// (TAB, ESC, CTRL...), not the full combat controls. Each is bound like a
+// combat button and is held down for as long as you touch it, so CTRL or
+// SHIFT can be held while you click in the stream. The bar on top resizes
+// the tray (and with it the stream above).
+
+static NSString* const kExfilPortraitKey = @"ExfilPortraitButtons";
+
+static NSDictionary* ExfilKeyBinding(int vk) { return @{ @"type": @"key", @"vk": @(vk), @"mods": @0 }; }
+
+static NSArray<NSDictionary*>* ExfilPortraitButtons(void) {
+    NSArray* saved = [[NSUserDefaults standardUserDefaults] arrayForKey:kExfilPortraitKey];
+    if (saved != nil) return saved;
+    return @[
+        @{ @"id": @"tab", @"label": @"TAB", @"binding": ExfilKeyBinding(0x09) },
+        @{ @"id": @"esc", @"label": @"ESC", @"binding": ExfilKeyBinding(0x1B) },
+        @{ @"id": @"ctrl", @"label": @"CTRL", @"binding": ExfilKeyBinding(0xA2) },
+        @{ @"id": @"shift", @"label": @"SHIFT", @"binding": ExfilKeyBinding(0xA0) },
+        @{ @"id": @"f", @"label": @"F", @"binding": ExfilKeyBinding(0x46) },
+    ];
+}
+
+static void ExfilSavePortraitButtons(NSArray<NSDictionary*>* list) {
+    [[NSUserDefaults standardUserDefaults] setObject:list forKey:kExfilPortraitKey];
+}
+
+static const CGFloat kExfilTrayHandle = 28;
+
+// A tray button set to lock stays held after one tap and lets go on the next.
+// Only keys and mouse buttons can be held; wheel and middle click stay one-shot.
+static BOOL ExfilTrayItemLocks(NSDictionary* item) {
+    if (![item[@"lock"] boolValue]) return NO;
+    NSString* type = item[@"binding"][@"type"];
+    return [type isEqualToString:@"key"] || [type isEqualToString:@"lmb"] || [type isEqualToString:@"rmb"];
+}
+
+@implementation ExfilPortraitTray {
+    UIView* _grip;
+    UIButton* _editButton;
+    UIScrollView* _scroll;
+    NSMutableArray<UIButton*>* _buttons;
+    UIButton* _addButton;
+    BOOL _editing;
+    NSMutableDictionary<NSNumber*, NSDictionary*>* _held; // button index -> binding being held
+    NSMutableSet<NSNumber*>* _locked;                      // lock buttons that are on (held until tapped again)
+    CGFloat _dragStart;
+    ExfilTrackpadView* _trackpad;
+}
+
+- (instancetype) initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = [UIColor colorWithRed:0.07 green:0.075 blue:0.06 alpha:0.97];
+        _held = [NSMutableDictionary dictionary];
+        _locked = [NSMutableSet set];
+        _buttons = [NSMutableArray array];
+
+        UIView* line = [[UIView alloc] init];
+        line.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.28];
+        line.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        line.frame = CGRectMake(0, 0, frame.size.width, 0.75);
+        line.tag = 2;
+        [self addSubview:line];
+
+        // The bar on top: drag it to give the stream more or less room
+        UIView* handle = [[UIView alloc] init];
+        handle.tag = 1;
+        [self addSubview:handle];
+        _grip = [[UIView alloc] init];
+        _grip.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.55];
+        _grip.layer.cornerRadius = 2.5;
+        _grip.userInteractionEnabled = NO;
+        [handle addSubview:_grip];
+        [handle addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragged:)]];
+        handle.accessibilityLabel = @"Drag to resize the stream";
+
+        _editButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _editButton.tintColor = [Utils exfilKhaki];
+        [_editButton addTarget:self action:@selector(toggleEditing) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_editButton];
+        [self updateEditButton];
+
+        _scroll = [[UIScrollView alloc] init];
+        _scroll.showsHorizontalScrollIndicator = NO;
+        _scroll.alwaysBounceVertical = NO;
+        _scroll.delaysContentTouches = NO;
+        [self addSubview:_scroll];
+
+        _addButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        [_addButton setImage:[UIImage systemImageNamed:@"plus" withConfiguration:ExfilSymbolConfig(17)] forState:UIControlStateNormal];
+        _addButton.tintColor = [Utils exfilKhaki];
+        _addButton.layer.cornerRadius = [Utils exfilCorner];
+        _addButton.layer.cornerCurve = kCACornerCurveContinuous;
+        _addButton.layer.borderWidth = 1;
+        _addButton.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.45].CGColor;
+        _addButton.accessibilityLabel = @"Add a button";
+        [_addButton addTarget:self action:@selector(addTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_scroll addSubview:_addButton];
+
+        _trackpad = [[ExfilTrackpadView alloc] initWithFrame:CGRectZero];
+        [self addSubview:_trackpad];
+        self.multipleTouchEnabled = YES;
+
+        [self reloadButtons];
+    }
+    return self;
+}
+
+- (void) updateEditButton {
+    NSString* title = _editing ? @"DONE" : @"EDIT";
+    UIButtonConfiguration* config = [UIButtonConfiguration plainButtonConfiguration];
+    config.image = _editing ? nil : [UIImage systemImageNamed:@"pencil" withConfiguration:ExfilSymbolConfig(12)];
+    config.imagePadding = 5;
+    config.contentInsets = NSDirectionalEdgeInsetsMake(4, 10, 4, 12);
+    config.baseForegroundColor = [Utils exfilKhaki];
+    config.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:13], NSKernAttributeName: @1.5 }];
+    _editButton.configuration = config;
+    _editButton.accessibilityLabel = _editing ? @"Done editing buttons" : @"Edit buttons";
+}
+
+- (void) toggleEditing {
+    [self releaseAll];
+    _editing = !_editing;
+    [self updateEditButton];
+    [self reloadButtons];
+    if (self.onToast) self.onToast(_editing ? @"TAP A BUTTON TO CHANGE IT" : @"BUTTONS SAVED");
+}
+
+- (UIButton*) makeButtonForItem:(NSDictionary*)item index:(NSInteger)index {
+    UIButton* b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.tag = index;
+    NSString* label = item[@"label"] ?: @"BTN";
+    NSString* bound = ExfilBindingLabel(item[@"binding"]);
+    NSMutableAttributedString* title = [[NSMutableAttributedString alloc] initWithString:label attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:16], NSKernAttributeName: @1.0,
+        NSForegroundColorAttributeName: [Utils exfilBone] }];
+    if (_editing || ![bound isEqualToString:label]) {
+        [title appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n" stringByAppendingString:bound] attributes:@{
+            NSFontAttributeName: [Utils exfilBodyFontOfSize:10],
+            NSForegroundColorAttributeName: [[Utils exfilKhaki] colorWithAlphaComponent:0.8] }]];
+    }
+    b.titleLabel.numberOfLines = 2;
+    b.titleLabel.textAlignment = NSTextAlignmentCenter;
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.5;
+    [b setAttributedTitle:title forState:UIControlStateNormal];
+    b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
+    b.layer.cornerRadius = [Utils exfilCorner];
+    b.layer.cornerCurve = kCACornerCurveContinuous;
+    b.layer.borderWidth = 0.75;
+    b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:_editing ? 0.7 : 0.3].CGColor;
+    b.accessibilityLabel = [NSString stringWithFormat:@"%@, presses %@", label, bound];
+    if (ExfilTrayItemLocks(item)) {
+        // A lock button: tap to keep it held, tap again to let go
+        UIImageView* badge = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"lock.fill" withConfiguration:ExfilSymbolConfig(8)]];
+        badge.tintColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.75];
+        badge.tag = 77;
+        badge.userInteractionEnabled = NO;
+        badge.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+        [b addSubview:badge];
+        b.accessibilityLabel = [NSString stringWithFormat:@"%@, locks %@ on", label, bound];
+    }
+    if (_editing) {
+        [b addTarget:self action:@selector(editTapped:) forControlEvents:UIControlEventTouchUpInside];
+    } else {
+        [b addTarget:self action:@selector(pressDown:) forControlEvents:UIControlEventTouchDown];
+        [b addTarget:self action:@selector(pressUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    }
+    return b;
+}
+
+- (void) reloadButtons {
+    [self releaseAll];
+    for (UIButton* b in _buttons) [b removeFromSuperview];
+    [_buttons removeAllObjects];
+    NSArray* list = ExfilPortraitButtons();
+    for (NSInteger i = 0; i < (NSInteger)list.count; i++) {
+        UIButton* b = [self makeButtonForItem:list[i] index:i];
+        [_scroll addSubview:b];
+        [_buttons addObject:b];
+    }
+    _addButton.hidden = !(_editing || list.count == 0);
+    [self setNeedsLayout];
+}
+
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    UIView* handle = [self viewWithTag:1];
+    handle.frame = CGRectMake(0, 0, w, kExfilTrayHandle);
+    _grip.frame = CGRectMake((w - 40) / 2, 10, 40, 5);
+    CGSize editSize = [_editButton sizeThatFits:CGSizeMake(200, kExfilTrayHandle)];
+    _editButton.frame = CGRectMake(w - editSize.width - 6, (kExfilTrayHandle - editSize.height) / 2 + 1, editSize.width, editSize.height);
+
+    // The control bar sits under the resize bar when there's no room off the picture
+    const CGFloat headH = kExfilTrayHandle + (self.padMode ? 0 : self.topReserve);
+    CGFloat areaH = MAX(0, self.bounds.size.height - headH - self.bottomInset);
+    _scroll.frame = CGRectMake(0, headH, w, areaH);
+    BOOL padOn = [Utils exfilPortraitTrackpadEnabled] && !self.padMode;
+    handle.hidden = self.padMode;
+    [self viewWithTag:2].hidden = self.padMode;
+    self.backgroundColor = self.padMode ? UIColor.clearColor : [UIColor colorWithRed:0.07 green:0.075 blue:0.06 alpha:0.97];
+
+    // Buttons fill the row and shrink as you add more; only past the
+    // narrowest size do they wrap to a new row (or scroll, if chosen)
+    const CGFloat pad = 10, gap = self.padMode ? 10 : 6;
+    const CGFloat minW = self.padMode ? 96 : (padOn ? 46 : 54);
+    const CGFloat maxW = self.padMode ? 170 : 110; // wide screens (iPad): keep buttons key-sized
+    NSMutableArray<UIView*>* tiles = [_buttons mutableCopy];
+    if (!_addButton.hidden) [tiles addObject:_addButton];
+    NSInteger n = MAX(1, (NSInteger)tiles.count);
+    BOOL scrollRow = padOn && [Utils exfilPortraitButtonsScroll];
+    NSInteger maxCols = MAX(1, (NSInteger)floor((w - 2 * pad + gap) / (minW + gap)));
+    NSInteger cols, rows;
+    if (scrollRow) {
+        cols = n; rows = 1;
+    } else {
+        cols = MIN(maxCols, n);
+        rows = (n + cols - 1) / cols;
+        cols = (n + rows - 1) / rows; // even rows: 7 buttons → 4 + 3, not 6 + 1
+    }
+    CGFloat bw = floor((w - 2 * pad - (cols - 1) * gap) / cols);
+    bw = MIN(MAX(bw, minW), maxW);
+    CGFloat bh, used, top;
+    if (padOn) {
+        // Buttons along the top, the trackpad fills the rest
+        // Keep ~80 pt for the pad; shrink the keys a little so whole rows fit,
+        // and only past that do the buttons scroll
+        CGFloat room = MAX(48, areaH - 86);
+        bh = MIN(MAX(floor((room - 8 - (rows - 1) * gap) / rows), 32), 38);
+        used = rows * bh + (rows - 1) * gap;
+        top = 2;
+        CGFloat buttonsH = MIN(used + 8, room);
+        _scroll.frame = CGRectMake(0, headH, w, buttonsH);
+        CGFloat padTop = headH + buttonsH + 6;
+        CGFloat padH = self.bounds.size.height - self.bottomInset - padTop - 8;
+        _trackpad.hidden = padH < 56;
+        CGFloat slotW = (self.scrollSlotWidth > 0 && padH >= 110) ? self.scrollSlotWidth : 0;
+        CGFloat padW = w - 2 * pad - (slotW > 0 ? slotW + gap : 0);
+        _trackpad.frame = CGRectMake(pad, padTop, padW, MAX(0, padH));
+        _scrollSlot = slotW > 0 && !_trackpad.hidden ? CGRectMake(pad + padW + gap, padTop, slotW, padH) : CGRectZero;
+    } else {
+        // Taller tray, bigger buttons; any space left over is split evenly
+        _trackpad.hidden = YES;
+        _scrollSlot = CGRectZero;
+        bh = MIN(MAX(floor((areaH - 10 - (rows - 1) * gap) / rows), 40), self.padMode ? 120 : 60);
+        used = rows * bh + (rows - 1) * gap;
+        top = MAX(2, floor((areaH - used) / 2) - 2);
+    }
+    CGFloat contentW = w;
+    for (NSInteger i = 0; i < (NSInteger)tiles.count; i++) {
+        NSInteger r = i / cols, c = i % cols;
+        // Center each row, so a short row isn't stuck to the left
+        NSInteger inRow = MIN(cols, (NSInteger)tiles.count - r * cols);
+        CGFloat rowW = inRow * bw + (inRow - 1) * gap;
+        CGFloat left = MAX(pad, floor((w - rowW) / 2));
+        tiles[i].frame = CGRectMake(left + c * (bw + gap), top + r * (bh + gap), bw, bh);
+        UIView* badge = [tiles[i] viewWithTag:77];
+        if (badge) badge.frame = CGRectMake(bw - 13, 4, 9, 9);
+        contentW = MAX(contentW, left + rowW + pad);
+    }
+    _scroll.alwaysBounceHorizontal = contentW > w;
+    _scroll.showsHorizontalScrollIndicator = contentW > w;
+    _scroll.contentSize = CGSizeMake(contentW, top + used + 8);
+}
+
+#pragma mark Pressing
+
+- (void) pressDown:(UIButton*)b {
+    NSArray* list = ExfilPortraitButtons();
+    if (b.tag >= (NSInteger)list.count) return;
+    NSDictionary* binding = list[b.tag][@"binding"];
+    if (binding == nil) {
+        if (self.onToast) self.onToast(@"NOT SET · TAP EDIT TO CHOOSE A KEY");
+        return;
+    }
+    BOOL locks = ExfilTrayItemLocks(list[b.tag]);
+    if (locks && [_locked containsObject:@(b.tag)]) {
+        // Second tap on a lock button lets it go
+        [Utils exfilImpact:UIImpactFeedbackStyleLight];
+        [_locked removeObject:@(b.tag)];
+        [self pressUp:b];
+        if (self.onToast) self.onToast([NSString stringWithFormat:@"%@ RELEASED", list[b.tag][@"label"]]);
+        return;
+    }
+    [Utils exfilImpact:locks ? UIImpactFeedbackStyleMedium : UIImpactFeedbackStyleLight];
+    b.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35];
+    if (locks) {
+        [_locked addObject:@(b.tag)];
+        b.layer.borderColor = [Utils exfilKhaki].CGColor;
+        b.layer.borderWidth = 1.5;
+        if (self.onToast) self.onToast([NSString stringWithFormat:@"%@ LOCKED ON · TAP AGAIN TO RELEASE", list[b.tag][@"label"]]);
+    }
+    NSString* type = binding[@"type"];
+    if ([type isEqualToString:@"key"]) {
+        short vk = [binding[@"vk"] shortValue];
+        char mods = (char)[binding[@"mods"] intValue];
+        if (mods & MODIFIER_ALT) LiSendKeyboardEvent(0xA4, KEY_ACTION_DOWN, 0);
+        if (mods & MODIFIER_CTRL) LiSendKeyboardEvent(0xA2, KEY_ACTION_DOWN, 0);
+        if (mods & MODIFIER_SHIFT) LiSendKeyboardEvent(0xA0, KEY_ACTION_DOWN, 0);
+        LiSendKeyboardEvent(vk, KEY_ACTION_DOWN, mods);
+        _held[@(b.tag)] = binding;
+    } else if ([type isEqualToString:@"lmb"] || [type isEqualToString:@"rmb"]) {
+        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, [type isEqualToString:@"lmb"] ? BUTTON_LEFT : BUTTON_RIGHT);
+        _held[@(b.tag)] = binding;
+    } else {
+        ExfilPerformBinding(binding); // wheel, middle click: one shot
+    }
+}
+
+- (void) releaseBinding:(NSDictionary*)binding {
+    NSString* type = binding[@"type"];
+    if ([type isEqualToString:@"key"]) {
+        short vk = [binding[@"vk"] shortValue];
+        char mods = (char)[binding[@"mods"] intValue];
+        LiSendKeyboardEvent(vk, KEY_ACTION_UP, mods);
+        if (mods & MODIFIER_SHIFT) LiSendKeyboardEvent(0xA0, KEY_ACTION_UP, 0);
+        if (mods & MODIFIER_CTRL) LiSendKeyboardEvent(0xA2, KEY_ACTION_UP, 0);
+        if (mods & MODIFIER_ALT) LiSendKeyboardEvent(0xA4, KEY_ACTION_UP, 0);
+    } else if ([type isEqualToString:@"lmb"] || [type isEqualToString:@"rmb"]) {
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, [type isEqualToString:@"lmb"] ? BUTTON_LEFT : BUTTON_RIGHT);
+    }
+}
+
+- (void) pressUp:(UIButton*)b {
+    if ([_locked containsObject:@(b.tag)]) return; // lifting your finger keeps a lock button held
+    b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
+    b.layer.borderWidth = 0.75;
+    b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.3].CGColor;
+    NSDictionary* binding = _held[@(b.tag)];
+    if (binding == nil) return;
+    [_held removeObjectForKey:@(b.tag)];
+    [self releaseBinding:binding];
+}
+
+- (void) releaseAll {
+    [_trackpad releaseAll];
+    for (NSNumber* i in _held.allKeys) {
+        [self releaseBinding:_held[i]];
+        if (i.integerValue < (NSInteger)_buttons.count) {
+            UIButton* b = _buttons[i.integerValue];
+            b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
+            b.layer.borderWidth = 0.75;
+            b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.3].CGColor;
+        }
+    }
+    [_held removeAllObjects];
+    [_locked removeAllObjects];
+}
+
+#pragma mark Resizing
+
+- (void) dragged:(UIPanGestureRecognizer*)pan {
+    CGFloat maxH = MAX(78, self.superview.bounds.size.height * 0.5);
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        _dragStart = self.bounds.size.height - self.bottomInset;
+        _grip.backgroundColor = [Utils exfilKhaki];
+    }
+    CGFloat h = MIN(MAX(_dragStart - [pan translationInView:self.superview].y, 78), maxH);
+    if (pan.state == UIGestureRecognizerStateChanged) {
+        if (self.onDragHeight) self.onDragHeight(h);
+    } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        _grip.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.55];
+        if (self.onDragEnded) self.onDragEnded(h);
+    }
+}
+
+#pragma mark Editing
+
+- (void) presentSheet:(UIAlertController*)sheet from:(UIView*)source {
+    UIViewController* host = self.host;
+    if (host == nil) return;
+    sheet.popoverPresentationController.sourceView = source;
+    sheet.popoverPresentationController.sourceRect = source.bounds;
+    ExfilPresent(host, sheet, 0);
+}
+
+- (void) setBinding:(NSDictionary*)binding atIndex:(NSInteger)index {
+    NSMutableArray* list = [ExfilPortraitButtons() mutableCopy];
+    if (index >= (NSInteger)list.count) return;
+    NSMutableDictionary* item = [list[index] mutableCopy];
+    item[@"binding"] = binding;
+    list[index] = item;
+    ExfilSavePortraitButtons(list);
+    [self reloadButtons];
+    if (self.onToast) self.onToast([NSString stringWithFormat:@"%@ → %@", item[@"label"], ExfilBindingLabel(binding)]);
+}
+
+- (void) pickBindingForIndex:(NSInteger)index from:(UIView*)source {
+    NSArray* list = ExfilPortraitButtons();
+    if (index >= (NSInteger)list.count) return;
+    NSString* name = list[index][@"label"];
+    UIAlertController* sheet = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"%@ PRESSES…", name]
+                                                                   message:@"Keys are held for as long as you touch the button, or until you tap again if it's set to lock on."
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    void (^save)(NSDictionary*) = ^(NSDictionary* b) { [weakSelf setBinding:b atIndex:index]; };
+    void (^askKey)(int) = ^(int mods) {
+        if (weakSelf.host) ExfilAskKey(weakSelf.host, mods, name, save, weakSelf.onToast);
+    };
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(0); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Ctrl + key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(MODIFIER_CTRL); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Shift + key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(MODIFIER_SHIFT); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Alt + key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(MODIFIER_ALT); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Hold Ctrl" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(ExfilKeyBinding(0xA2)); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Hold Shift" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(ExfilKeyBinding(0xA0)); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Hold Alt" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(ExfilKeyBinding(0xA4)); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Left click" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"lmb" }); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Right click" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"rmb" }); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Middle click" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"mmb" }); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Mouse wheel up" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"wheelUp" }); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Mouse wheel down" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"wheelDown" }); }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentSheet:sheet from:source];
+}
+
+- (void) askName:(NSString*)title current:(NSString*)current done:(void (^)(NSString*))done {
+    UIViewController* host = self.host;
+    if (host == nil) return;
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:@"A short name, up to 6 letters, e.g. TAB, ESC, CTRL, MAP."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
+        field.text = current;
+        field.placeholder = @"NAME";
+        field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:current ? @"Save" : @"Next" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        NSString* label = [[alert.textFields.firstObject.text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] uppercaseString];
+        if (label.length == 0) label = @"BTN";
+        if (label.length > 6) label = [label substringToIndex:6];
+        done(label);
+    }]];
+    ExfilPresent(host, alert, 0);
+}
+
+- (void) addTapped {
+    __weak typeof(self) weakSelf = self;
+    [self askName:@"NEW BUTTON" current:nil done:^(NSString* label) {
+        NSMutableArray* list = [ExfilPortraitButtons() mutableCopy];
+        [list addObject:@{ @"id": NSUUID.UUID.UUIDString, @"label": label }];
+        ExfilSavePortraitButtons(list);
+        [weakSelf reloadButtons];
+        [weakSelf layoutIfNeeded];
+        // Straight on to choosing what it presses
+        typeof(self) me = weakSelf;
+        UIButton* added = me ? me->_buttons.lastObject : nil;
+        if (added) [me pickBindingForIndex:list.count - 1 from:added];
+    }];
+}
+
+- (void) moveIndex:(NSInteger)index by:(NSInteger)delta {
+    NSMutableArray* list = [ExfilPortraitButtons() mutableCopy];
+    NSInteger to = index + delta;
+    if (index < 0 || to < 0 || index >= (NSInteger)list.count || to >= (NSInteger)list.count) return;
+    [list exchangeObjectAtIndex:index withObjectAtIndex:to];
+    ExfilSavePortraitButtons(list);
+    [self reloadButtons];
+}
+
+- (void) editTapped:(UIButton*)b {
+    NSInteger index = b.tag;
+    NSArray* list = ExfilPortraitButtons();
+    if (index >= (NSInteger)list.count) return;
+    NSDictionary* item = list[index];
+    UIAlertController* sheet = [UIAlertController alertControllerWithTitle:item[@"label"]
+                                                                   message:[@"Presses " stringByAppendingString:ExfilBindingLabel(item[@"binding"])]
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    __weak UIButton* weakButton = b;
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Change what it presses…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        [weakSelf pickBindingForIndex:index from:weakButton ?: weakSelf];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Rename…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        [weakSelf askName:@"RENAME BUTTON" current:item[@"label"] done:^(NSString* label) {
+            NSMutableArray* all = [ExfilPortraitButtons() mutableCopy];
+            if (index >= (NSInteger)all.count) return;
+            NSMutableDictionary* changed = [all[index] mutableCopy];
+            changed[@"label"] = label;
+            all[index] = changed;
+            ExfilSavePortraitButtons(all);
+            [weakSelf reloadButtons];
+        }];
+    }]];
+    NSString* bt = item[@"binding"][@"type"];
+    if ([bt isEqualToString:@"key"] || [bt isEqualToString:@"lmb"] || [bt isEqualToString:@"rmb"]) {
+        BOOL lock = [item[@"lock"] boolValue];
+        NSString* t = lock ? @"Hold while touching (turn lock off)" : @"Lock on: tap to hold, tap again to let go";
+        [sheet addAction:[UIAlertAction actionWithTitle:t style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+            NSMutableArray* all = [ExfilPortraitButtons() mutableCopy];
+            if (index >= (NSInteger)all.count) return;
+            NSMutableDictionary* changed = [all[index] mutableCopy];
+            changed[@"lock"] = @(!lock);
+            all[index] = changed;
+            ExfilSavePortraitButtons(all);
+            [weakSelf reloadButtons];
+            typeof(self) me = weakSelf;
+            if (me.onToast) me.onToast(lock ? [NSString stringWithFormat:@"%@ HOLDS WHILE TOUCHED", item[@"label"]]
+                                            : [NSString stringWithFormat:@"%@ NOW LOCKS ON", item[@"label"]]);
+        }]];
+    }
+    if (index > 0) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Move earlier" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { [weakSelf moveIndex:index by:-1]; }]];
+    }
+    if (index < (NSInteger)list.count - 1) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Move later" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { [weakSelf moveIndex:index by:1]; }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Delete" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* a) {
+        NSMutableArray* all = [ExfilPortraitButtons() mutableCopy];
+        if (index < (NSInteger)all.count) [all removeObjectAtIndex:index];
+        ExfilSavePortraitButtons(all);
+        [weakSelf reloadButtons];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentSheet:sheet from:b];
+}
+
+@end
+
+@implementation ExfilExternalPad {
+    UIView* _bar;
+    NSArray<UIButton*>* _modeButtons;
+    UILabel* _title;
+    ExfilTrackpadView* _trackpad;
+    UILabel* _sideways;
+}
+
+- (instancetype) initWithHost:(UIViewController*)host toast:(void (^)(NSString* text))toast {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        self.backgroundColor = [UIColor colorWithRed:0.05 green:0.055 blue:0.045 alpha:1];
+        self.multipleTouchEnabled = YES;
+
+        _title = [[UILabel alloc] init];
+        _title.attributedText = [[NSAttributedString alloc] initWithString:@"SHOWING ON YOUR DISPLAY" attributes:@{
+            NSFontAttributeName: [Utils exfilFontOfSize:12], NSKernAttributeName: @2,
+            NSForegroundColorAttributeName: [[Utils exfilKhaki] colorWithAlphaComponent:0.7] }];
+        _title.textAlignment = NSTextAlignmentCenter;
+        [self addSubview:_title];
+
+        _bar = [[UIView alloc] init];
+        [Utils styleExfilPanel:_bar];
+        [self addSubview:_bar];
+        NSArray* names = @[@"TRACKPAD", @"KEYBINDS", @"CONTROLLER"];
+        NSArray* symbols = @[@"rectangle.and.hand.point.up.left", @"square.grid.3x2", @"gamecontroller"];
+        NSMutableArray* buttons = [NSMutableArray array];
+        for (NSInteger i = 0; i < 3; i++) {
+            UIButtonConfiguration* c = [UIButtonConfiguration plainButtonConfiguration];
+            c.image = [UIImage systemImageNamed:symbols[i] withConfiguration:ExfilSymbolConfig(13)];
+            c.imagePadding = 4;
+            c.contentInsets = NSDirectionalEdgeInsetsMake(4, 2, 4, 2);
+            c.titleLineBreakMode = NSLineBreakByClipping;
+            c.attributedTitle = [[NSAttributedString alloc] initWithString:names[i] attributes:@{
+                NSFontAttributeName: [Utils exfilFontOfSize:12], NSKernAttributeName: @0.5 }];
+            UIButton* b = [UIButton buttonWithConfiguration:c primaryAction:nil];
+            b.tag = i;
+            b.layer.cornerRadius = 2;
+            b.titleLabel.adjustsFontSizeToFitWidth = YES;
+            [b addTarget:self action:@selector(modeTapped:) forControlEvents:UIControlEventTouchUpInside];
+            [_bar addSubview:b];
+            [buttons addObject:b];
+        }
+        _modeButtons = buttons;
+
+        _trackpad = [[ExfilTrackpadView alloc] initWithFrame:CGRectZero];
+        [self addSubview:_trackpad];
+
+        _keybindPad = [[ExfilPortraitTray alloc] initWithFrame:CGRectMake(0, 0, 300, 300)];
+        _keybindPad.padMode = YES;
+        _keybindPad.host = host;
+        _keybindPad.onToast = toast;
+        [self addSubview:_keybindPad];
+
+        _sideways = [[UILabel alloc] init];
+        _sideways.numberOfLines = 0;
+        _sideways.textAlignment = NSTextAlignmentCenter;
+        _sideways.userInteractionEnabled = NO;
+        [self addSubview:_sideways];
+
+        _mode = MIN(MAX([[NSUserDefaults standardUserDefaults] integerForKey:@"ExfilExternalPadMode"], 0), 2);
+        [self applyMode];
+    }
+    return self;
+}
+
+- (void) modeTapped:(UIButton*)b {
+    if (b.tag == _mode) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    self.mode = b.tag;
+    [[NSUserDefaults standardUserDefaults] setInteger:b.tag forKey:@"ExfilExternalPadMode"];
+    if (self.onMode) self.onMode(b.tag);
+}
+
+- (void) setMode:(NSInteger)mode {
+    [self releaseAll];
+    _mode = mode;
+    [self applyMode];
+}
+
+- (void) setNeedsSideways:(BOOL)needsSideways {
+    _needsSideways = needsSideways;
+    [self applyMode];
+}
+
+- (void) applyMode {
+    for (UIButton* b in _modeButtons) {
+        BOOL on = b.tag == _mode;
+        b.backgroundColor = on ? [Utils exfilKhaki] : UIColor.clearColor;
+        b.tintColor = on ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] : [Utils exfilBone];
+    }
+    _trackpad.hidden = _mode != 0;
+    _keybindPad.hidden = _mode != 1;
+    if (_mode == 1) [_keybindPad reloadButtons];
+    _sideways.hidden = _mode != 2;
+    NSString* head = _needsSideways ? @"TURN YOUR PHONE SIDEWAYS" : @"CONTROLLER ON";
+    NSString* body = _needsSideways ? @"\nThe controller needs the phone on its side" : @"";
+    NSMutableAttributedString* t = [[NSMutableAttributedString alloc] initWithString:head attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:18], NSKernAttributeName: @2, NSForegroundColorAttributeName: [Utils exfilKhaki] }];
+    [t appendAttributedString:[[NSAttributedString alloc] initWithString:body attributes:@{
+        NSFontAttributeName: [Utils exfilBodyFontOfSize:13], NSForegroundColorAttributeName: [[Utils exfilBone] colorWithAlphaComponent:0.6] }]];
+    _sideways.attributedText = t;
+    [self setNeedsLayout];
+}
+
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    UIEdgeInsets safe = self.safeAreaInsets;
+    UIEdgeInsets in = self.contentInsets;
+    CGFloat left = MAX(safe.left, 12) + in.left, right = MAX(safe.right, 12) + in.right;
+    CGFloat w = self.bounds.size.width - left - right;
+    CGFloat top = MAX(safe.top, 8) + in.top;
+    _title.frame = CGRectMake(left, top, w, 16);
+    CGFloat barW = MIN(w, 420), barH = 36;
+    _bar.frame = CGRectMake(left + (w - barW) / 2, top + 20, barW, barH);
+    CGFloat bw = (barW - 8) / 3;
+    for (UIButton* b in _modeButtons) b.frame = CGRectMake(4 + b.tag * bw, 4, bw, barH - 8);
+    CGFloat contentTop = CGRectGetMaxY(_bar.frame) + 10;
+    CGFloat bottom = self.bounds.size.height - MAX(safe.bottom, 8) - in.bottom;
+    CGRect content = CGRectMake(left, contentTop, w, MAX(0, bottom - contentTop));
+    _trackpad.frame = content;
+    _keybindPad.frame = CGRectInset(content, -10, 0);
+    _sideways.frame = content;
+}
+
+- (void) releaseAll {
+    [_trackpad releaseAll];
+    [_keybindPad releaseAll];
+}
+
+@end
+
+#if !TARGET_OS_TV
+#pragma mark - Exfil connecting screen
+
+// Shown while the phone and the PC set up the stream: a dark tactical
+// screen with corner brackets, a segmented progress bar for the handshake
+// steps, the current step in words, and an elapsed timer.
+static const NSInteger kExfilLinkSteps = 6;
+
+@interface ExfilLinkView : UIView
+// The part of the screen the picture uses (view coordinates); the panel is
+// centered there, clear of the portrait buttons. Empty = the whole safe area.
+@property (nonatomic) CGRect contentRect;
+- (void) resetWithTitle:(NSString*)title detail:(NSString*)detail;
+- (void) setStep:(NSInteger)step text:(NSString*)text;
+- (void) finish;
+@end
+
+@implementation ExfilLinkView {
+    UILabel* _eyebrow;
+    UILabel* _title;
+    UILabel* _detail;
+    NSArray<UIView*>* _segments;
+    UILabel* _status;
+    UILabel* _timer;
+    UILabel* _tip;
+    CAShapeLayer* _brackets;
+    UIView* _sweep;
+    NSTimer* _clock;
+    CFTimeInterval _startTime;
+    NSInteger _step;
+}
+
+static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
+    UILabel* l = [[UILabel alloc] init];
+    l.font = font;
+    l.textColor = color;
+    l.textAlignment = NSTextAlignmentCenter;
+    l.adjustsFontSizeToFitWidth = YES;
+    l.minimumScaleFactor = 0.6;
+    l.userInteractionEnabled = NO;
+    l.tag = (NSInteger)(kern * 10);
+    return l;
+}
+
+- (void) setText:(NSString*)text on:(UILabel*)label {
+    label.attributedText = [[NSAttributedString alloc] initWithString:(text ?: @"").uppercaseString attributes:@{
+        NSFontAttributeName: label.font, NSForegroundColorAttributeName: label.textColor,
+        NSKernAttributeName: @(label.tag / 10.0) }];
+}
+
+- (instancetype) initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = [UIColor colorWithRed:0.035 green:0.04 blue:0.032 alpha:1];
+        self.userInteractionEnabled = NO;
+        self.accessibilityViewIsModal = NO;
+
+        _brackets = [CAShapeLayer layer];
+        _brackets.strokeColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.5].CGColor;
+        _brackets.fillColor = UIColor.clearColor.CGColor;
+        _brackets.lineWidth = 1.5;
+        [self.layer addSublayer:_brackets];
+
+        _eyebrow = ExfilLinkLabel([Utils exfilFontOfSize:12], [[Utils exfilKhaki] colorWithAlphaComponent:0.75], 5);
+        _title = ExfilLinkLabel([Utils exfilFontOfSize:30], [Utils exfilBone], 3);
+        _detail = ExfilLinkLabel([Utils exfilBodyFontOfSize:14], [[Utils exfilKhaki] colorWithAlphaComponent:0.85], 1.5);
+        _status = ExfilLinkLabel([Utils exfilFontOfSize:15], [Utils exfilBone], 2);
+        _timer = ExfilLinkLabel([UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold], [[Utils exfilKhaki] colorWithAlphaComponent:0.7], 1);
+        _tip = ExfilLinkLabel([Utils exfilBodyFontOfSize:12], [[Utils exfilKhaki] colorWithAlphaComponent:0.55], 1.5);
+        for (UILabel* l in @[_eyebrow, _title, _detail, _status, _timer, _tip]) [self addSubview:l];
+
+        NSMutableArray* segs = [NSMutableArray array];
+        for (NSInteger i = 0; i < kExfilLinkSteps; i++) {
+            UIView* s = [[UIView alloc] init];
+            s.layer.borderWidth = 1;
+            s.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35].CGColor;
+            s.clipsToBounds = YES;
+            [self addSubview:s];
+            [segs addObject:s];
+        }
+        _segments = segs;
+
+        // A bright sliver that runs across the step in progress
+        _sweep = [[UIView alloc] init];
+        _sweep.backgroundColor = [[Utils exfilFlare] colorWithAlphaComponent:0.55];
+
+        [self setText:@"Exfil · secure link" on:_eyebrow];
+        [self setText:@"Swipe from the left edge to cancel" on:_tip];
+    }
+    return self;
+}
+
+- (void) resetWithTitle:(NSString*)title detail:(NSString*)detail {
+    [self.layer removeAllAnimations];
+    self.alpha = 1;
+    self.hidden = NO;
+    [self setText:title on:_title];
+    [self setText:detail on:_detail];
+    _startTime = CACurrentMediaTime();
+    _step = -1;
+    [self setStep:0 text:@"Contacting your PC"];
+    [self tick];
+    [_clock invalidate];
+    __weak typeof(self) weakSelf = self;
+    _clock = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer* t) { [weakSelf tick]; }];
+    [self setNeedsLayout];
+}
+
+- (void) tick {
+    int secs = (int)(CACurrentMediaTime() - _startTime);
+    _timer.text = [NSString stringWithFormat:@"T+%02d:%02d", secs / 60, secs % 60];
+}
+
+- (void) setStep:(NSInteger)step text:(NSString*)text {
+    step = MIN(MAX(step, 0), kExfilLinkSteps - 1);
+    if (step < _step) return;   // stages only move forward
+    _step = step;
+    [self setText:[@"▸ " stringByAppendingString:text ?: @""] on:_status];
+    self.accessibilityLabel = text;
+    for (NSInteger i = 0; i < kExfilLinkSteps; i++) {
+        UIView* s = _segments[i];
+        s.backgroundColor = i < step ? [[Utils exfilKhaki] colorWithAlphaComponent:0.8] : UIColor.clearColor;
+        s.layer.borderColor = (i == step ? [[Utils exfilFlare] colorWithAlphaComponent:0.8]
+                               : [[Utils exfilKhaki] colorWithAlphaComponent:i < step ? 0.8 : 0.35]).CGColor;
+    }
+    [_sweep removeFromSuperview];
+    [_segments[step] addSubview:_sweep];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+    [self startSweep];
+}
+
+- (void) startSweep {
+    UIView* seg = _sweep.superview;
+    if (seg == nil || seg.bounds.size.width <= 0) return;
+    CGFloat w = MAX(8, seg.bounds.size.width * 0.35);
+    _sweep.frame = CGRectMake(-w, 0, w, seg.bounds.size.height);
+    [_sweep.layer removeAllAnimations];
+    CABasicAnimation* run = [CABasicAnimation animationWithKeyPath:@"position.x"];
+    run.fromValue = @(-w / 2);
+    run.toValue = @(seg.bounds.size.width + w / 2);
+    run.duration = 0.9;
+    run.repeatCount = HUGE_VALF;
+    run.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [_sweep.layer addAnimation:run forKey:@"sweep"];
+}
+
+- (void) finish {
+    [_clock invalidate];
+    _clock = nil;
+    [self setStep:kExfilLinkSteps - 1 text:@"Link established"];
+    for (UIView* s in _segments) s.backgroundColor = [[Utils exfilFlare] colorWithAlphaComponent:0.7];
+    [UIView animateWithDuration:0.35 delay:0.15 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.alpha = 0;
+    } completion:^(BOOL done) {
+        if (done) self.hidden = YES;
+    }];
+}
+
+- (void) setContentRect:(CGRect)contentRect {
+    if (CGRectEqualToRect(contentRect, _contentRect)) return;
+    _contentRect = contentRect;
+    [self setNeedsLayout];
+}
+
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    UIEdgeInsets safe = self.safeAreaInsets;
+    // Center on the picture's area (above the portrait buttons), kept inside the safe area.
+    // Equal margins left and right, so a camera notch on one side doesn't push it off-center.
+    CGFloat side = MAX(safe.left, safe.right);
+    CGRect area = UIEdgeInsetsInsetRect(b, UIEdgeInsetsMake(safe.top, side, safe.bottom, side));
+    if (!CGRectIsEmpty(_contentRect)) {
+        CGRect inside = CGRectIntersection(_contentRect, area);
+        area = CGRectIsEmpty(inside) ? _contentRect : inside;
+    }
+    BOOL compact = area.size.height < 300 || area.size.width < 300;
+    CGRect frame = CGRectInset(area, compact ? 10 : 18, compact ? 10 : 18);
+
+    // Corner brackets around the picture's area
+    CGFloat L = MIN(compact ? 20 : 28, MIN(frame.size.width, frame.size.height) / 5);
+    UIBezierPath* p = [UIBezierPath bezierPath];
+    CGFloat x0 = CGRectGetMinX(frame), x1 = CGRectGetMaxX(frame), y0 = CGRectGetMinY(frame), y1 = CGRectGetMaxY(frame);
+    [p moveToPoint:CGPointMake(x0, y0 + L)]; [p addLineToPoint:CGPointMake(x0, y0)]; [p addLineToPoint:CGPointMake(x0 + L, y0)];
+    [p moveToPoint:CGPointMake(x1 - L, y0)]; [p addLineToPoint:CGPointMake(x1, y0)]; [p addLineToPoint:CGPointMake(x1, y0 + L)];
+    [p moveToPoint:CGPointMake(x1, y1 - L)]; [p addLineToPoint:CGPointMake(x1, y1)]; [p addLineToPoint:CGPointMake(x1 - L, y1)];
+    [p moveToPoint:CGPointMake(x0 + L, y1)]; [p addLineToPoint:CGPointMake(x0, y1)]; [p addLineToPoint:CGPointMake(x0, y1 - L)];
+    _brackets.path = p.CGPath;
+    _brackets.frame = b;
+
+    // Compact (folded, upright): no eyebrow or tip, a smaller title, tighter rows
+    _eyebrow.hidden = compact;
+    _tip.hidden = compact || frame.size.height < 360;
+    _title.font = [Utils exfilFontOfSize:compact ? 22 : 30];
+    _title.attributedText = _title.attributedText.string.length > 0 ? [[NSAttributedString alloc] initWithString:_title.attributedText.string attributes:@{
+        NSFontAttributeName: _title.font, NSForegroundColorAttributeName: _title.textColor, NSKernAttributeName: @(compact ? 2 : 3) }] : nil;
+    CGFloat eyebrowH = compact ? 0 : 22, titleH = compact ? 28 : 36, titleGap = 4;
+    CGFloat detailH = compact ? 18 : 20, detailGap = compact ? 14 : 22, barH = 10, barGap = compact ? 8 : 10, statusH = 20, timerH = 16;
+    CGFloat total = eyebrowH + titleH + titleGap + detailH + detailGap + barH + barGap + statusH + timerH;
+
+    CGFloat w = MIN(360, frame.size.width - 24);
+    CGFloat left = floor(CGRectGetMidX(frame) - w / 2);
+    CGFloat y = floor(CGRectGetMidY(frame) - total / 2);
+    if (!compact) { _eyebrow.frame = CGRectMake(left, y, w, 16); }
+    y += eyebrowH;
+    _title.frame = CGRectMake(left, y, w, titleH); y += titleH + titleGap;
+    _detail.frame = CGRectMake(left, y, w, detailH); y += detailH + detailGap;
+
+    CGFloat gap = 4, segW = (w - gap * (kExfilLinkSteps - 1)) / kExfilLinkSteps;
+    for (NSInteger i = 0; i < kExfilLinkSteps; i++) {
+        _segments[i].frame = CGRectMake(left + i * (segW + gap), y, segW, barH);
+    }
+    y += barH + barGap;
+    // Status and timer centered under the bar, like everything else
+    _status.frame = CGRectMake(left, y, w, statusH); y += statusH;
+    _timer.frame = CGRectMake(left, y, w, timerH);
+
+    _tip.frame = CGRectMake(left, y1 - 30, w, 18);
+    if (_sweep.superview != nil && _sweep.layer.animationKeys.count == 0) [self startSweep];
+}
+
+- (void) didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window == nil) { [_clock invalidate]; _clock = nil; }
+}
+
+@end
+#endif
+
+@implementation StreamFrameViewController {
+    ControllerSupport *_controllerSupport;
+    StreamManager *_streamMan;
+    TemporarySettings *_settings;
+    NSTimer *_inactivityTimer;
+    NSTimer *_statsUpdateTimer;
+    UITapGestureRecognizer *_menuTapGestureRecognizer;
+    UITapGestureRecognizer *_menuDoubleTapGestureRecognizer;
+    UITapGestureRecognizer *_playPauseTapGestureRecognizer;
+    UITextView *_overlayView;
+    UILabel *_stageLabel;
+    UILabel *_tipLabel;
+    UIActivityIndicatorView *_spinner;
+#if !TARGET_OS_TV
+    ExfilLinkView *_linkView;
+#endif
+    StreamView *_streamView;
+    UIScrollView *_scrollView;
+    BOOL _userIsInteracting;
+    CGSize _keyboardSize;
+
+    // Exfil: restarting the stream to follow a screen size change
+    BOOL _restarting;
+    BOOL _exfilAwaitingPicture;    // a resize restart hasn't shown a picture yet
+    NSInteger _exfilRestartRetries; // quiet retries used for the current restart
+#if !TARGET_OS_TV
+    // Exfil controls: a dock (keyboard, pointer mode, hide, disconnect),
+    // a scroll strip on the right edge, and a grabber to bring them back
+    UIView *_exfilDock;
+    UIView *_exfilModeHighlight;
+    UIButton *_exfilTouchButton;
+    UIButton *_exfilTrackpadButton;
+    ExfilScrollStrip *_exfilScrollStrip;
+    UIView *_exfilGrabber;
+    UILabel *_exfilToast;
+    NSTimer *_exfilFadeTimer;
+    BOOL _exfilHidden;
+    UIButton *_exfilMonitorButton;
+    UIVisualEffectView *_exfilHud;
+    UILabel *_exfilHudLabel;
+    NSTimer *_exfilHudTimer;
+    BOOL _exfilKeyboardUp;
+    ExfilCombatOverlay *_exfilCombat;
+    UIButton *_exfilCombatButton;
+    UIButton *_exfilLayoutButton;
+    UIButton *_exfilLookButton;       // combat look sensitivity, right from the dock
+    UIView *_exfilLookPanel;
+    UIButton *_exfilLookDismiss;
+    UILabel *_exfilLookValue;
+    UISlider *_exfilLookSlider;
+    BOOL _exfilInventory;          // combat controls set aside while the inventory is open
+    UIView *_exfilBackToCombat;     // the TAB button kept on screen while the inventory is open
+    NSLayoutConstraint *_exfilStripCenterY;
+    ExfilPortraitTray *_exfilTray;             // portrait buttons under the stream
+    UILayoutGuide *_exfilStreamGuide;          // the part of the screen the stream picture gets
+    NSLayoutConstraint *_exfilStreamGuideBottom;
+    NSLayoutConstraint *_exfilDockOnStream;    // dock's bottom against the stream area
+    NSLayoutConstraint *_exfilStripTrailing;
+    NSLayoutConstraint *_exfilStripHeight;
+    NSLayoutConstraint *_exfilHudLeft;         // the monitor can be dragged anywhere
+    NSLayoutConstraint *_exfilHudTop;
+    CGPoint _exfilHudDragStart;
+    BOOL _exfilHudDragging;
+    NSMutableArray<NSLayoutConstraint*> *_exfilDockSizes;
+    UIView *_exfilExternalView;        // the picture on a plugged-in monitor
+    ExfilExternalPad *_exfilExternalPad; // the phone's controls while the picture is on the monitor
+    BOOL _exfilOnExternal;
+    NSLayoutConstraint *_exfilGrabberOnStream;
+    CGFloat _exfilTrayLiveHeight;
+    NSString* _exfilRestartText;
+    BOOL _exfilResumeOnRestart;
+    UIButton* _exfilOutputButton;
+    UIButton* _exfilClipboardButton;
+    BOOL _exfilSpeedTestRunning;              // while the bar is being dragged, else 0
+    UIButton* _exfilScreensButton;             // pick which PC monitor the stream shows
+    NSInteger _exfilShownScreen;               // 1-based monitor picked this session, 0 = Apollo's default
+    UIView* _exfilWeakBanner;                  // "Weak connection" with lighter-stream choices
+    NSDate* _exfilWeakShownAt;
+    BOOL _exfilWeakDismissed;                  // closed with ✕: don't ask again this stream
+#endif
+    NSTimer *_resizeTimer;
+
+#if !TARGET_OS_TV
+    UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;
+#endif
+}
+
+- (void)viewDidAppear:(BOOL)animated
+{
+    [super viewDidAppear:animated];
+    
+#if !TARGET_OS_TV
+    [[self revealViewController] setPrimaryViewController:self];
+#endif
+}
+
+#if TARGET_OS_TV
+- (void)controllerPauseButtonPressed:(id)sender { }
+- (void)controllerPauseButtonDoublePressed:(id)sender {
+    Log(LOG_I, @"Menu double-pressed -- backing out of stream");
+    [self returnToMainFrame];
+}
+- (void)controllerPlayPauseButtonPressed:(id)sender {
+    Log(LOG_I, @"Play/Pause button pressed -- backing out of stream");
+    [self returnToMainFrame];
+}
+#endif
+
+
+- (void)viewDidLoad
+{
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    [super viewDidLoad];
+    
+    [self.navigationController setNavigationBarHidden:YES animated:YES];
+    
+    [UIApplication sharedApplication].idleTimerDisabled = YES;
+    
+    _settings = [[[DataManager alloc] init] getSettings];
+    
+    _stageLabel = [[UILabel alloc] init];
+    [_stageLabel setUserInteractionEnabled:NO];
+    [_stageLabel setText:[NSString stringWithFormat:@"Starting %@...", self.streamConfig.appName]];
+    [_stageLabel sizeToFit];
+    _stageLabel.textAlignment = NSTextAlignmentCenter;
+    _stageLabel.textColor = [UIColor whiteColor];
+    _stageLabel.center = CGPointMake(self.view.frame.size.width / 2, self.view.frame.size.height / 2);
+    
+    _spinner = [[UIActivityIndicatorView alloc] init];
+    [_spinner setUserInteractionEnabled:NO];
+#if TARGET_OS_TV
+    [_spinner setActivityIndicatorViewStyle:UIActivityIndicatorViewStyleWhiteLarge];
+#else
+    [_spinner setActivityIndicatorViewStyle:UIActivityIndicatorViewStyleWhite];
+#endif
+    [_spinner sizeToFit];
+    [_spinner startAnimating];
+    _spinner.center = CGPointMake(self.view.frame.size.width / 2, self.view.frame.size.height / 2 - _stageLabel.frame.size.height - _spinner.frame.size.height);
+    
+#if !TARGET_OS_TV
+    __weak typeof(self) weakPadSelf = self;
+    [ExfilGamepad shared].onStatus = ^(NSString* text) { [weakPadSelf showExfilToast:text]; };
+#endif
+    _controllerSupport = [[ControllerSupport alloc] initWithConfig:self.streamConfig delegate:self];
+    _inactivityTimer = nil;
+    
+    CGRect streamRect = [self exfilStreamRect];
+#if TARGET_OS_TV
+    BOOL useScrollView = _settings.absoluteTouchMode;
+#else
+    BOOL useScrollView = YES;   // pinch to zoom: touch mode, and upright in either mode
+#endif
+    _streamView = [[StreamView alloc] initWithFrame:useScrollView ? (CGRect){CGPointZero, streamRect.size} : streamRect];
+    [_streamView setupStreamView:_controllerSupport interactionDelegate:self config:self.streamConfig];
+    
+#if TARGET_OS_TV
+    if (!_menuTapGestureRecognizer || !_menuDoubleTapGestureRecognizer || !_playPauseTapGestureRecognizer) {
+        _menuTapGestureRecognizer = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(controllerPauseButtonPressed:)];
+        _menuTapGestureRecognizer.allowedPressTypes = @[@(UIPressTypeMenu)];
+
+        _playPauseTapGestureRecognizer = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(controllerPlayPauseButtonPressed:)];
+        _playPauseTapGestureRecognizer.allowedPressTypes = @[@(UIPressTypePlayPause)];
+        
+        _menuDoubleTapGestureRecognizer = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(controllerPauseButtonDoublePressed:)];
+        _menuDoubleTapGestureRecognizer.numberOfTapsRequired = 2;
+        [_menuTapGestureRecognizer requireGestureRecognizerToFail:_menuDoubleTapGestureRecognizer];
+        _menuDoubleTapGestureRecognizer.allowedPressTypes = @[@(UIPressTypeMenu)];
+    }
+    
+    [self.view addGestureRecognizer:_menuTapGestureRecognizer];
+    [self.view addGestureRecognizer:_menuDoubleTapGestureRecognizer];
+    [self.view addGestureRecognizer:_playPauseTapGestureRecognizer];
+
+#else
+    _exitSwipeRecognizer = [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:self action:@selector(edgeSwiped)];
+    _exitSwipeRecognizer.edges = UIRectEdgeLeft;
+    _exitSwipeRecognizer.delaysTouchesBegan = NO;
+    _exitSwipeRecognizer.delaysTouchesEnded = NO;
+    
+    [self.view addGestureRecognizer:_exitSwipeRecognizer];
+#endif
+    
+    _tipLabel = [[UILabel alloc] init];
+    [_tipLabel setUserInteractionEnabled:NO];
+    
+#if TARGET_OS_TV
+    [_tipLabel setText:@"Tip: Tap the Play/Pause button on the Apple TV Remote to disconnect from your PC"];
+#else
+    [_tipLabel setText:@"Tip: Swipe from the left edge to disconnect from your PC"];
+#endif
+    
+    [_tipLabel sizeToFit];
+    _tipLabel.textColor = [UIColor whiteColor];
+    _tipLabel.textAlignment = NSTextAlignmentCenter;
+    _tipLabel.center = CGPointMake(self.view.frame.size.width / 2, self.view.frame.size.height * 0.9);
+    
+    _streamMan = [[StreamManager alloc] initWithConfig:self.streamConfig
+                                            renderView:[self exfilRenderView]
+                                   connectionCallbacks:self];
+    NSOperationQueue* opQueue = [[NSOperationQueue alloc] init];
+    [opQueue addOperation:_streamMan];
+#if !TARGET_OS_TV
+    // A monitor plugged in or out mid-stream: move the picture (resizes the PC's display)
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(scheduleResizeCheck)
+                                                 name:ExfilExternalDisplayChangedNotification object:nil];
+#endif
+    
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(applicationWillResignActive:)
+                                                 name:UIApplicationWillResignActiveNotification
+                                               object:nil];
+    
+    [[NSNotificationCenter defaultCenter] addObserver: self
+                                             selector: @selector(applicationDidBecomeActive:)
+                                                 name: UIApplicationDidBecomeActiveNotification
+                                               object: nil];
+    
+    [[NSNotificationCenter defaultCenter] addObserver: self
+                                             selector: @selector(applicationDidEnterBackground:)
+                                                 name: UIApplicationDidEnterBackgroundNotification
+                                               object: nil];
+
+#if 0
+    // FIXME: This doesn't work reliably on iPad for some reason. Showing and hiding the keyboard
+    // several times in a row will not correctly restore the state of the UIScrollView.
+    [[NSNotificationCenter defaultCenter] addObserver: self
+                                             selector: @selector(keyboardWillShow:)
+                                                 name: UIKeyboardWillShowNotification
+                                               object: nil];
+    
+    [[NSNotificationCenter defaultCenter] addObserver: self
+                                             selector: @selector(keyboardWillHide:)
+                                                 name: UIKeyboardWillHideNotification
+                                               object: nil];
+#endif
+    
+    // Scroll and zoom: absolute touch mode (and, on iOS, upright with Pinch to Zoom on)
+    if (useScrollView) {
+        _scrollView = [[UIScrollView alloc] initWithFrame:streamRect];
+#if !TARGET_OS_TV
+        [_scrollView.panGestureRecognizer setMinimumNumberOfTouches:2];
+        _scrollView.delaysContentTouches = NO;   // the mouse mustn't lag behind the finger
+#endif
+        [_scrollView setShowsHorizontalScrollIndicator:NO];
+        [_scrollView setShowsVerticalScrollIndicator:NO];
+        [_scrollView setDelegate:self];
+        [_scrollView setMaximumZoomScale:10.0f];
+        
+        // Add StreamView inside a UIScrollView for absolute mode
+        [_scrollView addSubview:_streamView];
+        [self.view addSubview:_scrollView];
+    }
+    else {
+        // Add StreamView directly in relative mode
+        [self.view addSubview:_streamView];
+    }
+    
+#if !TARGET_OS_TV
+    // Exfil's own connecting screen replaces Moonlight's spinner and stage text
+    _linkView = [[ExfilLinkView alloc] initWithFrame:self.view.bounds];
+    _linkView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_linkView];
+    _linkView.contentRect = streamRect;
+    [_linkView resetWithTitle:@"Establishing link" detail:[self exfilLinkDetail]];
+    [self addExfilControls];
+#else
+    [self.view addSubview:_stageLabel];
+    [self.view addSubview:_spinner];
+    [self.view addSubview:_tipLabel];
+#endif
+}
+
+#if !TARGET_OS_TV
+// "Home network · Native 1348×830": where the stream runs and how sharp it is
+- (NSString*) exfilLinkDetail {
+    NSString* where = [Utils exfilOnCellular] ? @"Cellular" : [Utils exfilAway] ? @"Via Tailscale" : @"Home network";
+    NSString* size = [NSString stringWithFormat:@"%d×%d", self.streamConfig.width, self.streamConfig.height];
+    if ([ExfilExternalDisplay renderHost] != nil) return [NSString stringWithFormat:@"%@ · Display %@", where, size];
+    if ([Utils exfilMirrorPCScreen]) return [NSString stringWithFormat:@"%@ · Mirror %@", where, size];
+    if ([Utils matchScreenEnabled]) {
+        NSString* choice = @[@"720p", @"1080p", @"Native"][[Utils exfilResolutionChoice]];
+        return [NSString stringWithFormat:@"%@ · %@ %@", where, choice, size];
+    }
+    return [NSString stringWithFormat:@"%@ · %@", where, size];
+}
+#endif
+
+- (UIView *)viewForZoomingInScrollView:(UIScrollView *)scrollView {
+    return _streamView;
+}
+
+- (void)willMoveToParentViewController:(UIViewController *)parent {
+    // Only cleanup when we're being destroyed
+    if (parent == nil) {
+#if !TARGET_OS_TV
+        [_exfilTray releaseAll];
+#endif
+        [_controllerSupport cleanup];
+        [UIApplication sharedApplication].idleTimerDisabled = NO;
+        [_streamMan stopStream];
+        if (_inactivityTimer != nil) {
+            [_inactivityTimer invalidate];
+            _inactivityTimer = nil;
+        }
+        [_resizeTimer invalidate];
+        _resizeTimer = nil;
+        [[NSNotificationCenter defaultCenter] removeObserver:self];
+    }
+}
+
+#if 0
+- (void)keyboardWillShow:(NSNotification *)notification {
+    _keyboardSize = [[[notification userInfo] objectForKey:UIKeyboardFrameBeginUserInfoKey] CGRectValue].size;
+
+    [UIView animateWithDuration:0.3 animations:^{
+        CGRect frame = self->_scrollView.frame;
+        frame.size.height -= self->_keyboardSize.height;
+        self->_scrollView.frame = frame;
+    }];
+}
+
+-(void)keyboardWillHide:(NSNotification *)notification {
+    // NOTE: UIKeyboardFrameEndUserInfoKey returns a different keyboard size
+    // than UIKeyboardFrameBeginUserInfoKey, so it's unsuitable for use here
+    // to undo the changes made by keyboardWillShow.
+    
+    [UIView animateWithDuration:0.3 animations:^{
+        CGRect frame = self->_scrollView.frame;
+        frame.size.height += self->_keyboardSize.height;
+        self->_scrollView.frame = frame;
+    }];
+}
+#endif
+
+- (void)updateStatsOverlay {
+    NSString* overlayText = [self->_streamMan getStatsOverlayText];
+    
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self updateOverlayText:overlayText];
+    });
+}
+
+- (void)updateOverlayText:(NSString*)text {
+    if (_overlayView == nil) {
+        _overlayView = [[UITextView alloc] init];
+#if !TARGET_OS_TV
+        [_overlayView setEditable:NO];
+#endif
+        [_overlayView setUserInteractionEnabled:NO];
+        [_overlayView setSelectable:NO];
+        [_overlayView setScrollEnabled:NO];
+        
+        // HACK: If not using stats overlay, center the text
+        if (_statsUpdateTimer == nil) {
+            [_overlayView setTextAlignment:NSTextAlignmentCenter];
+        }
+        
+        [_overlayView setTextColor:[UIColor lightGrayColor]];
+        [_overlayView setBackgroundColor:[UIColor blackColor]];
+#if TARGET_OS_TV
+        [_overlayView setFont:[UIFont systemFontOfSize:24]];
+#else
+        [_overlayView setFont:[UIFont systemFontOfSize:12]];
+#endif
+        [_overlayView setAlpha:0.5];
+        [self.view addSubview:_overlayView];
+    }
+    
+    if (text != nil) {
+        // We set our bounds to the maximum width in order to work around a bug where
+        // sizeToFit interacts badly with the UITextView's line breaks, causing the
+        // width to get smaller and smaller each time as more line breaks are inserted.
+        [_overlayView setBounds:CGRectMake(self.view.frame.origin.x,
+                                           _overlayView.frame.origin.y,
+                                           self.view.frame.size.width,
+                                           _overlayView.frame.size.height)];
+        [_overlayView setText:text];
+        [_overlayView sizeToFit];
+        [_overlayView setCenter:CGPointMake(self.view.frame.size.width / 2, _overlayView.frame.size.height / 2)];
+        [_overlayView setHidden:NO];
+    }
+    else {
+        [_overlayView setHidden:YES];
+    }
+}
+
+- (void) returnToMainFrame {
+#if !TARGET_OS_TV
+    [_exfilExternalView removeFromSuperview];
+    _exfilExternalView = nil;
+    [_exfilExternalPad releaseAll];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:ExfilExternalDisplayChangedNotification object:nil];
+    [_exfilCombat releaseAll];
+    [_exfilFadeTimer invalidate];
+    _exfilFadeTimer = nil;
+    [_exfilHudTimer invalidate];
+    _exfilHudTimer = nil;
+#endif
+    // Reset display mode back to default
+    [self updatePreferredDisplayMode:NO];
+    
+    [_statsUpdateTimer invalidate];
+    _statsUpdateTimer = nil;
+    
+    [self.navigationController popToRootViewControllerAnimated:YES];
+}
+
+// This will fire if the user opens control center or gets a low battery message
+- (void)applicationWillResignActive:(NSNotification *)notification {
+#if !TARGET_OS_TV
+    // Never leave a key or mouse button held while the app isn't in front
+    [_exfilCombat releaseAll];
+    [_exfilTray releaseAll];
+#endif
+    if (_inactivityTimer != nil) {
+        [_inactivityTimer invalidate];
+    }
+    
+#if !TARGET_OS_TV
+    // Terminate the stream if the app is inactive for 60 seconds
+    Log(LOG_I, @"Starting inactivity termination timer");
+    _inactivityTimer = [NSTimer scheduledTimerWithTimeInterval:60
+                                                      target:self
+                                                    selector:@selector(inactiveTimerExpired:)
+                                                    userInfo:nil
+                                                     repeats:NO];
+#endif
+}
+
+- (void)inactiveTimerExpired:(NSTimer*)timer {
+    Log(LOG_I, @"Terminating stream after inactivity");
+
+    [self returnToMainFrame];
+    
+    _inactivityTimer = nil;
+}
+
+- (void)applicationDidBecomeActive:(NSNotification *)notification {
+    // Stop the background timer, since we're foregrounded again
+    if (_inactivityTimer != nil) {
+        Log(LOG_I, @"Stopping inactivity timer after becoming active again");
+        [_inactivityTimer invalidate];
+        _inactivityTimer = nil;
+    }
+}
+
+// This fires when the home button is pressed
+- (void)applicationDidEnterBackground:(UIApplication *)application {
+    Log(LOG_I, @"Terminating stream immediately for backgrounding");
+
+    if (_inactivityTimer != nil) {
+        [_inactivityTimer invalidate];
+        _inactivityTimer = nil;
+    }
+    
+    [self returnToMainFrame];
+}
+
+#if !TARGET_OS_TV
+#pragma mark - Exfil controls
+
+- (UIButton*) exfilButtonWithSymbol:(NSString*)symbol label:(NSString*)label action:(SEL)action {
+    UIButton* button = [UIButton buttonWithType:UIButtonTypeCustom];
+    UIImage* image = [[UIImage systemImageNamed:symbol withConfiguration:ExfilSymbolConfig(17)] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    [button setImage:image forState:UIControlStateNormal];
+    button.adjustsImageWhenHighlighted = NO;
+    button.tintColor = [Utils exfilBone];
+    button.accessibilityLabel = label;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [button addTarget:self action:@selector(exfilDockButtonDown:) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+    [button addTarget:self action:@selector(exfilDockButtonUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    if (_exfilDockSizes == nil) _exfilDockSizes = [NSMutableArray array];
+    for (NSLayoutConstraint* c in @[[button.widthAnchor constraintEqualToConstant:40], [button.heightAnchor constraintEqualToConstant:40]]) {
+        c.active = YES;
+        [_exfilDockSizes addObject:c];
+    }
+    return button;
+}
+
+/// Sound and screen: where the game's audio plays, and whether the phone gets
+/// its own screen or mirrors the PC's (for when someone's playing at the PC)
+- (UIButton*) exfilOutputButton {
+    _exfilOutputButton = [self exfilButtonWithSymbol:@"speaker.wave.2" label:@"Sound and screen" action:@selector(exfilOutputTapped)];
+    _exfilOutputButton.showsMenuAsPrimaryAction = YES;
+    [self refreshExfilOutputMenu];
+    return _exfilOutputButton;
+}
+
+- (void) exfilOutputTapped {
+    // The menu opens on its own; this just keeps the controls awake
+    [self wakeExfilControls];
+}
+
+- (void) refreshExfilOutputMenu {
+    NSInteger audio = [Utils exfilAudioOutput];
+    BOOL mirror = [Utils exfilMirrorPCScreen];
+    __weak typeof(self) weakSelf = self;
+
+    NSArray* names = @[@"Phone", @"PC", @"Phone + PC"];
+    NSArray* symbols = @[@"iphone", @"desktopcomputer", @"hifispeaker.2"];
+    NSMutableArray* soundItems = [NSMutableArray array];
+    for (NSInteger i = 0; i < 3; i++) {
+        UIAction* a = [UIAction actionWithTitle:names[i] image:[UIImage systemImageNamed:symbols[i]] identifier:nil handler:^(UIAction* x) {
+            [weakSelf exfilSetAudioOutput:i];
+        }];
+        a.state = audio == i ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [soundItems addObject:a];
+    }
+    UIAction* own = [UIAction actionWithTitle:@"Phone-shaped screen" image:[UIImage systemImageNamed:@"rectangle.portrait"] identifier:nil handler:^(UIAction* x) {
+        [weakSelf exfilSetMirror:NO];
+    }];
+    own.subtitle = @"Best away from the PC";
+    own.state = mirror ? UIMenuElementStateOff : UIMenuElementStateOn;
+    UIAction* mirrorAction = [UIAction actionWithTitle:@"Mirror my PC screen" image:[UIImage systemImageNamed:@"rectangle.on.rectangle"] identifier:nil handler:^(UIAction* x) {
+        [weakSelf exfilSetMirror:YES];
+    }];
+    mirrorAction.subtitle = @"Use while playing at the PC: no stutter";
+    mirrorAction.state = mirror ? UIMenuElementStateOn : UIMenuElementStateOff;
+
+    _exfilOutputButton.menu = [UIMenu menuWithTitle:@"" children:@[
+        [UIMenu menuWithTitle:@"SOUND PLAYS ON" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:soundItems],
+        [UIMenu menuWithTitle:@"SCREEN" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[own, mirrorAction]],
+        [UIMenu menuWithTitle:@"PC screens" image:[UIImage systemImageNamed:@"display.2"] identifier:nil options:0 children:[self exfilScreensMenuItems]],
+        [UIMenu menuWithTitle:@"Clipboard" image:[UIImage systemImageNamed:@"doc.on.clipboard"] identifier:nil options:0 children:[self exfilClipboardMenuItems]],
+    ]];
+    NSString* symbol = audio == 1 ? @"desktopcomputer" : audio == 2 ? @"hifispeaker.2" : @"speaker.wave.2";
+    [_exfilOutputButton setImage:[[UIImage systemImageNamed:symbol withConfiguration:ExfilSymbolConfig(19)] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+}
+
+- (BOOL) exfilCanRestartNow {
+    if (_restarting || _streamMan == nil) {
+        [self showExfilToast:@"STILL CONNECTING, TRY AGAIN IN A MOMENT"];
+        return NO;
+    }
+    return YES;
+}
+
+- (void) exfilSetAudioOutput:(NSInteger)output {
+    NSInteger old = [Utils exfilAudioOutput];
+    if (old == output) return;
+    // PC only <-> both is just the phone muting itself; anything involving
+    // "phone only" changes which device the PC plays to, so reconnect
+    BOOL reconnect = (old == 0) != (output == 0);
+    if (reconnect && ![self exfilCanRestartNow]) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [Utils setExfilAudioOutput:output];
+    [self refreshExfilOutputMenu];
+    NSString* where = @[@"PHONE", @"PC", @"PHONE + PC"][output];
+    if (!reconnect) {
+        [self showExfilToast:[NSString stringWithFormat:@"SOUND ON %@", where]];
+        return;
+    }
+    self.streamConfig.playAudioOnPC = output != 0;
+    _exfilRestartText = [NSString stringWithFormat:@"Moving sound to the %@...", output == 0 ? @"phone" : @"PC"];
+    _exfilResumeOnRestart = YES;
+    [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
+}
+
+- (void) exfilSetMirror:(BOOL)mirror {
+    if ([Utils exfilMirrorPCScreen] == mirror || ![self exfilCanRestartNow]) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [Utils setExfilMirrorPCScreen:mirror];
+    [self refreshExfilOutputMenu];
+    self.streamConfig.optimizeGameSettings = !mirror;
+    UIWindow* window = self.view.window;
+    CGSize size = mirror ? [Utils exfilMirrorStreamSize]
+        : [Utils matchScreenEnabled] && window != nil
+        ? [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width]
+        : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
+    _exfilRestartText = mirror ? @"Switching to your PC's screen..." : @"Giving the phone its own screen...";
+    [self restartStreamWithSize:size];
+}
+
+/// PC screens: for PCs with more than one monitor. Apollo switches which
+/// monitor it streams on Ctrl+Alt+Shift+F1…F13 (F1 = its first display), and
+/// Windows moves the active window to the next monitor on Win+Shift+Right.
+- (UIButton*) exfilScreensButton {
+    _exfilScreensButton = [self exfilButtonWithSymbol:@"display.2" label:@"PC screens" action:@selector(exfilScreensTapped)];
+    _exfilScreensButton.showsMenuAsPrimaryAction = YES;
+    _exfilScreensButton.menu = [UIMenu menuWithTitle:@"" children:[self exfilScreensMenuItems]];
+    return _exfilScreensButton;
+}
+
+- (void) exfilScreensTapped {
+    [self wakeExfilControls];
+}
+
+// The screen picker's items; also a submenu of Sound and screen, for when the
+// bar is too narrow to show the PC screens button
+- (NSArray<UIMenuElement*>*) exfilScreensMenuItems {
+    __weak typeof(self) weakSelf = self;
+    NSMutableArray* screens = [NSMutableArray array];
+    for (NSInteger i = 1; i <= 4; i++) {
+        UIAction* a = [UIAction actionWithTitle:[NSString stringWithFormat:@"Screen %ld", (long)i]
+                                          image:[UIImage systemImageNamed:[NSString stringWithFormat:@"%ld.square", (long)i]]
+                                     identifier:nil handler:^(UIAction* x) { [weakSelf exfilShowScreen:i]; }];
+        a.state = _exfilShownScreen == i ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [screens addObject:a];
+    }
+    UIAction* move = [UIAction actionWithTitle:@"Move window to next screen" image:[UIImage systemImageNamed:@"macwindow.on.rectangle"] identifier:nil handler:^(UIAction* x) {
+        [weakSelf exfilMoveWindowToNextScreen];
+    }];
+    move.subtitle = @"Brings the window you're using onto another monitor";
+    return @[
+        [UIMenu menuWithTitle:@"SHOW PC SCREEN" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:screens],
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[move]],
+    ];
+}
+
+- (void) refreshExfilScreensMenu {
+    _exfilScreensButton.menu = [UIMenu menuWithTitle:@"" children:[self exfilScreensMenuItems]];
+    [self refreshExfilOutputMenu];
+}
+
+- (void) updateExfilScreensButton {
+    // Upright on a phone the bar has no room for it; Sound and screen has the same items
+    _exfilScreensButton.hidden = self.view.bounds.size.width < 400;
+    _exfilClipboardButton.hidden = self.view.bounds.size.width < 440;
+}
+
+// Presses a key combination on the PC: holds each of `held`, taps `vk`, lets go
+static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
+    for (NSNumber* k in held) LiSendKeyboardEvent(k.shortValue, KEY_ACTION_DOWN, 0);
+    LiSendKeyboardEvent(vk, KEY_ACTION_DOWN, mods);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        LiSendKeyboardEvent(vk, KEY_ACTION_UP, mods);
+        for (NSNumber* k in held.reverseObjectEnumerator) LiSendKeyboardEvent(k.shortValue, KEY_ACTION_UP, 0);
+    });
+}
+
+- (void) exfilShowScreen:(NSInteger)screen {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    // Ctrl+Alt+Shift+F<n>: Apollo's shortcut, it never reaches Windows
+    ExfilSendChord(@[@0xA2, @0xA4, @0xA0], (short)(0x70 + screen - 1), MODIFIER_CTRL | MODIFIER_ALT | MODIFIER_SHIFT);
+    _exfilShownScreen = screen;
+    [self refreshExfilScreensMenu];
+    [self showExfilToast:[NSString stringWithFormat:@"SHOWING PC SCREEN %ld", (long)screen]];
+}
+
+- (void) exfilMoveWindowToNextScreen {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    ExfilSendChord(@[@0x5B, @0xA0], 0x27, MODIFIER_META | MODIFIER_SHIFT);   // Win+Shift+Right
+    [self showExfilToast:@"MOVED WINDOW TO NEXT SCREEN"];
+}
+
+#pragma mark - Exfil weak connection
+
+/// When the stream starts losing frames, offer lighter qualities. The person
+/// picks; nothing changes on its own. A pick lasts until they leave the stream.
+- (void) exfilMaybeShowWeakBanner {
+    NSInteger current = [Utils exfilLightMode];
+    if (_exfilWeakDismissed || _restarting || _streamMan == nil || _exfilWeakBanner != nil || current >= 2) return;
+    if (_exfilWeakShownAt != nil && [[NSDate date] timeIntervalSinceDate:_exfilWeakShownAt] < 60) return;
+    _exfilWeakShownAt = [NSDate date];
+
+    UIVisualEffectView* panel = ExfilPanelView();
+    UILabel* title = [[UILabel alloc] init];
+    title.attributedText = [[NSAttributedString alloc] initWithString:@"WEAK CONNECTION" attributes:@{
+        NSKernAttributeName: @1.5, NSFontAttributeName: [Utils exfilFontOfSize:16], NSForegroundColorAttributeName: [Utils exfilBone] }];
+    UILabel* sub = [[UILabel alloc] init];
+    sub.text = @"A lighter stream lags less";
+    sub.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    sub.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.6];
+    UIStackView* text = [[UIStackView alloc] initWithArrangedSubviews:@[title, sub]];
+    text.axis = UILayoutConstraintAxisVertical;
+    text.spacing = 1;
+
+    NSMutableArray* views = [NSMutableArray arrayWithObject:text];
+    NSArray* names = @[@"FULL", @"BALANCED", @"LIGHT"];
+    for (NSInteger m = current + 1; m <= 2; m++) {
+        UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
+        [b setAttributedTitle:[[NSAttributedString alloc] initWithString:names[m] attributes:@{
+            NSKernAttributeName: @1.2, NSFontAttributeName: [Utils exfilFontOfSize:15],
+            NSForegroundColorAttributeName: [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] }] forState:UIControlStateNormal];
+        b.backgroundColor = [Utils exfilKhaki];
+        b.layer.cornerRadius = 2;
+        b.tag = m;
+        b.accessibilityLabel = [NSString stringWithFormat:@"Switch to %@ stream", [names[m] lowercaseString]];
+        [b addTarget:self action:@selector(exfilWeakModeTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [b.widthAnchor constraintGreaterThanOrEqualToConstant:84].active = YES;
+        [b.heightAnchor constraintEqualToConstant:34].active = YES;
+        [views addObject:b];
+    }
+    UIButton* close = [UIButton buttonWithType:UIButtonTypeSystem];
+    [close setImage:[UIImage systemImageNamed:@"xmark" withConfiguration:ExfilSymbolConfig(14)] forState:UIControlStateNormal];
+    close.tintColor = [[Utils exfilBone] colorWithAlphaComponent:0.7];
+    close.accessibilityLabel = @"Keep this quality";
+    [close addTarget:self action:@selector(exfilWeakCloseTapped) forControlEvents:UIControlEventTouchUpInside];
+    [close.widthAnchor constraintEqualToConstant:34].active = YES;
+    [views addObject:close];
+
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:views];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 8;
+    [row setCustomSpacing:14 afterView:text];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [panel.contentView addSubview:row];
+    [self.view addSubview:panel];
+    UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [row.topAnchor constraintEqualToAnchor:panel.contentView.topAnchor constant:8],
+        [row.bottomAnchor constraintEqualToAnchor:panel.contentView.bottomAnchor constant:-8],
+        [row.leadingAnchor constraintEqualToAnchor:panel.contentView.leadingAnchor constant:14],
+        [row.trailingAnchor constraintEqualToAnchor:panel.contentView.trailingAnchor constant:-6],
+        [panel.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:10],
+        [panel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-20],
+    ]];
+    _exfilWeakBanner = panel;
+    panel.alpha = 0;
+    panel.transform = CGAffineTransformMakeTranslation(0, -16);
+    [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.5 options:0 animations:^{
+        panel.alpha = 1;
+        panel.transform = CGAffineTransformIdentity;
+    } completion:nil];
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+
+    // Leaves on its own if ignored
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        typeof(self) me = weakSelf;
+        if (me != nil && me->_exfilWeakBanner == panel) [me hideExfilWeakBanner];
+    });
+}
+
+- (void) hideExfilWeakBanner {
+    UIView* banner = _exfilWeakBanner;
+    _exfilWeakBanner = nil;
+    [UIView animateWithDuration:0.25 animations:^{ banner.alpha = 0; } completion:^(BOOL f) { [banner removeFromSuperview]; }];
+}
+
+- (void) exfilWeakCloseTapped {
+    _exfilWeakDismissed = YES;
+    [self hideExfilWeakBanner];
+}
+
+- (void) exfilWeakModeTapped:(UIButton*)sender {
+    [self hideExfilWeakBanner];
+    if (![self exfilCanRestartNow]) return;
+    NSInteger mode = sender.tag;
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [Utils setExfilSessionMode:mode];
+    self.streamConfig.bitRate = MIN(self.streamConfig.bitRate, [Utils exfilLightBitrateKbps]);
+    self.streamConfig.frameRate = MIN(self.streamConfig.frameRate, 60);
+    self.streamConfig.useFramePacing = NO;
+    UIWindow* window = self.view.window;
+    CGSize size = [Utils exfilMirrorPCScreen] ? [Utils exfilMirrorStreamSize]
+        : [Utils matchScreenEnabled] && window != nil
+        ? [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width]
+        : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
+    _exfilRestartText = mode == 2 ? @"Switching to a light stream..." : @"Switching to a balanced stream...";
+    [self restartStreamWithSize:size];
+}
+
+#pragma mark Clipboard
+
+/// Clipboard: copied text goes between the phone and the PC through Apollo's
+/// clipboard sync. Apollo only allows it during a stream, and only for clients
+/// given the Clipboard Read / Clipboard Set permissions in its web UI.
+- (UIButton*) exfilClipboardButton {
+    _exfilClipboardButton = [self exfilButtonWithSymbol:@"doc.on.clipboard" label:@"Clipboard" action:@selector(exfilClipboardTapped)];
+    _exfilClipboardButton.showsMenuAsPrimaryAction = YES;
+    _exfilClipboardButton.menu = [UIMenu menuWithTitle:@"" children:[self exfilClipboardMenuItems]];
+    return _exfilClipboardButton;
+}
+
+- (void) exfilClipboardTapped {
+    [self wakeExfilControls];
+}
+
+- (NSArray<UIMenuElement*>*) exfilClipboardMenuItems {
+    __weak typeof(self) weakSelf = self;
+    UIAction* paste = [UIAction actionWithTitle:@"Paste on PC" image:[UIImage systemImageNamed:@"arrow.up.doc.on.clipboard"] identifier:nil handler:^(UIAction* x) {
+        [weakSelf exfilSendClipboardToPC:YES];
+    }];
+    paste.subtitle = @"Types what you copied on the phone into the PC";
+    UIAction* send = [UIAction actionWithTitle:@"Send phone clipboard to PC" image:[UIImage systemImageNamed:@"iphone.and.arrow.forward"] identifier:nil handler:^(UIAction* x) {
+        [weakSelf exfilSendClipboardToPC:NO];
+    }];
+    send.subtitle = @"Then paste it on the PC with Ctrl+V";
+    UIAction* get = [UIAction actionWithTitle:@"Copy PC clipboard to phone" image:[UIImage systemImageNamed:@"arrow.down.doc"] identifier:nil handler:^(UIAction* x) {
+        [weakSelf exfilGetClipboardFromPC];
+    }];
+    get.subtitle = @"Copy on the PC first (Ctrl+C)";
+    return @[
+        [UIMenu menuWithTitle:@"PHONE → PC" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[paste, send]],
+        [UIMenu menuWithTitle:@"PC → PHONE" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[get]],
+    ];
+}
+
+- (HttpManager*) exfilHttpManager {
+    StreamConfiguration* config = self.streamConfig;
+    if (config.host == nil || config.serverCert == nil) return nil;
+    return [[HttpManager alloc] initWithAddress:config.host httpsPort:config.httpsPort serverCert:config.serverCert];
+}
+
+- (NSString*) exfilClipboardError:(NSInteger)status {
+    switch (status) {
+        case 401: return @"ALLOW CLIPBOARD FOR THIS PHONE IN APOLLO";
+        case 403: return @"CLIPBOARD WORKS ONLY WHILE STREAMING";
+        case 404: return @"CLIPBOARD NEEDS APOLLO ON THE PC";
+        case 400: return @"PC COULDN'T READ ITS CLIPBOARD";
+        default:  return status >= 500 ? @"PC COULDN'T SET ITS CLIPBOARD" : @"COULDN'T REACH THE PC";
+    }
+}
+
+- (void) exfilSendClipboardToPC:(BOOL)pasteToo {
+    [self wakeExfilControls];
+    UIPasteboard* board = UIPasteboard.generalPasteboard;
+    if (!board.hasStrings) {
+        [self showExfilToast:@"NOTHING TO SEND · COPY SOME TEXT FIRST"];
+        return;
+    }
+    NSString* text = board.string;
+    HttpManager* hMan = [self exfilHttpManager];
+    if (text.length == 0 || hMan == nil) {
+        [self showExfilToast:text.length == 0 ? @"NOTHING TO SEND · COPY SOME TEXT FIRST" : @"STILL CONNECTING, TRY AGAIN IN A MOMENT"];
+        return;
+    }
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSInteger status = [hMan exfilClipboardSetText:text result:NULL];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) me = weakSelf;
+            if (me == nil) return;
+            if (status != 200) {
+                [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
+                [me showExfilToast:[me exfilClipboardError:status]];
+                return;
+            }
+            if (pasteToo) {
+                ExfilSendChord(@[@0xA2], 0x56, MODIFIER_CTRL);   // Ctrl+V
+                [me showExfilToast:@"PASTED ON PC"];
+            } else {
+                [me showExfilToast:@"SENT · PRESS CTRL+V ON THE PC"];
+            }
+        });
+    });
+}
+
+- (void) exfilGetClipboardFromPC {
+    [self wakeExfilControls];
+    HttpManager* hMan = [self exfilHttpManager];
+    if (hMan == nil) {
+        [self showExfilToast:@"STILL CONNECTING, TRY AGAIN IN A MOMENT"];
+        return;
+    }
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString* text = nil;
+        NSInteger status = [hMan exfilClipboardSetText:nil result:&text];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) me = weakSelf;
+            if (me == nil) return;
+            if (status != 200) {
+                [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
+                [me showExfilToast:[me exfilClipboardError:status]];
+            } else if (text.length == 0) {
+                [me showExfilToast:@"PC CLIPBOARD IS EMPTY · COPY TEXT ON THE PC FIRST"];
+            } else {
+                UIPasteboard.generalPasteboard.string = text;
+                [me showExfilToast:[NSString stringWithFormat:@"COPIED %lu CHARACTERS FROM PC", (unsigned long)text.length]];
+            }
+        });
+    });
+}
+
+/// Disconnect: a small red-tinted disc so it never reads like the others
+- (UIButton*) exfilExitButton {
+    UIButton* exit = [self exfilButtonWithSymbol:@"xmark" label:@"Disconnect" action:@selector(exfilExitTapped)];
+    [exit setImage:[[UIImage systemImageNamed:@"xmark" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightBold]] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+    UIColor* red = [UIColor colorWithRed:0.96 green:0.42 blue:0.36 alpha:1];
+    exit.tintColor = red;
+    UIView* disc = [[UIView alloc] init];
+    disc.backgroundColor = [red colorWithAlphaComponent:0.16];
+    disc.layer.cornerRadius = 2;
+    disc.layer.borderWidth = 0.75;
+    disc.layer.borderColor = [red colorWithAlphaComponent:0.35].CGColor;
+    disc.userInteractionEnabled = NO;
+    disc.translatesAutoresizingMaskIntoConstraints = NO;
+    [exit insertSubview:disc atIndex:0];
+    [NSLayoutConstraint activateConstraints:@[
+        [disc.centerXAnchor constraintEqualToAnchor:exit.centerXAnchor],
+        [disc.centerYAnchor constraintEqualToAnchor:exit.centerYAnchor],
+        [disc.widthAnchor constraintEqualToConstant:34],
+        [disc.heightAnchor constraintEqualToConstant:34],
+    ]];
+    return exit;
+}
+
+- (void) exfilDockButtonDown:(UIButton*)button {
+    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        button.transform = CGAffineTransformMakeScale(0.86, 0.86);
+        button.alpha = 0.75;
+    } completion:nil];
+}
+
+- (void) exfilDockButtonUp:(UIButton*)button {
+    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.8
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        button.transform = CGAffineTransformIdentity;
+        button.alpha = 1;
+    } completion:nil];
+}
+
+- (UIView*) exfilDivider {
+    UIView* line = [[UIView alloc] init];
+    line.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.18];
+    line.layer.cornerRadius = 0.5;
+    line.translatesAutoresizingMaskIntoConstraints = NO;
+    [line.widthAnchor constraintEqualToConstant:1].active = YES;
+    [line.heightAnchor constraintEqualToConstant:22].active = YES;
+    return line;
+}
+
+- (void) addExfilControls {
+    UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
+
+    // The stream's part of the screen: everything above the portrait tray
+    _exfilStreamGuide = [[UILayoutGuide alloc] init];
+    [self.view addLayoutGuide:_exfilStreamGuide];
+    _exfilStreamGuideBottom = [_exfilStreamGuide.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor];
+    [NSLayoutConstraint activateConstraints:@[
+        [_exfilStreamGuide.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [_exfilStreamGuide.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [_exfilStreamGuide.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        _exfilStreamGuideBottom,
+    ]];
+
+    // Portrait buttons
+    _exfilTray = [[ExfilPortraitTray alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 150)];
+    _exfilTray.host = self;
+    __weak typeof(self) weakTraySelf = self;
+    _exfilTray.onToast = ^(NSString* text) { [weakTraySelf showExfilToast:text]; };
+    _exfilTray.onDragHeight = ^(CGFloat h) {
+        typeof(self) me = weakTraySelf;
+        if (me == nil) return;
+        me->_exfilTrayLiveHeight = h;
+        [me layoutExfilTray];
+    };
+    _exfilTray.onDragEnded = ^(CGFloat h) {
+        typeof(self) me = weakTraySelf;
+        if (me == nil) return;
+        me->_exfilTrayLiveHeight = 0;
+        BOOL changed = fabs(h - [Utils exfilPortraitTrayHeightForScreenHeight:me.view.bounds.size.height]) > 4;
+        [Utils setExfilPortraitTrayHeight:h];
+        [me layoutExfilTray];
+        if (changed) {
+            [me showExfilToast:@"RESIZING STREAM"];
+            [me scheduleResizeCheck];
+        }
+    };
+    [self.view addSubview:_exfilTray];
+
+    // Dock along the bottom: keyboard | touch / trackpad | hide, disconnect
+    UIVisualEffectView* dock = ExfilPanelView();
+    _exfilTouchButton = [self exfilButtonWithSymbol:@"hand.point.up.left" label:@"Touchscreen mode" action:@selector(exfilTouchTapped)];
+    _exfilTrackpadButton = [self exfilButtonWithSymbol:@"rectangle.and.hand.point.up.left" label:@"Trackpad mode" action:@selector(exfilTrackpadTapped)];
+
+    UIStackView* modes = [[UIStackView alloc] initWithArrangedSubviews:@[_exfilTouchButton, _exfilTrackpadButton]];
+    modes.spacing = 0;
+    _exfilModeHighlight = [[UIView alloc] init];
+    _exfilModeHighlight.backgroundColor = [Utils exfilKhaki];
+    _exfilModeHighlight.layer.cornerRadius = 2;
+    _exfilModeHighlight.layer.cornerCurve = kCACornerCurveContinuous;
+    _exfilModeHighlight.layer.shadowColor = [Utils exfilKhaki].CGColor;
+    _exfilModeHighlight.layer.shadowOpacity = 0.35;
+    _exfilModeHighlight.layer.shadowRadius = 8;
+    _exfilModeHighlight.layer.shadowOffset = CGSizeZero;
+    _exfilModeHighlight.userInteractionEnabled = NO;
+    [modes insertSubview:_exfilModeHighlight atIndex:0];
+
+    _exfilCombatButton = [self exfilButtonWithSymbol:@"scope" label:@"Combat controls" action:@selector(exfilCombatTapped)];
+    _exfilCombatButton.layer.cornerRadius = 2;
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self exfilButtonWithSymbol:@"keyboard" label:@"Keyboard" action:@selector(exfilKeyboardTapped)],
+        (_exfilMonitorButton = [self exfilButtonWithSymbol:@"gauge.with.dots.needle.67percent" label:@"Connection monitor" action:@selector(exfilMonitorTapped)]),
+        [self exfilOutputButton],
+        [self exfilScreensButton],
+        [self exfilClipboardButton],
+        [self exfilButtonWithSymbol:@"squareshape.split.2x2" label:@"Windows key" action:@selector(exfilWindowsTapped)],
+        [self exfilDivider],
+        modes,
+        [self exfilDivider],
+        _exfilCombatButton,
+        (_exfilLayoutButton = [self exfilButtonWithSymbol:@"rectangle.3.group" label:@"Edit combat layout" action:@selector(exfilEditLayoutTapped)]),
+        (_exfilLookButton = [self exfilButtonWithSymbol:@"dial.medium" label:@"Combat look sensitivity" action:@selector(exfilLookTapped)]),
+        [self exfilButtonWithSymbol:@"chevron.down" label:@"Hide controls" action:@selector(exfilHideTapped)],
+        [self exfilExitButton],
+    ]];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 2;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [dock.contentView addSubview:row];
+    [self.view addSubview:dock];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.topAnchor constraintEqualToAnchor:dock.contentView.topAnchor constant:3],
+        [row.bottomAnchor constraintEqualToAnchor:dock.contentView.bottomAnchor constant:-3],
+        [row.leadingAnchor constraintEqualToAnchor:dock.contentView.leadingAnchor constant:6],
+        [row.trailingAnchor constraintEqualToAnchor:dock.contentView.trailingAnchor constant:-6],
+        [dock.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [dock.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-10],
+    ]];
+    // Sit just above the portrait tray when it's showing
+    NSLayoutConstraint* dockOnStream = [dock.bottomAnchor constraintEqualToAnchor:_exfilStreamGuide.bottomAnchor constant:-10];
+    dockOnStream.priority = UILayoutPriorityDefaultHigh;
+    dockOnStream.active = YES;
+    _exfilDockOnStream = dockOnStream;
+    _exfilDock = dock;
+    UISwipeGestureRecognizer* swipeDown = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(exfilHideTapped)];
+    swipeDown.direction = UISwipeGestureRecognizerDirectionDown;
+    [dock addGestureRecognizer:swipeDown];
+
+    // Scroll strip on the right edge
+    _exfilScrollStrip = [[ExfilScrollStrip alloc] init];
+    _exfilScrollStrip.translatesAutoresizingMaskIntoConstraints = NO;
+    __weak typeof(self) weakSelf = self;
+    _exfilScrollStrip.onInteraction = ^{ [weakSelf wakeExfilControls]; };
+    [self.view addSubview:_exfilScrollStrip];
+    [NSLayoutConstraint activateConstraints:@[
+        (_exfilStripTrailing = [_exfilScrollStrip.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-10]),
+        (_exfilStripCenterY = [_exfilScrollStrip.centerYAnchor constraintEqualToAnchor:_exfilStreamGuide.centerYAnchor constant:-30]),
+        [_exfilScrollStrip.widthAnchor constraintEqualToConstant:40],
+        (_exfilStripHeight = [_exfilScrollStrip.heightAnchor constraintEqualToConstant:210]),
+    ]];
+
+    // Small grabber that brings everything back when hidden
+    UIVisualEffectView* grabber = ExfilPanelView();
+    UIButton* show = [UIButton buttonWithType:UIButtonTypeSystem];
+    [show setImage:[UIImage systemImageNamed:@"chevron.compact.up" withConfiguration:ExfilSymbolConfig(17)] forState:UIControlStateNormal];
+    show.tintColor = [Utils exfilKhaki];
+    show.accessibilityLabel = @"Show controls";
+    [show addTarget:self action:@selector(exfilShowTapped) forControlEvents:UIControlEventTouchUpInside];
+    show.translatesAutoresizingMaskIntoConstraints = NO;
+    [grabber.contentView addSubview:show];
+    [self.view addSubview:grabber];
+    [NSLayoutConstraint activateConstraints:@[
+        [show.topAnchor constraintEqualToAnchor:grabber.contentView.topAnchor],
+        [show.bottomAnchor constraintEqualToAnchor:grabber.contentView.bottomAnchor],
+        [show.leadingAnchor constraintEqualToAnchor:grabber.contentView.leadingAnchor],
+        [show.trailingAnchor constraintEqualToAnchor:grabber.contentView.trailingAnchor],
+        [grabber.widthAnchor constraintEqualToConstant:54],
+        [grabber.heightAnchor constraintEqualToConstant:24],
+        [grabber.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [grabber.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-6],
+    ]];
+    NSLayoutConstraint* grabberOnStream = [grabber.bottomAnchor constraintEqualToAnchor:_exfilStreamGuide.bottomAnchor constant:-6];
+    grabberOnStream.priority = UILayoutPriorityDefaultHigh;
+    grabberOnStream.active = YES;
+    _exfilGrabberOnStream = grabberOnStream;
+    UISwipeGestureRecognizer* swipeUp = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(exfilShowTapped)];
+    swipeUp.direction = UISwipeGestureRecognizerDirectionUp;
+    [grabber addGestureRecognizer:swipeUp];
+    grabber.alpha = 0;
+    grabber.hidden = YES;
+    _exfilGrabber = grabber;
+
+    // Toast for mode changes
+    _exfilToast = [[ExfilPaddedLabel alloc] init];
+    _exfilToast.font = [Utils exfilFontOfSize:18];
+    _exfilToast.textColor = [Utils exfilBone];
+    _exfilToast.backgroundColor = [UIColor colorWithRed:0.06 green:0.065 blue:0.05 alpha:0.88];
+    _exfilToast.textAlignment = NSTextAlignmentCenter;
+    _exfilToast.layer.cornerRadius = [Utils exfilCorner];
+    _exfilToast.layer.cornerCurve = kCACornerCurveContinuous;
+    _exfilToast.layer.borderWidth = 0.75;
+    _exfilToast.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35].CGColor;
+    _exfilToast.clipsToBounds = YES;
+    _exfilToast.alpha = 0;
+    _exfilToast.userInteractionEnabled = NO;
+    _exfilToast.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_exfilToast];
+    [NSLayoutConstraint activateConstraints:@[
+        [_exfilToast.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [_exfilToast.topAnchor constraintEqualToAnchor:safe.topAnchor constant:16],
+        [_exfilToast.heightAnchor constraintEqualToConstant:34],
+    ]];
+
+    // Connection monitor, top left (the Duo's camera is top right)
+    _exfilHud = ExfilPanelView();
+    _exfilHudLabel = [[UILabel alloc] init];
+    _exfilHudLabel.numberOfLines = 2;
+    _exfilHudLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_exfilHud.contentView addSubview:_exfilHudLabel];
+    [self.view addSubview:_exfilHud];
+    [NSLayoutConstraint activateConstraints:@[
+        [_exfilHudLabel.topAnchor constraintEqualToAnchor:_exfilHud.contentView.topAnchor constant:3],
+        [_exfilHudLabel.bottomAnchor constraintEqualToAnchor:_exfilHud.contentView.bottomAnchor constant:-3],
+        [_exfilHudLabel.leadingAnchor constraintEqualToAnchor:_exfilHud.contentView.leadingAnchor constant:7],
+        [_exfilHudLabel.trailingAnchor constraintEqualToAnchor:_exfilHud.contentView.trailingAnchor constant:-7],
+        (_exfilHudLeft = [_exfilHud.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12]),
+        [_exfilHud.widthAnchor constraintLessThanOrEqualToAnchor:self.view.widthAnchor constant:-24],
+        (_exfilHudTop = [_exfilHud.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:8]),
+    ]];
+    // Tapping the monitor opens its menu: compact / detailed, and the speed test
+    UIButton* hudMenu = [UIButton buttonWithType:UIButtonTypeCustom];
+    hudMenu.translatesAutoresizingMaskIntoConstraints = NO;
+    hudMenu.showsMenuAsPrimaryAction = YES;
+    hudMenu.accessibilityLabel = @"Connection monitor";
+    __weak typeof(self) weakHudSelf = self;
+    hudMenu.menu = [UIMenu menuWithTitle:@"" children:@[[UIDeferredMenuElement elementWithUncachedProvider:^(void (^provide)(NSArray<UIMenuElement*>*)) {
+        provide([weakHudSelf exfilHudMenuItems] ?: @[]);
+    }]]];
+    [_exfilHud.contentView addSubview:hudMenu];
+    [NSLayoutConstraint activateConstraints:@[
+        [hudMenu.topAnchor constraintEqualToAnchor:_exfilHud.contentView.topAnchor],
+        [hudMenu.bottomAnchor constraintEqualToAnchor:_exfilHud.contentView.bottomAnchor],
+        [hudMenu.leadingAnchor constraintEqualToAnchor:_exfilHud.contentView.leadingAnchor],
+        [hudMenu.trailingAnchor constraintEqualToAnchor:_exfilHud.contentView.trailingAnchor],
+    ]];
+    // Drag the monitor to move it; a tap still opens its menu
+    [_exfilHud addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(exfilHudPanned:)]];
+    [self updateExfilHud];
+
+    // Tuck the dock and scroll strip away while the keyboard is up
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(exfilKeyboardWillShow:) name:UIKeyboardWillShowNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(exfilKeyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
+
+    [self applyExfilTouchMode:[_streamView isAbsoluteTouchMode] animated:NO];
+    [self wakeExfilControls];
+}
+
+- (void) exfilKeyboardWillShow:(NSNotification*)note {
+    // Rotation and hardware keyboards also send this; only react when a
+    // keyboard really covers part of the screen
+    CGRect end = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect covered = CGRectIntersection([self.view convertRect:end fromView:nil], self.view.bounds);
+    if (CGRectIsNull(covered) || covered.size.height < 100) {
+        [self exfilKeyboardWillHide:note];
+        return;
+    }
+    _exfilKeyboardUp = YES;
+    [_exfilFadeTimer invalidate];
+    [UIView animateWithDuration:0.2 animations:^{
+        self->_exfilDock.alpha = 0;
+        self->_exfilScrollStrip.alpha = 0;
+    }];
+}
+
+- (void) exfilKeyboardWillHide:(NSNotification*)note {
+    _exfilKeyboardUp = NO;
+    if (!_exfilHidden) {
+        [self wakeExfilControls];
+    }
+}
+
+#pragma mark - Exfil connection monitor
+
+- (void) startExfilHudTimer {
+    [_exfilHudTimer invalidate];
+    _exfilHudTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self selector:@selector(updateExfilHud) userInfo:nil repeats:YES];
+}
+
+- (NSAttributedString*) exfilHudText {
+    UIFont* big = [Utils exfilFontOfSize:12];
+    UIFont* small = [UIFont monospacedDigitSystemFontOfSize:9 weight:UIFontWeightMedium];
+    NSDictionary* bone = @{ NSFontAttributeName: big, NSForegroundColorAttributeName: [Utils exfilBone] };
+    NSDictionary* dim = @{ NSFontAttributeName: big, NSForegroundColorAttributeName: [[Utils exfilBone] colorWithAlphaComponent:0.55] };
+    NSMutableAttributedString* text = [[NSMutableAttributedString alloc] init];
+
+    NSDictionary* stats = [_streamMan exfilConnectionStats];
+    if (stats == nil) {
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:@"● " attributes:@{ NSFontAttributeName: big, NSForegroundColorAttributeName: [Utils exfilKhaki] }]];
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:@"CONNECTING…" attributes:dim]];
+        return text;
+    }
+
+    double rtt = [stats[@"rttMs"] doubleValue];
+    double latency = stats[@"latencyMs"] != nil ? [stats[@"latencyMs"] doubleValue] : rtt;
+    double loss = [stats[@"lossPercent"] doubleValue];
+    double fps = [stats[@"fps"] doubleValue];
+    double target = MAX(1, self.streamConfig.frameRate);
+    UIColor* dot;
+    if (stats[@"rttMs"] != nil && latency <= 45 && loss < 1 && fps >= target * 0.9) {
+        dot = [Utils exfilFlare];                                         // great
+    } else if ((stats[@"rttMs"] == nil || latency <= 90) && loss < 5 && fps >= target * 0.6) {
+        dot = [UIColor colorWithRed:0.95 green:0.75 blue:0.25 alpha:1]; // okay
+    } else {
+        dot = [UIColor colorWithRed:0.95 green:0.33 blue:0.28 alpha:1]; // poor
+    }
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:@"● " attributes:@{ NSFontAttributeName: big, NSForegroundColorAttributeName: dot }]];
+
+    void (^add)(NSString*, NSString*) = ^(NSString* value, NSString* unit) {
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:value attributes:bone]];
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:unit attributes:dim]];
+    };
+    // Estimated input-to-screen latency (network round trip + PC + phone)
+    add(stats[@"rttMs"] != nil ? [NSString stringWithFormat:@"%.0f", latency] : @"–", @" MS LATENCY   ");
+    add([NSString stringWithFormat:@"%.0f", fps], @" FPS   ");
+    add([NSString stringWithFormat:@"%.1f", [stats[@"mbps"] doubleValue]], @" MBPS   ");
+    add([NSString stringWithFormat:@"%.1f%%", loss], @" LOSS");
+    if ([Utils exfilOnCellular] || [Utils exfilAway]) {
+        NSString* where = [Utils exfilOnCellular] ? @"CELL" : @"AWAY";
+        NSString* mode = @[@"FULL", @"BALANCED", @"LIGHT"][[Utils exfilLightMode]];
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"   %@ · %@", where, mode]
+            attributes:@{ NSFontAttributeName: big, NSForegroundColorAttributeName: [Utils exfilKhaki] }]];
+    }
+    // Things on the phone that cost frames: Low Power Mode caps the screen at 60 Hz,
+    // and a hot phone slows down
+    NSString* warning = nil;
+    if ([NSProcessInfo processInfo].lowPowerModeEnabled && self.streamConfig.frameRate > 60) {
+        warning = @"LOW POWER MODE: 60 HZ";
+    } else if ([NSProcessInfo processInfo].thermalState >= NSProcessInfoThermalStateSerious) {
+        warning = @"PHONE IS HOT";
+    }
+    if (warning != nil) {
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:[@"   " stringByAppendingString:warning]
+            attributes:@{ NSFontAttributeName: big, NSForegroundColorAttributeName: [UIColor colorWithRed:0.95 green:0.33 blue:0.28 alpha:1] }]];
+    }
+
+    if ([Utils exfilConnectionMonitor] == 2) {
+        NSMutableArray* parts = [NSMutableArray array];
+        if ([stats[@"codec"] length] > 0) [parts addObject:stats[@"codec"]];
+        [parts addObject:[NSString stringWithFormat:@"%@×%@", stats[@"width"], stats[@"height"]]];
+        if (stats[@"rttMs"] != nil) [parts addObject:[NSString stringWithFormat:@"network %.0f ms", rtt]];
+        if (stats[@"jitterMs"] != nil) [parts addObject:[NSString stringWithFormat:@"jitter %@ ms", stats[@"jitterMs"]]];
+        if (stats[@"hostMs"] != nil) [parts addObject:[NSString stringWithFormat:@"PC %.1f ms", [stats[@"hostMs"] doubleValue]]];
+        if (stats[@"receiveMs"] != nil) [parts addObject:[NSString stringWithFormat:@"receive %.1f ms", [stats[@"receiveMs"] doubleValue]]];
+        if (stats[@"phoneMs"] != nil) [parts addObject:[NSString stringWithFormat:@"phone %.1f ms", [stats[@"phoneMs"] doubleValue]]];
+        [parts addObject:[NSString stringWithFormat:@"target %d Mbps", self.streamConfig.bitRate / 1000]];
+        NSString* line = [@"\n" stringByAppendingString:[parts componentsJoinedByString:@"  ·  "]];
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:line attributes:@{ NSFontAttributeName: small, NSForegroundColorAttributeName: [[Utils exfilBone] colorWithAlphaComponent:0.7] }]];
+    }
+    return text;
+}
+
+- (void) updateExfilHud {
+    NSInteger mode = [Utils exfilConnectionMonitor];
+    _exfilHud.hidden = (mode == 0);
+    _exfilMonitorButton.tintColor = (mode == 0) ? [[Utils exfilBone] colorWithAlphaComponent:0.45] : [Utils exfilKhaki];
+    if (mode != 0) {
+        _exfilHudLabel.attributedText = [self exfilHudText];
+    }
+}
+
+- (void) exfilMonitorTapped {
+    [self wakeExfilControls];
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    NSInteger mode = ([Utils exfilConnectionMonitor] + 1) % 3;   // off → compact → detailed → off
+    [Utils setExfilConnectionMonitor:mode];
+    [self updateExfilHud];
+    [self showExfilToast:@[@"CONNECTION MONITOR OFF", @"CONNECTION MONITOR", @"CONNECTION MONITOR · DETAILED"][mode]];
+}
+
+- (NSArray<UIMenuElement*>*) exfilHudMenuItems {
+    __weak typeof(self) weakSelf = self;
+    NSInteger mode = [Utils exfilConnectionMonitor];
+    UIAction* compact = [UIAction actionWithTitle:@"Compact" image:[UIImage systemImageNamed:@"rectangle.compress.vertical"] identifier:nil handler:^(UIAction* a) {
+        [Utils setExfilConnectionMonitor:1];
+        [weakSelf updateExfilHud];
+    }];
+    compact.state = mode == 1 ? UIMenuElementStateOn : UIMenuElementStateOff;
+    UIAction* detailed = [UIAction actionWithTitle:@"Detailed" image:[UIImage systemImageNamed:@"list.bullet.rectangle"] identifier:nil handler:^(UIAction* a) {
+        [Utils setExfilConnectionMonitor:2];
+        [weakSelf updateExfilHud];
+    }];
+    detailed.subtitle = @"Where the latency comes from";
+    detailed.state = mode == 2 ? UIMenuElementStateOn : UIMenuElementStateOff;
+    UIAction* speed = [UIAction actionWithTitle:_exfilSpeedTestRunning ? @"Speed test running…" : @"Run speed test"
+                                          image:[UIImage systemImageNamed:@"speedometer"] identifier:nil handler:^(UIAction* a) {
+        [weakSelf exfilRunSpeedTest];
+    }];
+    speed.subtitle = @"Checks this connection to your PC";
+    if (_exfilSpeedTestRunning) speed.attributes = UIMenuElementAttributesDisabled;
+    UIAction* off = [UIAction actionWithTitle:@"Hide monitor" image:[UIImage systemImageNamed:@"eye.slash"] identifier:nil handler:^(UIAction* a) {
+        [Utils setExfilConnectionMonitor:0];
+        [weakSelf updateExfilHud];
+    }];
+    UIAction* reset = [UIAction actionWithTitle:@"Move back to the corner" image:[UIImage systemImageNamed:@"arrow.up.left"] identifier:nil handler:^(UIAction* a) {
+        [weakSelf exfilResetHudPosition];
+    }];
+    reset.subtitle = @"Drag the monitor to move it";
+    return @[
+        [UIMenu menuWithTitle:@"MONITOR" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[compact, detailed]],
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[speed]],
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[reset, off]],
+    ];
+}
+
+#pragma mark Speed test
+
+- (void) exfilRunSpeedTest {
+    if (_exfilSpeedTestRunning) return;
+    StreamConfiguration* config = self.streamConfig;
+    if (config.host == nil) {
+        [self showExfilToast:@"STILL CONNECTING, TRY AGAIN IN A MOMENT"];
+        return;
+    }
+    // What the stream itself is using right now, so the result counts the whole link
+    double streamMbps = [[_streamMan exfilConnectionStats][@"mbps"] doubleValue];
+    _exfilSpeedTestRunning = YES;
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [self showExfilToast:@"SPEED TEST · ABOUT 8 SECONDS, THE STREAM MAY STUTTER"];
+    __weak typeof(self) weakSelf = self;
+    [ExfilSpeedTest runWithAddress:config.host httpsPort:config.httpsPort completion:^(ExfilSpeedResult* result) {
+        typeof(self) me = weakSelf;
+        if (me == nil) return;
+        me->_exfilSpeedTestRunning = NO;
+        [me exfilShowSpeedResult:result streamMbps:streamMbps];
+    }];
+}
+
+- (void) exfilShowSpeedResult:(ExfilSpeedResult*)r streamMbps:(double)streamMbps {
+    if (r.pingMs < 0) {
+        [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
+        [self exfilPresentSpeedAlert:@"SPEED TEST" message:@"Your PC didn't answer. Check it's on and that Tailscale is connected on both."];
+        return;
+    }
+    [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+    NSMutableArray<NSString*>* lines = [NSMutableArray array];
+    [lines addObject:[NSString stringWithFormat:@"Ping %.0f ms · jitter %.0f ms", r.pingMs, MAX(0, r.jitterMs)]];
+
+    // The stream's own traffic shared the link while testing, so add it back
+    double capacity = r.downloadMbps >= 0 ? r.downloadMbps + streamMbps : -1;
+    if (capacity >= 0) {
+        [lines addObject:[NSString stringWithFormat:@"Download %.0f Mbps (PC → phone)", capacity]];
+    } else {
+        [lines addObject:@"Download: needs Exfil PC on your PC to measure"];
+    }
+
+    // What to expect: stream at ~60% of the link so packets never queue up
+    int maxFps = [UIScreen mainScreen].maximumFramesPerSecond > 62 ? 120 : 60;
+    BOOL steady = r.jitterMs <= 8 && r.pingMs <= 60;
+    int fps = (steady && (capacity < 0 || capacity >= 25)) ? maxFps : 60;
+    double latency = r.pingMs + 4 + 1.5 * 1000.0 / [UIScreen mainScreen].maximumFramesPerSecond + 2;
+    NSString* verdict;
+    if (r.pingMs <= 15 && r.jitterMs <= 4 && (capacity < 0 || capacity >= 60)) verdict = @"EXCELLENT";
+    else if (r.pingMs <= 35 && r.jitterMs <= 8 && (capacity < 0 || capacity >= 30)) verdict = @"GOOD";
+    else if (r.pingMs <= 70 && r.jitterMs <= 20 && (capacity < 0 || capacity >= 12)) verdict = @"PLAYABLE";
+    else verdict = @"WEAK";
+
+    [lines addObject:@""];
+    if (capacity >= 0) {
+        int bitrate = (int)floor(capacity * 0.6);
+        [lines addObject:[NSString stringWithFormat:@"Expect about %.0f ms latency at %d FPS, with the stream up to %d Mbps.", latency, fps, MAX(bitrate, 1)]];
+        int target = self.streamConfig.bitRate / 1000;
+        if (target > bitrate) {
+            [lines addObject:[NSString stringWithFormat:@"The stream asks for %d Mbps, more than this connection carries smoothly. Lower it in Settings, or pick Balanced or Light for away from home.", target]];
+        }
+    } else {
+        [lines addObject:[NSString stringWithFormat:@"Expect about %.0f ms latency at %d FPS.", latency, fps]];
+    }
+    if (r.jitterMs > 8) {
+        [lines addObject:@"Jitter is high: other devices or a busy Wi-Fi can cause hitches. 5 GHz Wi-Fi or a cable to the PC helps."];
+    }
+    [self exfilPresentSpeedAlert:[NSString stringWithFormat:@"CONNECTION: %@", verdict] message:[lines componentsJoinedByString:@"\n"]];
+}
+
+- (void) exfilPresentSpeedAlert:(NSString*)title message:(NSString*)message {
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    alert.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void) exfilHudTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [Utils setExfilConnectionMonitor:[Utils exfilConnectionMonitor] == 2 ? 1 : 2];
+    [self updateExfilHud];
+}
+
+- (void) exfilBringControlsToFront {
+    if (_exfilCombat != nil) [self.view bringSubviewToFront:_exfilCombat];
+    if (_exfilTray != nil) [self.view bringSubviewToFront:_exfilTray];
+    [self.view bringSubviewToFront:_exfilHud];
+    [self.view bringSubviewToFront:_exfilScrollStrip];
+    [self.view bringSubviewToFront:_exfilDock];
+    [self.view bringSubviewToFront:_exfilGrabber];
+    [self.view bringSubviewToFront:_exfilToast];
+    if (_exfilBackToCombat != nil) [self.view bringSubviewToFront:_exfilBackToCombat];
+}
+
+// Full strength while in use, then fade so they don't cover the game
+- (void) wakeExfilControls {
+    if (_exfilHidden || _exfilKeyboardUp) {
+        return;
+    }
+    [UIView animateWithDuration:0.2 animations:^{
+        self->_exfilDock.alpha = 1.0;
+        self->_exfilScrollStrip.alpha = 1.0;
+    }];
+    [_exfilFadeTimer invalidate];
+    if (![Utils exfilAutoFadeControls]) {
+        return;
+    }
+    _exfilFadeTimer = [NSTimer scheduledTimerWithTimeInterval:4.0 repeats:NO block:^(NSTimer* timer) {
+        if (self->_exfilHidden || self->_exfilKeyboardUp || self->_exfilScrollStrip.isTracking) {
+            return;
+        }
+        [UIView animateWithDuration:0.6 animations:^{
+            self->_exfilDock.alpha = 0.45;
+            self->_exfilScrollStrip.alpha = 0.45;
+        }];
+    }];
+}
+
+- (void) showExfilToast:(NSString*)text {
+    _exfilToast.attributedText = [[NSAttributedString alloc] initWithString:text
+                                                                 attributes:@{ NSKernAttributeName: @1.5,
+                                                                               NSFontAttributeName: [Utils exfilFontOfSize:18],
+                                                                               NSForegroundColorAttributeName: [Utils exfilBone] }];
+    [self.view bringSubviewToFront:_exfilToast];
+    [_exfilToast.layer removeAllAnimations];
+    _exfilToast.alpha = 0;
+    _exfilToast.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, -10), 0.92, 0.92);
+    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0.5 options:0 animations:^{
+        self->_exfilToast.alpha = 1;
+        self->_exfilToast.transform = CGAffineTransformIdentity;
+    } completion:^(BOOL finished) {
+        [UIView animateWithDuration:0.4 delay:1.1 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+            self->_exfilToast.alpha = 0;
+        } completion:nil];
+    }];
+}
+
+- (void) applyExfilTouchMode:(BOOL)absolute {
+    [self applyExfilTouchMode:absolute animated:NO];
+}
+
+- (void) applyExfilTouchMode:(BOOL)absolute animated:(BOOL)animated {
+    UIButton* selected = absolute ? _exfilTouchButton : _exfilTrackpadButton;
+    UIButton* other = absolute ? _exfilTrackpadButton : _exfilTouchButton;
+    _exfilTouchButton.accessibilityTraits = absolute ? UIAccessibilityTraitSelected : UIAccessibilityTraitNone;
+    _exfilTrackpadButton.accessibilityTraits = absolute ? UIAccessibilityTraitNone : UIAccessibilityTraitSelected;
+
+    [_exfilModeHighlight.superview layoutIfNeeded];
+    void (^move)(void) = ^{
+        self->_exfilModeHighlight.frame = CGRectInset(selected.frame, 3, 4);
+        selected.tintColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1];
+        other.tintColor = [Utils exfilBone];
+    };
+    if (animated) {
+        [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0.5 options:0 animations:move completion:nil];
+    } else {
+        move();
+    }
+
+    [self exfilUpdateZoom];
+}
+
+// Pinch to zoom: always in touch mode; upright (portrait) in trackpad mode too
+// when the setting is on. Two fingers pan the zoomed picture; at normal size
+// two fingers stay the mouse wheel in trackpad mode.
+- (void) exfilUpdateZoom {
+    if (_scrollView == nil) return;
+    BOOL absolute = [_streamView isAbsoluteTouchMode];
+    CGSize size = self.view.bounds.size;
+    BOOL uprightZoom = [Utils exfilPortraitZoom] && size.height > size.width && !_exfilOnExternal;
+    BOOL pinch = absolute || uprightZoom;
+    _scrollView.pinchGestureRecognizer.enabled = pinch;
+    _scrollView.scrollEnabled = absolute || (uprightZoom && _scrollView.zoomScale > 1.01);
+    if (!pinch && _scrollView.zoomScale != 1.0f) {
+        [_scrollView setZoomScale:1.0f animated:YES];
+    }
+}
+
+- (void) scrollViewDidEndZooming:(UIScrollView*)scrollView withView:(UIView*)view atScale:(CGFloat)scale {
+    [self exfilUpdateZoom];
+}
+
+- (void) viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    _linkView.contentRect = [self exfilStreamRect];
+    [self layoutExfilTray];
+    [self layoutExfilDockOffVideo];
+    [self layoutExfilHud];
+    [self layoutExfilExternalPad];
+    if (_exfilModeHighlight != nil) {
+        [self applyExfilTouchMode:[_streamView isAbsoluteTouchMode] animated:NO];
+        [self updateExfilCombatAvailability];
+    }
+}
+
+#pragma mark - Exfil portrait tray
+
+- (BOOL) exfilTrayShownForSize:(CGSize)size {
+    return [Utils exfilPortraitTrayEnabled] && size.height > size.width && !_exfilOnExternal;
+}
+
+- (CGFloat) exfilSafeBottom {
+    UIWindow* window = self.view.window ?: UIApplication.sharedApplication.windows.firstObject;
+    return window.safeAreaInsets.bottom;
+}
+
+/// Where the stream picture goes: the whole screen, or the part above the tray
+- (CGRect) exfilStreamRect {
+    CGSize size = self.view.bounds.size;
+    if (_exfilOnExternal) return (CGRect){CGPointZero, size};
+    CGSize area = [Utils exfilStreamAreaForWindowSize:size safeBottom:[self exfilSafeBottom]];
+    return CGRectMake(0, 0, area.width, area.height);
+}
+
+- (void) layoutExfilTray {
+    if (_exfilTray == nil) return;
+    CGSize size = self.view.bounds.size;
+    BOOL shown = [self exfilTrayShownForSize:size];
+    CGFloat safeBottom = [self exfilSafeBottom];
+    CGFloat h = _exfilTrayLiveHeight > 0 ? _exfilTrayLiveHeight : [Utils exfilPortraitTrayHeightForScreenHeight:size.height];
+    if (!shown) [_exfilTray releaseAll];
+    _exfilTray.hidden = !shown;
+    _exfilTray.bottomInset = safeBottom;
+    _exfilTray.topReserve = [self exfilDockInTray] ? [self exfilDockHeight] + 4 : 0;
+    _exfilTray.frame = CGRectMake(0, size.height - h - safeBottom, size.width, h + safeBottom);
+    _exfilStreamGuideBottom.constant = shown ? -(h + safeBottom) : 0;
+
+    // Upright: the scroll strip sits in the tray beside the trackpad, off the picture
+    _exfilTray.scrollSlotWidth = 40;
+    [_exfilTray layoutIfNeeded];
+    CGRect slot = shown ? [self.view convertRect:_exfilTray.scrollSlot fromView:_exfilTray] : CGRectZero;
+    if (_exfilStripTrailing != nil && !_exfilInventory) {
+        CGFloat trailing = -10, height = 210, centerY = -30;
+        if (!CGRectIsEmpty(slot)) {
+            trailing = CGRectGetMaxX(slot) - size.width;
+            height = slot.size.height;
+            centerY = CGRectGetMidY(slot) - (size.height - (h + safeBottom)) / 2;
+        }
+        if (_exfilStripTrailing.constant != trailing) _exfilStripTrailing.constant = trailing;
+        if (_exfilStripHeight.constant != height) _exfilStripHeight.constant = height;
+        if (_exfilStripCenterY.constant != centerY) _exfilStripCenterY.constant = centerY;
+    }
+
+    // Smaller bar buttons upright on a phone, where every point of picture counts
+    CGFloat button = (shown || size.width < 500) ? 34 : 40;
+    for (NSLayoutConstraint* c in _exfilDockSizes) if (c.constant != button) c.constant = button;
+}
+
+#pragma mark - Exfil movable connection monitor
+
+- (NSString*) exfilHudPositionKey {
+    CGSize size = self.view.bounds.size;
+    return size.height > size.width ? @"exfilHudPositionUpright" : @"exfilHudPositionSideways";
+}
+
+/// Places the monitor where it was dragged to (saved as a fraction of the screen, per
+/// orientation), kept fully on screen; top left by default.
+- (void) layoutExfilHud {
+    if (_exfilHudLeft == nil || _exfilHudDragging) return;
+    CGSize size = self.view.bounds.size;
+    CGSize hud = _exfilHud.bounds.size;
+    if (hud.width <= 0) hud = [_exfilHud systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    CGFloat x = 12, y = safe.top + 8;
+    NSArray* saved = [[NSUserDefaults standardUserDefaults] arrayForKey:[self exfilHudPositionKey]];
+    if (saved.count == 2) {
+        x = [saved[0] doubleValue] * size.width;
+        y = [saved[1] doubleValue] * size.height;
+    }
+    CGPoint p = [self exfilClampHud:CGPointMake(x, y) size:hud];
+    if (_exfilHudLeft.constant != p.x) _exfilHudLeft.constant = p.x;
+    if (_exfilHudTop.constant != p.y) _exfilHudTop.constant = p.y;
+}
+
+- (CGPoint) exfilClampHud:(CGPoint)p size:(CGSize)hud {
+    CGSize size = self.view.bounds.size;
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    CGFloat minX = MAX(6, safe.left), maxX = MAX(minX, size.width - MAX(6, safe.right) - hud.width);
+    CGFloat minY = MAX(4, safe.top), maxY = MAX(minY, size.height - MAX(4, safe.bottom) - hud.height);
+    return CGPointMake(round(MIN(MAX(p.x, minX), maxX)), round(MIN(MAX(p.y, minY), maxY)));
+}
+
+- (void) exfilHudPanned:(UIPanGestureRecognizer*)pan {
+    CGPoint t = [pan translationInView:self.view];
+    switch (pan.state) {
+        case UIGestureRecognizerStateBegan:
+            _exfilHudDragging = YES;
+            _exfilHudDragStart = CGPointMake(_exfilHudLeft.constant, _exfilHudTop.constant);
+            [Utils exfilImpact:UIImpactFeedbackStyleLight];
+            [self wakeExfilControls];
+            break;
+        case UIGestureRecognizerStateChanged: {
+            CGPoint p = [self exfilClampHud:CGPointMake(_exfilHudDragStart.x + t.x, _exfilHudDragStart.y + t.y) size:_exfilHud.bounds.size];
+            _exfilHudLeft.constant = p.x;
+            _exfilHudTop.constant = p.y;
+            break;
+        }
+        default: {
+            _exfilHudDragging = NO;
+            CGSize size = self.view.bounds.size;
+            if (size.width > 0 && size.height > 0) {
+                [[NSUserDefaults standardUserDefaults] setObject:@[@(_exfilHudLeft.constant / size.width), @(_exfilHudTop.constant / size.height)]
+                                                          forKey:[self exfilHudPositionKey]];
+            }
+            break;
+        }
+    }
+}
+
+- (void) exfilResetHudPosition {
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:[self exfilHudPositionKey]];
+    [UIView animateWithDuration:0.2 animations:^{
+        [self layoutExfilHud];
+        [self.view layoutIfNeeded];
+    }];
+}
+
+- (CGFloat) exfilDockHeight {
+    CGFloat dockH = _exfilDock.bounds.size.height;
+    if (dockH <= 0) dockH = [_exfilDock systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].height;
+    return dockH;
+}
+
+/// Upright with the buttons tray, the picture fills its whole area, so the
+/// control bar moves into the tray, just under its resize bar.
+- (BOOL) exfilDockInTray {
+    return _exfilDock != nil && !_exfilDock.hidden && [self exfilTrayShownForSize:self.view.bounds.size];
+}
+
+/// Keep the control bar off the picture when there's room: a 16:9 stream in a
+/// taller area leaves an empty band under the picture, so the bar goes there.
+/// Without room it sits at the bottom of the picture, as before.
+- (void) layoutExfilDockOffVideo {
+    if (_exfilDockOnStream == nil || self.streamConfig.width <= 0 || self.streamConfig.height <= 0) return;
+    CGRect area = _exfilStreamGuide.layoutFrame;
+    CGFloat aspect = (CGFloat)self.streamConfig.width / self.streamConfig.height;
+    CGFloat videoH = MIN(area.size.height, area.size.width / aspect);
+    CGFloat band = (area.size.height - videoH) / 2;   // the picture is centred
+    CGFloat dockH = _exfilDock.bounds.size.height;
+    if (dockH <= 0) dockH = [_exfilDock systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].height;
+    CGFloat dockGap = -10, grabberGap = -6;
+    if ([self exfilDockInTray] && dockH > 0) {
+        dockGap = kExfilTrayHandle + dockH;
+    } else if (dockH > 0 && band >= dockH + 4) {
+        dockGap = -MAX(2, (band - dockH) / 2);
+        grabberGap = -MAX(2, (band - 24) / 2);
+    }
+    if (_exfilDockOnStream.constant != dockGap) _exfilDockOnStream.constant = dockGap;
+    if (_exfilGrabberOnStream.constant != grabberGap) _exfilGrabberOnStream.constant = grabberGap;
+}
+
+#pragma mark - Exfil key binding picker
+
+- (void) showExfilBindPickerForRole:(NSInteger)role name:(NSString*)name frame:(CGRect)frame {
+    if (self.presentedViewController != nil) return;
+    [_exfilCombat releaseAll];
+    __weak typeof(self) weakSelf = self;
+    ExfilPresentBindPicker(self, _exfilCombat, role, frame, ^(NSString* text) { [weakSelf showExfilToast:text]; });
+}
+
+#pragma mark - Exfil combat controls
+
+// TAB: open the inventory, put the combat controls away and hand touches back
+// to the normal mouse (touch or trackpad mode). "Back to combat" closes it.
+- (void) setExfilInventory:(BOOL)open {
+    [self setExfilInventory:open sendTab:YES];
+}
+
+- (void) setExfilInventory:(BOOL)open sendTab:(BOOL)sendTab {
+    if (open == _exfilInventory || _exfilCombat == nil) {
+        if (!open) { [_exfilBackToCombat removeFromSuperview]; _exfilBackToCombat = nil; _exfilInventory = NO; _exfilStripCenterY.constant = -30; }
+        return;
+    }
+    _exfilInventory = open;
+    if (sendTab) {
+        LiSendKeyboardEvent(0x09, KEY_ACTION_DOWN, 0);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            LiSendKeyboardEvent(0x09, KEY_ACTION_UP, 0);
+        });
+    }
+    if (open) {
+        [_exfilCombat releaseAll];
+        [UIView animateWithDuration:0.2 animations:^{ self->_exfilCombat.alpha = 0; } completion:^(BOOL f) {
+            if (self->_exfilInventory) self->_exfilCombat.hidden = YES;
+        }];
+        _exitSwipeRecognizer.enabled = YES;
+
+        // Keep a TAB button exactly where the combat one was; tapping it closes the inventory
+        CGRect tabFrame = [self.view convertRect:[_exfilCombat tabButtonFrame] fromView:_exfilCombat];
+        UIVisualEffectView* tab = ExfilGlassView(tabFrame.size.width / 2);
+        tab.translatesAutoresizingMaskIntoConstraints = YES;
+        tab.frame = tabFrame;
+        UIView* fill = [[UIView alloc] initWithFrame:tab.bounds];
+        fill.backgroundColor = [Utils exfilKhaki];
+        fill.userInteractionEnabled = NO;
+        [tab.contentView addSubview:fill];
+        UIButton* back = [UIButton buttonWithType:UIButtonTypeCustom];
+        back.frame = tab.bounds;
+        [back setTitle:@"TAB" forState:UIControlStateNormal];
+        back.titleLabel.font = [Utils exfilFontOfSize:19];
+        [back setTitleColor:[UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] forState:UIControlStateNormal];
+        back.accessibilityLabel = @"Close inventory";
+        [back addTarget:self action:@selector(exfilBackToCombatTapped) forControlEvents:UIControlEventTouchUpInside];
+        [tab.contentView addSubview:back];
+        [self.view addSubview:tab];
+        tab.alpha = 0;
+        [UIView animateWithDuration:0.2 animations:^{ tab.alpha = 1; }];
+        _exfilBackToCombat = tab;
+        _exfilLayoutButton.hidden = YES;
+        _exfilLookButton.hidden = YES;
+        [self exfilCloseLookPanel];
+
+        // Scroll strip for the stash, always shown here, moved down clear of TAB
+        CGFloat stripTop = CGRectGetMaxY(tabFrame) + 14;
+        _exfilStripCenterY.constant = MAX(-30, stripTop + 105 - self.view.bounds.size.height / 2);
+        _exfilScrollStrip.hidden = NO;
+        _exfilScrollStrip.transform = CGAffineTransformIdentity;
+        _exfilScrollStrip.alpha = 1;
+        [self.view layoutIfNeeded];
+    } else {
+        _exfilCombat.hidden = NO;
+        [self exfilBringControlsToFront];
+        [UIView animateWithDuration:0.2 animations:^{ self->_exfilCombat.alpha = 1; }];
+        _exfilScrollStrip.hidden = YES;
+        _exfilStripCenterY.constant = -30;
+        _exitSwipeRecognizer.enabled = NO;
+        UIView* pill = _exfilBackToCombat;
+        _exfilBackToCombat = nil;
+        [UIView animateWithDuration:0.2 animations:^{ pill.alpha = 0; } completion:^(BOOL f) { [pill removeFromSuperview]; }];
+    }
+}
+
+- (void) exfilBackToCombatTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [self setExfilInventory:NO];
+    [self updateExfilCombatAvailability];
+}
+
+// Only on the big inner screen, in landscape
+- (BOOL) exfilCombatAvailable {
+    CGSize size = self.view.bounds.size;
+    return (size.width >= 700 || _exfilOnExternal) && size.width > size.height;
+}
+
+- (void) updateExfilCombatAvailability {
+    BOOL available = [self exfilCombatAvailable];
+    _exfilCombatButton.hidden = !available;
+    [self updateExfilScreensButton];
+    _exfilLayoutButton.hidden = (_exfilCombat == nil || _exfilInventory);
+    _exfilLookButton.hidden = _exfilLayoutButton.hidden;
+    if (_exfilLookButton.hidden) [self exfilCloseLookPanel];
+    if (!available && _exfilCombat != nil) {
+        [self setExfilCombat:NO];
+    }
+}
+
+#pragma mark Combat look sensitivity
+
+// A small panel above the dock: how fast the combat look pad turns the view.
+// Only the on-screen combat controls use it; the mouse speed in Settings and
+// the game's own sensitivity stay as they are. It applies right away.
+- (void) exfilLookTapped {
+    if (_exfilLookPanel != nil) { [self exfilCloseLookPanel]; return; }
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [_exfilFadeTimer invalidate];
+
+    _exfilLookDismiss = [UIButton buttonWithType:UIButtonTypeCustom];
+    _exfilLookDismiss.frame = self.view.bounds;
+    _exfilLookDismiss.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _exfilLookDismiss.accessibilityLabel = @"Close look sensitivity";
+    [_exfilLookDismiss addTarget:self action:@selector(exfilCloseLookPanel) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:_exfilLookDismiss];
+
+    UIVisualEffectView* panel = ExfilPanelView();
+    CGFloat w = MIN(340, self.view.bounds.size.width - 32), h = 118;
+    CGRect dock = [_exfilDock convertRect:_exfilDock.bounds toView:self.view];
+    CGFloat y = CGRectGetMinY(dock) - h - 10;
+    if (y < self.view.safeAreaInsets.top + 8) y = CGRectGetMaxY(dock) + 10;
+    panel.frame = CGRectMake(round(CGRectGetMidX(dock) - w / 2), y, w, h);
+    UIView* c = panel.contentView;
+
+    UILabel* title = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, w - 110, 22)];
+    title.attributedText = [[NSAttributedString alloc] initWithString:@"LOOK SENSITIVITY" attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:16], NSKernAttributeName: @1.5, NSForegroundColorAttributeName: [Utils exfilBone] }];
+    [c addSubview:title];
+    _exfilLookValue = [[UILabel alloc] initWithFrame:CGRectMake(w - 96, 12, 80, 22)];
+    _exfilLookValue.textAlignment = NSTextAlignmentRight;
+    _exfilLookValue.font = [Utils exfilFontOfSize:18];
+    _exfilLookValue.textColor = [Utils exfilKhaki];
+    [c addSubview:_exfilLookValue];
+
+    UIButton* minus = [self exfilLookStepButton:@"minus" label:@"Lower" action:@selector(exfilLookMinus)];
+    UIButton* plus = [self exfilLookStepButton:@"plus" label:@"Higher" action:@selector(exfilLookPlus)];
+    minus.frame = CGRectMake(10, 42, 40, 40);
+    plus.frame = CGRectMake(w - 50, 42, 40, 40);
+    [c addSubview:minus];
+    [c addSubview:plus];
+    _exfilLookSlider = [[UISlider alloc] initWithFrame:CGRectMake(56, 47, w - 112, 30)];
+    _exfilLookSlider.minimumValue = 0.3;
+    _exfilLookSlider.maximumValue = 3.0;
+    _exfilLookSlider.value = [Utils exfilLookSensitivity];
+    _exfilLookSlider.minimumTrackTintColor = [Utils exfilKhaki];
+    _exfilLookSlider.maximumTrackTintColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.25];
+    _exfilLookSlider.thumbTintColor = [Utils exfilBone];
+    _exfilLookSlider.accessibilityLabel = @"Combat look sensitivity";
+    [_exfilLookSlider addTarget:self action:@selector(exfilLookSliderChanged:) forControlEvents:UIControlEventValueChanged];
+    [c addSubview:_exfilLookSlider];
+
+    UILabel* note = [[UILabel alloc] initWithFrame:CGRectMake(16, 88, w - 32, 18)];
+    note.attributedText = [[NSAttributedString alloc] initWithString:@"ON-SCREEN COMBAT LOOK ONLY · MOUSE AND GAME UNCHANGED" attributes:@{
+        NSFontAttributeName: [Utils exfilBodyFontOfSize:11], NSKernAttributeName: @0.8,
+        NSForegroundColorAttributeName: [[Utils exfilKhaki] colorWithAlphaComponent:0.7] }];
+    note.adjustsFontSizeToFitWidth = YES;
+    note.minimumScaleFactor = 0.7;
+    [c addSubview:note];
+
+    [self.view addSubview:panel];
+    _exfilLookPanel = panel;
+    [self exfilUpdateLookValue];
+    panel.alpha = 0;
+    panel.transform = CGAffineTransformMakeScale(0.96, 0.96);
+    [UIView animateWithDuration:0.18 animations:^{ panel.alpha = 1; panel.transform = CGAffineTransformIdentity; }];
+}
+
+- (UIButton*) exfilLookStepButton:(NSString*)symbol label:(NSString*)label action:(SEL)action {
+    UIButton* b = [UIButton buttonWithType:UIButtonTypeCustom];
+    [b setImage:[[UIImage systemImageNamed:symbol withConfiguration:ExfilSymbolConfig(15)] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+    b.tintColor = [Utils exfilBone];
+    b.layer.cornerRadius = [Utils exfilCorner];
+    b.layer.borderWidth = 0.75;
+    b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.4].CGColor;
+    b.accessibilityLabel = label;
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void) exfilSetLookSensitivity:(double)value {
+    double snapped = MIN(MAX(round(value * 10) / 10.0, 0.3), 3.0);
+    if (snapped != [Utils exfilLookSensitivity]) [Utils exfilSelectionTick];
+    [Utils setExfilLookSensitivity:snapped];
+    [self exfilUpdateLookValue];
+}
+
+- (void) exfilUpdateLookValue {
+    double v = [Utils exfilLookSensitivity];
+    _exfilLookValue.text = [NSString stringWithFormat:@"%.1f×", v];
+    if (!_exfilLookSlider.isTracking) _exfilLookSlider.value = v;
+    _exfilLookSlider.accessibilityValue = _exfilLookValue.text;
+}
+
+- (void) exfilLookSliderChanged:(UISlider*)slider { [self exfilSetLookSensitivity:slider.value]; }
+- (void) exfilLookMinus { [self exfilSetLookSensitivity:[Utils exfilLookSensitivity] - 0.1]; }
+- (void) exfilLookPlus { [self exfilSetLookSensitivity:[Utils exfilLookSensitivity] + 0.1]; }
+
+- (void) exfilCloseLookPanel {
+    if (_exfilLookPanel == nil) return;
+    UIView* panel = _exfilLookPanel;
+    _exfilLookPanel = nil;
+    _exfilLookSlider = nil;
+    _exfilLookValue = nil;
+    [_exfilLookDismiss removeFromSuperview];
+    _exfilLookDismiss = nil;
+    [UIView animateWithDuration:0.15 animations:^{ panel.alpha = 0; } completion:^(BOOL f) { [panel removeFromSuperview]; }];
+    if (self.isViewLoaded) [self showExfilToast:[NSString stringWithFormat:@"LOOK %.1f×", [Utils exfilLookSensitivity]]];
+    [self wakeExfilControls];
+}
+
+- (void) exfilEditLayoutTapped {
+    if (_exfilCombat == nil) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [_exfilFadeTimer invalidate];
+    [UIView animateWithDuration:0.2 animations:^{
+        self->_exfilDock.alpha = 0;
+        self->_exfilHud.alpha = 0;
+    } completion:^(BOOL f) { self->_exfilDock.hidden = YES; }];
+    [self.view bringSubviewToFront:_exfilCombat];
+    [_exfilCombat setEditingLayout:YES];
+}
+
+- (void) exfilLayoutEditingEnded {
+    _exfilDock.hidden = _exfilHidden;
+    [self exfilBringControlsToFront];
+    [UIView animateWithDuration:0.2 animations:^{ self->_exfilHud.alpha = 1; }];
+    [self wakeExfilControls];
+    [self showExfilToast:@"LAYOUT SAVED"];
+}
+
+- (void) exfilCombatTapped {
+    [self wakeExfilControls];
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [self setExfilCombat:(_exfilCombat == nil)];
+}
+
+- (void) setExfilCombat:(BOOL)on {
+    if (on && _exfilCombat == nil && [self exfilCombatAvailable]) {
+        _exfilCombat = [[ExfilCombatOverlay alloc] initWithFrame:self.view.bounds];
+        _exfilCombat.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        __weak typeof(self) weakSelf = self;
+        _exfilCombat.onInventory = ^{ [weakSelf setExfilInventory:YES]; };
+        _exfilCombat.onBind = ^(NSInteger role, NSString* name, CGRect frame) {
+            [weakSelf showExfilBindPickerForRole:role name:name frame:frame];
+        };
+        _exfilCombat.onEditDone = ^{ [weakSelf exfilLayoutEditingEnded]; };
+        __weak ExfilCombatOverlay* weakOverlay = _exfilCombat;
+        _exfilCombat.onAddButton = ^{
+            if (weakSelf) ExfilPresentAddButton(weakSelf, weakOverlay, ^(NSString* text) { [weakSelf showExfilToast:text]; });
+        };
+        _exfilCombat.alpha = 0;
+        [self.view addSubview:_exfilCombat];
+        [self exfilBringControlsToFront];
+        [UIView animateWithDuration:0.25 animations:^{ self->_exfilCombat.alpha = 1; }];
+        _exfilScrollStrip.hidden = YES;
+        _exitSwipeRecognizer.enabled = NO; // the joystick sits near the left edge
+        _exfilCombatButton.backgroundColor = [Utils exfilKhaki];
+        _exfilCombatButton.tintColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1];
+        [self showExfilToast:@"COMBAT CONTROLS ON"];
+        [self updateExfilCombatAvailability];
+    }
+    else if (!on && _exfilCombat != nil) {
+        [_exfilCombat setEditingLayout:NO];
+        _exfilDock.hidden = _exfilHidden;
+        _exfilHud.alpha = 1;
+        [self setExfilInventory:NO sendTab:NO];
+        [_exfilCombat releaseAll];
+        ExfilCombatOverlay* overlay = _exfilCombat;
+        _exfilCombat = nil;
+        [UIView animateWithDuration:0.2 animations:^{ overlay.alpha = 0; } completion:^(BOOL finished) { [overlay removeFromSuperview]; }];
+        _exfilScrollStrip.hidden = _exfilHidden;
+        _exitSwipeRecognizer.enabled = YES;
+        _exfilCombatButton.backgroundColor = [UIColor clearColor];
+        _exfilCombatButton.tintColor = [Utils exfilBone];
+        [self showExfilToast:@"COMBAT CONTROLS OFF"];
+        [self updateExfilCombatAvailability];
+    }
+}
+
+- (void) setExfilTouchMode:(BOOL)absolute {
+    [self wakeExfilControls];
+    if ([_streamView isAbsoluteTouchMode] == absolute) {
+        return;
+    }
+    [Utils exfilSelectionTick];
+    [_streamView setAbsoluteTouchMode:absolute];
+    [[[DataManager alloc] init] saveAbsoluteTouchMode:absolute];
+    [self applyExfilTouchMode:absolute animated:YES];
+    [self showExfilToast:absolute ? @"TOUCHSCREEN · TAP TO CLICK" : @"TRACKPAD · DRAG TO MOVE"];
+}
+
+- (void) exfilTouchTapped { [self setExfilTouchMode:YES]; }
+
+// Tap the Windows key: opens Start on the PC
+- (void) exfilWindowsTapped {
+    [self wakeExfilControls];
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    LiSendKeyboardEvent(0x5B, KEY_ACTION_DOWN, MODIFIER_META);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        LiSendKeyboardEvent(0x5B, KEY_ACTION_UP, 0);
+    });
+    [self showExfilToast:@"WINDOWS KEY"];
+}
+- (void) exfilTrackpadTapped { [self setExfilTouchMode:NO]; }
+
+- (void) exfilKeyboardTapped {
+    [self wakeExfilControls];
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [_streamView toggleKeyboard];
+}
+
+- (void) exfilHideTapped {
+    if (_exfilHidden) {
+        return;
+    }
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [self showExfilToast:@"CONTROLS HIDDEN · TAP ⌃ TO SHOW"];
+    _exfilHidden = YES;
+    [_exfilFadeTimer invalidate];
+    _exfilGrabber.hidden = NO;
+    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:0 animations:^{
+        self->_exfilDock.alpha = 0;
+        self->_exfilDock.transform = CGAffineTransformMakeTranslation(0, 40);
+        self->_exfilScrollStrip.alpha = 0;
+        self->_exfilScrollStrip.transform = CGAffineTransformMakeTranslation(40, 0);
+        self->_exfilGrabber.alpha = 0.6;
+    } completion:^(BOOL finished) {
+        if (self->_exfilHidden) {
+            self->_exfilDock.hidden = YES;
+            self->_exfilScrollStrip.hidden = YES;
+            [self.view setNeedsLayout]; // the tray takes back the control bar's row
+        }
+    }];
+}
+
+- (void) exfilShowTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    _exfilHidden = NO;
+    _exfilDock.hidden = NO;
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
+    _exfilScrollStrip.hidden = (_exfilCombat != nil);
+    [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:0 animations:^{
+        self->_exfilDock.alpha = 1;
+        self->_exfilDock.transform = CGAffineTransformIdentity;
+        self->_exfilScrollStrip.alpha = 1;
+        self->_exfilScrollStrip.transform = CGAffineTransformIdentity;
+        self->_exfilGrabber.alpha = 0;
+    } completion:^(BOOL finished) {
+        if (!self->_exfilHidden) {
+            self->_exfilGrabber.hidden = YES;
+        }
+    }];
+    [self wakeExfilControls];
+}
+
+- (void) exfilExitTapped {
+    [self wakeExfilControls];
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Disconnect?"
+                                                                   message:@"Your PC and game keep running."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Disconnect" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
+        [self returnToMainFrame];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+#endif
+
+- (void)edgeSwiped {
+    Log(LOG_I, @"User swiped to end stream");
+    
+    [self returnToMainFrame];
+}
+
+- (void) connectionStarted {
+    Log(LOG_I, @"Connection started");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // Leave the spinner spinning until it's obscured by
+        // the first frame of video.
+        self->_stageLabel.hidden = YES;
+        self->_tipLabel.hidden = YES;
+#if !TARGET_OS_TV
+        [self->_linkView setStep:5 text:@"Waiting for the first frame"];
+        // If the first frame never reports in, don't leave the screen covered
+        ExfilLinkView* link = self->_linkView;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!link.hidden && link.alpha > 0) [link finish];
+        });
+#endif
+        
+        [self->_streamView showOnScreenControls];
+        
+        [self->_controllerSupport connectionEstablished];
+        
+#if !TARGET_OS_TV
+        [self startExfilHudTimer];
+        // A new session starts on Apollo's default monitor again
+        self->_exfilShownScreen = 0;
+        [self refreshExfilScreensMenu];
+        self->_exfilWeakShownAt = [NSDate date];   // give a new stream a moment to settle
+#endif
+        if (self->_settings.statsOverlay) {
+            self->_statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1.0f
+                                                                       target:self
+                                                                     selector:@selector(updateStatsOverlay)
+                                                                     userInfo:nil
+                                                                      repeats:YES];
+        }
+    });
+}
+
+#if !TARGET_OS_TV
+#pragma mark - Exfil: external display
+
+/// Where the stream draws: a plugged-in monitor when there is one, else this screen.
+/// With a monitor, the phone keeps its touch surface and controls for playing.
+- (UIView*) exfilRenderView {
+    UIView* host = [ExfilExternalDisplay renderHost];
+    [_exfilExternalView removeFromSuperview];
+    _exfilExternalView = nil;
+    _exfilOnExternal = host != nil;
+    if (host != nil) {
+        _exfilExternalView = [[UIView alloc] initWithFrame:host.bounds];
+        _exfilExternalView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _exfilExternalView.backgroundColor = UIColor.blackColor;
+        [host addSubview:_exfilExternalView];
+        // The external screen can run at its own refresh rate
+        self.streamConfig.frameRate = MIN(self.streamConfig.frameRate, [ExfilExternalDisplay maxFramesPerSecond]);
+    }
+    if (_exfilOnExternal && _exfilExternalPad == nil) {
+        __weak typeof(self) weakSelf = self;
+        _exfilExternalPad = [[ExfilExternalPad alloc] initWithHost:self toast:^(NSString* text) { [weakSelf showExfilToast:text]; }];
+        _exfilExternalPad.onMode = ^(NSInteger mode) { [weakSelf exfilApplyExternalPadMode]; };
+    }
+    if (!_exfilOnExternal && _exfilExternalPad != nil) {
+        [_exfilExternalPad releaseAll];
+        [_exfilExternalPad removeFromSuperview];
+        _exfilExternalPad = nil;
+    }
+    if (_exfilExternalPad != nil) {
+        _exfilExternalPad.frame = self.view.bounds;
+        _exfilExternalPad.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        UIView* picture = _scrollView ?: _streamView;
+        if (picture.superview == self.view) [self.view insertSubview:_exfilExternalPad aboveSubview:picture];
+        else [self.view insertSubview:_exfilExternalPad atIndex:0];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self exfilApplyExternalPadMode]; });
+    }
+    return _exfilOnExternal ? _exfilExternalView : _streamView;
+}
+
+/// Controller mode turns the combat controls on (they need the phone on its side);
+/// the other modes put them away. Also keeps the pad clear of the dock and monitor.
+- (void) exfilApplyExternalPadMode {
+    if (_exfilExternalPad == nil) return;
+    CGSize size = self.view.bounds.size;
+    BOOL sideways = size.width > size.height;
+    BOOL controller = _exfilExternalPad.mode == 2;
+    _exfilExternalPad.needsSideways = controller && !sideways;
+    if (controller && sideways && _exfilCombat == nil) [self setExfilCombat:YES];
+    if (!controller && _exfilCombat != nil) [self setExfilCombat:NO];
+    [self layoutExfilExternalPad];
+}
+
+/// Keep the pad clear of the monitor readout, the scroll strip and the control bar
+- (void) layoutExfilExternalPad {
+    if (_exfilExternalPad == nil) return;
+    CGSize size = self.view.bounds.size;
+    CGFloat dockTop = _exfilDock.hidden || _exfilDock.alpha < 0.1 ? size.height : CGRectGetMinY(_exfilDock.frame);
+    CGFloat bottom = MAX(0, size.height - dockTop + 8 - MAX(self.view.safeAreaInsets.bottom, 8));
+    CGFloat top = _exfilHud.hidden ? 0 : MAX(0, CGRectGetMaxY(_exfilHud.frame) - MAX(self.view.safeAreaInsets.top, 8));
+    CGFloat right = (_exfilScrollStrip.hidden || _exfilCombat != nil) ? 0 : 50;
+    UIEdgeInsets insets = UIEdgeInsetsMake(top, 0, bottom, right);
+    if (!UIEdgeInsetsEqualToEdgeInsets(insets, _exfilExternalPad.contentInsets)) {
+        _exfilExternalPad.contentInsets = insets;
+        [_exfilExternalPad setNeedsLayout];
+    }
+}
+
+#pragma mark - Exfil: follow the screen size
+
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    [coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        [self scheduleResizeCheck];
+        [self exfilApplyExternalPadMode];
+    }];
+}
+
+- (void)scheduleResizeCheck {
+    // Wait for the fold or rotation to settle before reconnecting
+    [_resizeTimer invalidate];
+    _resizeTimer = [NSTimer scheduledTimerWithTimeInterval:0.8
+                                                    target:self
+                                                  selector:@selector(resizeTimerFired:)
+                                                  userInfo:nil
+                                                   repeats:NO];
+}
+
+- (void)resizeTimerFired:(NSTimer*)timer {
+    _resizeTimer = nil;
+    UIWindow* window = self.view.window;
+    if (window == nil) {
+        return;
+    }
+    if (_restarting) {
+        // Still reconnecting from the last change: look again once that's done
+        [self scheduleResizeCheck];
+        return;
+    }
+
+    // Match the screen (minus the portrait tray), or keep the chosen
+    // resolution and only rebuild the picture for its new space
+    CGSize area = [Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom];
+    BOOL external = [ExfilExternalDisplay renderHost] != nil;
+    if (external != _exfilOnExternal) {
+        _exfilRestartText = external ? @"Moving the picture to your display..." : @"Moving the picture back to this screen...";
+        CGSize size = external ? [ExfilExternalDisplay streamSize]
+            : [Utils exfilMirrorPCScreen] ? [Utils exfilMirrorStreamSize]
+            : [Utils matchScreenEnabled] ? [Utils streamSizeForBounds:area scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width]
+            : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
+        [self restartStreamWithSize:size];
+        return;
+    }
+    if (external) return;   // the phone turning or folding doesn't change the monitor
+    CGSize want = [Utils exfilMirrorPCScreen] ? [Utils exfilMirrorStreamSize]
+        : [Utils matchScreenEnabled]
+        ? [Utils streamSizeForBounds:area scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width]
+        : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
+    CGRect have = _scrollView != nil ? _scrollView.frame : _streamView.frame;
+    if ((int)want.width == self.streamConfig.width && (int)want.height == self.streamConfig.height &&
+        CGSizeEqualToSize(have.size, [self exfilStreamRect].size)) {
+        return;
+    }
+    [self restartStreamWithSize:want];
+}
+
+- (void)restartStreamWithSize:(CGSize)size {
+    Log(LOG_I, @"Screen changed: restarting stream at %dx%d (was %dx%d)",
+        (int)size.width, (int)size.height, self.streamConfig.width, self.streamConfig.height);
+    _restarting = YES;
+
+    [_statsUpdateTimer invalidate];
+    _statsUpdateTimer = nil;
+
+    [_streamMan stopStream];
+    _streamMan = nil;
+    [_streamView removeFromSuperview];
+    _streamView = nil;
+
+    self.streamConfig.width = (int)size.width;
+    self.streamConfig.height = (int)size.height;
+
+    CGRect bounds = self.view.bounds;
+#if !TARGET_OS_TV
+    NSString* restartTitle = _exfilRestartText != nil
+        ? [_exfilRestartText stringByReplacingOccurrencesOfString:@"..." withString:@""] : @"Fitting your screen";
+    [_linkView resetWithTitle:restartTitle detail:[self exfilLinkDetail]];
+    _linkView.contentRect = [self exfilStreamRect];
+    [self.view bringSubviewToFront:_linkView];
+    [self exfilBringControlsToFront];
+#endif
+    [_stageLabel setText:_exfilRestartText ?: [NSString stringWithFormat:@"Resizing to %d×%d...", (int)size.width, (int)size.height]];
+    _exfilRestartText = nil;
+    [_stageLabel sizeToFit];
+    _stageLabel.center = CGPointMake(bounds.size.width / 2, bounds.size.height / 2);
+    _stageLabel.hidden = NO;
+    _spinner.center = CGPointMake(bounds.size.width / 2, bounds.size.height / 2 - _stageLabel.frame.size.height - _spinner.frame.size.height);
+    _spinner.hidden = NO;
+    [_spinner startAnimating];
+    [self.view bringSubviewToFront:_stageLabel];
+    [self.view bringSubviewToFront:_spinner];
+
+    // Give the PC a moment to end the old session before resuming at the new size
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self startStreamAfterResize];
+    });
+}
+
+- (void)startStreamAfterResize {
+    if (self.navigationController == nil) {
+        // The person left the stream while we were waiting
+        _restarting = NO;
+        return;
+    }
+
+    CGRect streamRect = [self exfilStreamRect];
+    _streamView = [[StreamView alloc] initWithFrame:_scrollView != nil ? (CGRect){CGPointZero, streamRect.size} : streamRect];
+    [_streamView setupStreamView:_controllerSupport interactionDelegate:self config:self.streamConfig];
+
+    if (_scrollView != nil) {
+        [_scrollView setZoomScale:1.0f animated:NO];
+        _scrollView.frame = streamRect;
+        [_scrollView addSubview:_streamView];
+    }
+    else {
+        [self.view insertSubview:_streamView atIndex:0];
+    }
+    [self.view bringSubviewToFront:_stageLabel];
+    [self.view bringSubviewToFront:_spinner];
+#if !TARGET_OS_TV
+    [self exfilBringControlsToFront];
+    [self applyExfilTouchMode:[_streamView isAbsoluteTouchMode]];
+#endif
+
+    // From here on, callbacks belong to the new session
+    _restarting = NO;
+    _exfilAwaitingPicture = YES;
+
+    _streamMan = [[StreamManager alloc] initWithConfig:self.streamConfig
+                                            renderView:[self exfilRenderView]
+                                   connectionCallbacks:self];
+    // Rebuild the PC's screen at the new size; a sound change just resumes
+    _streamMan.freshSession = !_exfilResumeOnRestart;
+    _exfilResumeOnRestart = NO;
+    NSOperationQueue* opQueue = [[NSOperationQueue alloc] init];
+    [opQueue addOperation:_streamMan];
+}
+#endif
+
+- (void)connectionTerminated:(int)errorCode {
+    Log(LOG_I, @"Connection terminated: %d", errorCode);
+
+    if (_restarting) {
+        // The old session ending because we're resizing: not an error
+        return;
+    }
+#if !TARGET_OS_TV
+    // Exfil: right after a resize the PC is still tearing down its old screen
+    // and sometimes drops the new session (error -1). Before any picture has
+    // shown, try again quietly a couple of times instead of ending the stream.
+    if (errorCode != ML_ERROR_GRACEFUL_TERMINATION) {
+        __block BOOL retrying = NO;
+        void (^check)(void) = ^{
+            if (self->_exfilAwaitingPicture && self->_exfilRestartRetries < 2 && !self->_restarting) {
+                self->_exfilRestartRetries++;
+                retrying = YES;
+            }
+        };
+        if (NSThread.isMainThread) check(); else dispatch_sync(dispatch_get_main_queue(), check);
+        if (retrying) {
+            Log(LOG_W, @"Session dropped (%d) before the picture came back; retry %ld", errorCode, (long)_exfilRestartRetries);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_restarting || self.navigationController == nil) return;
+                self->_exfilRestartText = @"Reconnecting...";
+                self->_exfilResumeOnRestart = NO;
+                [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
+            });
+            return;
+        }
+    }
+#endif
+
+    unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
+    unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+    
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // Allow the display to go to sleep now
+        [UIApplication sharedApplication].idleTimerDisabled = NO;
+        
+        NSString* title;
+        NSString* message;
+        
+        if (portTestResults != ML_TEST_RESULT_INCONCLUSIVE && portTestResults != 0) {
+            title = @"Connection Error";
+            message = @"Your device's network connection is blocking Exfil. Streaming may not work while connected to this network.";
+        }
+        else {
+            switch (errorCode) {
+                case ML_ERROR_GRACEFUL_TERMINATION:
+                    [self returnToMainFrame];
+                    return;
+                    
+                case ML_ERROR_NO_VIDEO_TRAFFIC:
+                    title = @"Connection Error";
+                    message = @"No video received from host.";
+                    if (portFlags != 0) {
+                        char failingPorts[256];
+                        LiStringifyPortFlags(portFlags, "\n", failingPorts, sizeof(failingPorts));
+                        message = [message stringByAppendingString:[NSString stringWithFormat:@"\n\nCheck your firewall and port forwarding rules for port(s):\n%s", failingPorts]];
+                    }
+                    break;
+                    
+                case ML_ERROR_NO_VIDEO_FRAME:
+                    title = @"Connection Error";
+                    message = @"Your network connection isn't performing well. Reduce your video bitrate setting or try a faster connection.";
+                    break;
+                    
+                case ML_ERROR_UNEXPECTED_EARLY_TERMINATION:
+                case ML_ERROR_PROTECTED_CONTENT:
+                    title = @"Connection Error";
+                    message = @"Something went wrong on your host PC when starting the stream.\n\nMake sure you don't have any DRM-protected content open on your host PC. You can also try restarting your host PC.\n\nIf the issue persists, try reinstalling your GPU drivers and GeForce Experience.";
+                    break;
+                    
+                case ML_ERROR_FRAME_CONVERSION:
+                    title = @"Connection Error";
+                    message = @"The host PC reported a fatal video encoding error.\n\nTry disabling HDR mode, changing the streaming resolution, or changing your host PC's display resolution.";
+                    break;
+                    
+                default:
+                {
+                    NSString* errorString;
+                    if (abs(errorCode) > 1000) {
+                        // We'll assume large errors are hex values
+                        errorString = [NSString stringWithFormat:@"%08X", (uint32_t)errorCode];
+                    }
+                    else {
+                        // Smaller values will just be printed as decimal (probably errno.h values)
+                        errorString = [NSString stringWithFormat:@"%d", errorCode];
+                    }
+                    
+                    title = @"Connection Terminated";
+                    message = [NSString stringWithFormat: @"The connection was terminated\n\nError code: %@", errorString];
+                    break;
+                }
+            }
+        }
+        
+        UIAlertController* conTermAlert = [UIAlertController alertControllerWithTitle:title
+                                                                              message:message
+                                                                       preferredStyle:UIAlertControllerStyleAlert];
+        [Utils addHelpOptionToDialog:conTermAlert];
+        [conTermAlert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
+            [self returnToMainFrame];
+        }]];
+        [self presentViewController:conTermAlert animated:YES completion:nil];
+    });
+
+    [_streamMan stopStream];
+}
+
+- (void) stageStarting:(const char*)stageName {
+    Log(LOG_I, @"Starting %s", stageName);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString* lowerCase = [NSString stringWithFormat:@"%s in progress...", stageName];
+        NSString* titleCase = [[[lowerCase substringToIndex:1] uppercaseString] stringByAppendingString:[lowerCase substringFromIndex:1]];
+        [self->_stageLabel setText:titleCase];
+        [self->_stageLabel sizeToFit];
+        self->_stageLabel.center = CGPointMake(self.view.frame.size.width / 2, self->_stageLabel.center.y);
+#if !TARGET_OS_TV
+        NSString* name = [NSString stringWithUTF8String:stageName];
+        if ([name hasSuffix:@"establishment"]) [self->_linkView setStep:4 text:@"Opening the video feed"];
+        else if ([name hasSuffix:@"stream initialization"] && ![name hasPrefix:@"audio"]) [self->_linkView setStep:3 text:@"Securing the channels"];
+        else if ([name hasPrefix:@"audio"] || [name hasPrefix:@"RTSP"]) [self->_linkView setStep:2 text:@"Handshake with your PC"];
+        else [self->_linkView setStep:1 text:@"Locating your PC"];
+#endif
+    });
+}
+
+- (void) stageComplete:(const char*)stageName {
+}
+
+- (void) stageFailed:(const char*)stageName withError:(int)errorCode portTestFlags:(int)portTestFlags {
+    Log(LOG_I, @"Stage %s failed: %d", stageName, errorCode);
+
+    if (_restarting) {
+        // A leftover from the session we're replacing
+        return;
+    }
+
+    unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portTestFlags);
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // Allow the display to go to sleep now
+        [UIApplication sharedApplication].idleTimerDisabled = NO;
+        
+        NSString* message = [NSString stringWithFormat:@"%s failed with error %d", stageName, errorCode];
+        if (portTestFlags != 0) {
+            char failingPorts[256];
+            LiStringifyPortFlags(portTestFlags, "\n", failingPorts, sizeof(failingPorts));
+            message = [message stringByAppendingString:[NSString stringWithFormat:@"\n\nCheck your firewall and port forwarding rules for port(s):\n%s", failingPorts]];
+        }
+        if (portTestResults != ML_TEST_RESULT_INCONCLUSIVE && portTestResults != 0) {
+            message = [message stringByAppendingString:@"\n\nYour device's network connection is blocking Exfil. Streaming may not work while connected to this network."];
+        }
+        
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Connection Failed"
+                                                                       message:message
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [Utils addHelpOptionToDialog:alert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
+            [self returnToMainFrame];
+        }]];
+        [self presentViewController:alert animated:YES completion:nil];
+    });
+    
+    [_streamMan stopStream];
+}
+
+- (void) launchFailed:(NSString*)message {
+    Log(LOG_I, @"Launch failed: %@", message);
+    // Apollo gives only the first device paired full control; others can only watch
+    // until they're allowed more, and launching then fails with "Permission denied"
+    if ([message rangeOfString:@"Permission denied" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        message = [NSString stringWithFormat:@"Your PC hasn't allowed this %@ to start games or control the PC yet. Your PC only gives full control to the first device paired with it.\n\n"
+                   "To fix it on the PC: open Exfil PC and update it (it now allows your devices automatically), or open Apollo's settings page, go to Clients, find this %@, and turn on Launch Apps, Mouse Input, Keyboard Input, Touch Input and both Clipboard options.",
+                   [UIDevice currentDevice].localizedModel, [UIDevice currentDevice].localizedModel];
+    }
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // Allow the display to go to sleep now
+        [UIApplication sharedApplication].idleTimerDisabled = NO;
+        
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Connection Error"
+                                                                       message:message
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [Utils addHelpOptionToDialog:alert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
+            [self returnToMainFrame];
+        }]];
+        [self presentViewController:alert animated:YES completion:nil];
+    });
+}
+
+- (void)rumble:(unsigned short)controllerNumber lowFreqMotor:(unsigned short)lowFreqMotor highFreqMotor:(unsigned short)highFreqMotor {
+    Log(LOG_I, @"Rumble on gamepad %d: %04x %04x", controllerNumber, lowFreqMotor, highFreqMotor);
+    
+    [_controllerSupport rumble:controllerNumber lowFreqMotor:lowFreqMotor highFreqMotor:highFreqMotor];
+}
+
+- (void) rumbleTriggers:(uint16_t)controllerNumber leftTrigger:(uint16_t)leftTrigger rightTrigger:(uint16_t)rightTrigger {
+    Log(LOG_I, @"Trigger rumble on gamepad %d: %04x %04x", controllerNumber, leftTrigger, rightTrigger);
+    
+    [_controllerSupport rumbleTriggers:controllerNumber leftTrigger:leftTrigger rightTrigger:rightTrigger];
+}
+
+- (void) setMotionEventState:(uint16_t)controllerNumber motionType:(uint8_t)motionType reportRateHz:(uint16_t)reportRateHz {
+    Log(LOG_I, @"Set motion state on gamepad %d: %02x %u Hz", controllerNumber, motionType, reportRateHz);
+    
+    [_controllerSupport setMotionEventState:controllerNumber motionType:motionType reportRateHz:reportRateHz];
+}
+
+- (void) setControllerLed:(uint16_t)controllerNumber r:(uint8_t)r g:(uint8_t)g b:(uint8_t)b {
+    Log(LOG_I, @"Set controller LED on gamepad %d: l%02x%02x%02x", controllerNumber, r, g, b);
+    
+    [_controllerSupport setControllerLed:controllerNumber r:r g:g b:b];
+}
+
+- (void)connectionStatusUpdate:(int)status {
+    Log(LOG_W, @"Connection status update: %d", status);
+#if !TARGET_OS_TV
+    if (status == CONN_STATUS_POOR) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self exfilMaybeShowWeakBanner]; });
+    }
+#endif
+
+    // The stats overlay takes precedence over these warnings
+    if (_statsUpdateTimer != nil) {
+        return;
+    }
+    
+    dispatch_async(dispatch_get_main_queue(), ^{
+        switch (status) {
+            case CONN_STATUS_OKAY:
+                [self updateOverlayText:nil];
+                break;
+                
+            case CONN_STATUS_POOR:
+                if (self->_streamConfig.bitRate > 5000) {
+                    [self updateOverlayText:@"Slow connection to PC\nReduce your bitrate"];
+                }
+                else {
+                    [self updateOverlayText:@"Poor connection to PC"];
+                }
+                break;
+        }
+    });
+}
+
+- (void) updatePreferredDisplayMode:(BOOL)streamActive {
+#if TARGET_OS_TV
+    if (@available(tvOS 11.2, *)) {
+        UIWindow* window = [[[UIApplication sharedApplication] delegate] window];
+        AVDisplayManager* displayManager = [window avDisplayManager];
+        
+        // This logic comes from Kodi and MrMC
+        if (streamActive) {
+            int dynamicRange;
+            
+            if (LiGetCurrentHostDisplayHdrMode()) {
+                dynamicRange = 2; // HDR10
+            }
+            else {
+                dynamicRange = 0; // SDR
+            }
+            
+            AVDisplayCriteria* displayCriteria = [[AVDisplayCriteria alloc] initWithRefreshRate:[_settings.framerate floatValue]
+                                                                              videoDynamicRange:dynamicRange];
+            displayManager.preferredDisplayCriteria = displayCriteria;
+        }
+        else {
+            // Switch back to the default display mode
+            displayManager.preferredDisplayCriteria = nil;
+        }
+    }
+#endif
+}
+
+- (void) setHdrMode:(bool)enabled {
+    Log(LOG_I, @"HDR is now: %s", enabled ? "active" : "inactive");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self updatePreferredDisplayMode:YES];
+    });
+}
+
+- (void) videoContentShown {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_exfilAwaitingPicture = NO;
+        self->_exfilRestartRetries = 0;
+    });
+    [_spinner stopAnimating];
+#if !TARGET_OS_TV
+    dispatch_async(dispatch_get_main_queue(), ^{ [self->_linkView finish]; });
+#endif
+    [self.view setBackgroundColor:[UIColor blackColor]];
+}
+
+- (void)didReceiveMemoryWarning
+{
+    [super didReceiveMemoryWarning];
+    // Dispose of any resources that can be recreated.
+}
+
+- (void)gamepadPresenceChanged {
+#if !TARGET_OS_TV
+    if (@available(iOS 11.0, *)) {
+        [self setNeedsUpdateOfHomeIndicatorAutoHidden];
+    }
+#endif
+}
+
+- (void)mousePresenceChanged {
+#if !TARGET_OS_TV
+    if (@available(iOS 14.0, *)) {
+        [self setNeedsUpdateOfPrefersPointerLocked];
+    }
+#endif
+}
+
+- (void) streamExitRequested {
+    Log(LOG_I, @"Gamepad combo requested stream exit");
+    
+    [self returnToMainFrame];
+}
+
+- (void)userInteractionBegan {
+    // Disable hiding home bar when user is interacting.
+    // iOS will force it to be shown anyway, but it will
+    // also discard our edges deferring system gestures unless
+    // we willingly give up home bar hiding preference.
+    _userIsInteracting = YES;
+#if !TARGET_OS_TV
+    if (@available(iOS 11.0, *)) {
+        [self setNeedsUpdateOfHomeIndicatorAutoHidden];
+    }
+#endif
+}
+
+- (void)userInteractionEnded {
+    // Enable home bar hiding again if conditions allow
+    _userIsInteracting = NO;
+#if !TARGET_OS_TV
+    if (@available(iOS 11.0, *)) {
+        [self setNeedsUpdateOfHomeIndicatorAutoHidden];
+    }
+#endif
+}
+
+#if !TARGET_OS_TV
+// Require a confirmation when streaming to activate a system gesture
+- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures {
+    return UIRectEdgeAll;
+}
+
+- (BOOL)prefersHomeIndicatorAutoHidden {
+    if ([_controllerSupport getConnectedGamepadCount] > 0 &&
+        [_streamView getCurrentOscState] == OnScreenControlsLevelOff &&
+        _userIsInteracting == NO) {
+        // Autohide the home bar when a gamepad is connected
+        // and the on-screen controls are disabled. We can't
+        // do this all the time because any touch on the display
+        // will cause the home indicator to reappear, and our
+        // preferredScreenEdgesDeferringSystemGestures will also
+        // be suppressed (leading to possible errant exits of the
+        // stream).
+        return YES;
+    }
+    
+    return NO;
+}
+
+- (BOOL)shouldAutorotate {
+    return YES;
+}
+
+- (BOOL)prefersPointerLocked {
+    // Pointer lock breaks the UIKit mouse APIs, which is a problem because
+    // GCMouse is horribly broken on iOS 14.0 for certain mice. Only lock
+    // the cursor if there is a GCMouse present.
+    return [GCMouse mice].count > 0;
+}
+#endif
+
+@end

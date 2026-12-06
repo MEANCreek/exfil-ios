@@ -1,0 +1,153 @@
+//
+//  Utils.h
+//  Moonlight
+//
+//  Created by Diego Waxemberg on 10/20/14.
+//  Copyright (c) 2014 Moonlight Stream. All rights reserved.
+//
+
+// Set while the sound plays on the PC only: the phone drops the audio it receives
+extern volatile BOOL ExfilPhoneAudioMuted;
+
+@interface Utils : NSObject
+
+typedef NS_ENUM(int, PairState) {
+    PairStateUnknown,
+    PairStateUnpaired,
+    PairStatePaired
+};
+
+typedef NS_ENUM(int, State) {
+    StateUnknown,
+    StateOffline,
+    StateOnline
+};
+
+FOUNDATION_EXPORT NSString *const deviceName;
+
++ (NSData*) randomBytes:(NSInteger)length;
++ (NSString*) bytesToHex:(NSData*)data;
++ (NSData*) hexToBytes:(NSString*) hex;
++ (void) addHelpOptionToDialog:(UIAlertController*)dialog;
++ (BOOL) isActiveNetworkVPN;
++ (BOOL) parseAddressPortString:(NSString*)addressPort address:(NSRange*)address port:(NSRange*)port;
++ (NSString*) addressPortStringToAddress:(NSString*)addressPort;
++ (unsigned short) addressPortStringToPort:(NSString*)addressPort;
++ (NSString*) addressAndPortToAddressPortString:(NSString*)address port:(unsigned short)port;
+
+#if !TARGET_OS_TV
++ (void) launchUrl:(NSString*)urlString;
+#endif
+
+// Exfil: stream at the size of the screen in use (and follow it when
+// the iPhone Duo folds or unfolds, or the device rotates).
++ (BOOL) matchScreenEnabled;
++ (void) setMatchScreenEnabled:(BOOL)enabled;
+// portrait: the device is upright (the stream area above the tray can still be
+// wider than tall, but it isn't a 16:9 game screen, so it keeps its own pixels)
++ (CGSize) streamSizeForBounds:(CGSize)points scale:(CGFloat)scale portrait:(BOOL)portrait;
++ (NSInteger) exfilResolutionChoice;     // 0 = 720p, 1 = 1080p, 2 = native (default)
++ (void) setExfilResolutionChoice:(NSInteger)choice;
+
+#if !TARGET_OS_TV
+// Exfil's look: dark olive-black, worn khaki, a green flare accent.
++ (UIColor*) exfilKhaki;
++ (UIColor*) exfilBone;
++ (UIColor*) exfilFlare;
++ (UIFont*) exfilFontOfSize:(CGFloat)size;      // Rajdhani Bold
++ (UIFont*) exfilBodyFontOfSize:(CGFloat)size;  // Rajdhani SemiBold
++ (void) applyExfilThemeToWindow:(UIWindow*)window;
++ (void) styleExfilNavigationBar:(UINavigationBar*)bar;
++ (void) applyExfilBackgroundToView:(UIView*)view;
++ (void) layoutExfilBackgroundInView:(UIView*)view;
++ (UIImage*) exfilTintedImage:(UIImage*)image;
+// Tarkov-style panels: near-square corners, thin hard borders, corner brackets
++ (CGFloat) exfilCorner;                                   // 3pt
++ (UIColor*) exfilPanelColor;                              // flat dark panel fill
++ (UIColor*) exfilLineColor;                               // thin panel border
++ (void) styleExfilPanel:(UIView*)view;                    // fill, border, corners and brackets
++ (void) layoutExfilBrackets:(UIView*)view;                // call when the panel's size changes
+
+// Exfil preferences (Settings → Exfil rows)
++ (double) exfilPointerSpeed;            // 0.5 ... 2.0, default 1.0
++ (void) setExfilPointerSpeed:(double)speed;
++ (BOOL) exfilPointerAcceleration;       // default YES
++ (void) setExfilPointerAcceleration:(BOOL)on;
++ (NSInteger) exfilScrollSpeedIndex;     // 0 = ½×, 1 = 1×, 2 = 2×, 3 = 3×; default 1
++ (void) setExfilScrollSpeedIndex:(NSInteger)index;
++ (NSInteger) exfilConnectionMonitor;    // 0 = off, 1 = compact, 2 = detailed; default 1
++ (void) setExfilConnectionMonitor:(NSInteger)mode;
++ (BOOL) exfilHapticsEnabled;            // default YES
++ (void) setExfilHapticsEnabled:(BOOL)on;
++ (BOOL) exfilLandscape169;             // 16:9 standard resolution in landscape; default YES
++ (void) setExfilLandscape169:(BOOL)on;
+// Cellular: lighter streams so a cellular link doesn't queue up and lag
++ (void) exfilStartNetworkMonitor;
++ (BOOL) exfilOnCellular;
++ (NSInteger) exfilCellularMode;          // 0 = full quality, 1 = balanced, 2 = light; default 1
+// Portrait buttons: a tray of bindable buttons under the stream in portrait
++ (BOOL) exfilPortraitTrayEnabled;         // default YES
++ (void) setExfilPortraitTrayEnabled:(BOOL)value;
+// Where the game's sound plays: 0 phone (PC goes quiet), 1 PC only, 2 both
++ (NSInteger) exfilAudioOutput;
++ (void) setExfilAudioOutput:(NSInteger)value;
+// Mirror the PC's own screen instead of giving the phone a screen of its
+// own: nothing on the PC changes, so a game you're playing there keeps running smoothly
++ (BOOL) exfilMirrorPCScreen;
++ (void) setExfilMirrorPCScreen:(BOOL)value;
++ (CGSize) exfilMirrorStreamSize;
++ (BOOL) exfilPortraitTrackpadEnabled;     // trackpad under the portrait buttons; default YES
++ (void) setExfilPortraitTrackpadEnabled:(BOOL)value;
++ (BOOL) exfilPortraitZoom;               // pinch to zoom the picture when upright, in trackpad mode too; default YES
++ (void) setExfilPortraitZoom:(BOOL)value;
++ (BOOL) exfilPortraitButtonsScroll;      // extra buttons scroll sideways in one row (trackpad keeps its size); default NO = new rows
++ (void) setExfilPortraitButtonsScroll:(BOOL)value;
++ (CGFloat) exfilPortraitTrayHeight;       // height of the button area (excluding the home-indicator inset)
++ (void) setExfilPortraitTrayHeight:(CGFloat)value;
++ (CGFloat) exfilPortraitTrayHeightForScreenHeight:(CGFloat)screenHeight; // clamped to fit
+/// The part of the window the stream picture gets: all of it, minus the tray in portrait
++ (CGSize) exfilStreamAreaForWindowSize:(CGSize)size safeBottom:(CGFloat)safeBottom;
++ (void) setExfilCellularMode:(NSInteger)mode;
+// Away from home (streaming to the PC's Tailscale/internet address, not its home address)
++ (void) exfilSetStreamAddress:(NSString*)address;   // call when a stream starts
++ (BOOL) exfilAway;
++ (NSInteger) exfilAwayMode;              // 0 = full quality, 1 = balanced, 2 = light; default 1
++ (void) setExfilAwayMode:(NSInteger)mode;
+// The quality in effect for this stream: the weak-connection banner's pick,
+// else the cellular choice on cellular, else the away choice away from home
++ (NSInteger) exfilLightMode;
++ (void) setExfilSessionMode:(NSInteger)mode;
++ (BOOL) exfilLightModeActive;            // a lighter mode is in effect
++ (int) exfilLightBitrateKbps;            // cap for that mode (0 = no cap)
++ (BOOL) exfilAutoFadeControls;          // default YES
++ (void) setExfilAutoFadeControls:(BOOL)on;
++ (BOOL) exfilIsTailscaleAddress:(NSString*)address;   // 100.64/10 or fd7a:115c:a1e0::/48, port optional
++ (BOOL) exfilIsHomeAddress:(NSString*)address;        // private home-network IPv4, port optional
+/// Whether a TCP connection to the address (default port 47989) opens within the timeout. Blocks.
++ (BOOL) exfilCanReach:(NSString*)addressPort timeoutMs:(int)timeoutMs;
++ (double) exfilMouseSensitivity;        // hardware mouse, 0.2 ... 4.0, default 1.0
++ (void) setExfilMouseSensitivity:(double)value;
++ (double) exfilLookSensitivity;         // combat look, 0.3 ... 3.0, default 1.0
++ (void) setExfilLookSensitivity:(double)value;
++ (void) exfilImpact:(UIImpactFeedbackStyle)style;
++ (void) exfilSelectionTick;
+#endif
+
+@end
+
+@interface NSString (NSStringWithTrim)
+
+- (NSString*) trim;
+
+@end
+
+#if !TARGET_OS_TV
+// Exfil: a monitor plugged into the phone or iPad. The stream's picture goes there
+// at the monitor's own size (not a mirror of the phone); the phone keeps the controls.
+extern NSString* const ExfilExternalDisplayChangedNotification;
+@interface ExfilExternalDisplay : NSObject
++ (UIView*) renderHost;      // full-screen view on the monitor, or nil when none is connected
++ (CGSize) streamSize;       // the monitor's size in pixels, for the PC's display
++ (int) maxFramesPerSecond;
+@end
+#endif
