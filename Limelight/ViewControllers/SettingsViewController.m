@@ -1050,8 +1050,8 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPortraitTrayEnabled] ? 1 : 0 action:@selector(exfilPortraitTrayChanged:)],
         [self exfilHeading:@"TRACKPAD UNDER THE BUTTONS"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPortraitTrackpadEnabled] ? 1 : 0 action:@selector(exfilPortraitTrackpadChanged:)],
-        [self exfilHeading:@"WHEN BUTTONS DON'T FIT IN ONE ROW"],
-        [self exfilSegments:@[@"Add a row", @"Scroll sideways"] selected:[Utils exfilPortraitButtonsScroll] ? 1 : 0 action:@selector(exfilPortraitScrollChanged:)],
+        [self exfilHeading:@"KEYBIND BUTTONS"],
+        [self exfilSegments:@[@"Fit in rows", @"One row, swipe sideways"] selected:[Utils exfilPortraitButtonsScroll] ? 1 : 0 action:@selector(exfilPortraitScrollChanged:)],
         [self exfilHeading:@"PINCH TO ZOOM THE PICTURE (UPRIGHT)"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPortraitZoom] ? 1 : 0 action:@selector(exfilPortraitZoomChanged:)],
         [self exfilCardButton:@"RESET PORTRAIT BUTTONS" symbol:@"arrow.counterclockwise" action:@selector(exfilResetPortraitTapped)],
@@ -1083,7 +1083,7 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSegments:@[@"Full", @"Balanced", @"Light"] selected:[Utils exfilCellularMode] action:@selector(exfilCellularChanged:)],
         [self exfilHeading:@"AWAY FROM HOME (OTHER WI-FI)"],
         [self exfilSegments:@[@"Full", @"Balanced", @"Light"] selected:[Utils exfilAwayMode] action:@selector(exfilAwayChanged:)],
-        [self exfilHeading:@"LANDSCAPE SHAPE"],
+        [self exfilHeading:@"PICTURE SHAPE"],
         [self exfilSegments:@[@"16:9 (games)", @"Match screen"] selected:[Utils exfilLandscape169] ? 0 : 1 action:@selector(exfilShapeChanged:)],
         [self exfilSection:@"FEEL"],
         [self exfilHeading:@"HAPTICS"],
@@ -1140,12 +1140,12 @@ BOOL isCustomResolution(CGSize res) {
 
 - (void) exfilResetPortraitTapped {
     UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Reset portrait buttons?"
-                                                                   message:@"Back to TAB, ESC, CTRL, SHIFT and F, at the standard size."
+                                                                   message:@"Back to TAB, ESC, CTRL, SHIFT and F, sized to fit the picture."
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* a) {
         [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"ExfilPortraitButtons"];
-        [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"ExfilPortraitTrayHeight"];
+        [Utils clearExfilPortraitTrayHeight];
         [self updateExfilResolutionRow];
     }]];
     [self presentViewController:alert animated:YES completion:nil];

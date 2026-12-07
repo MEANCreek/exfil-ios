@@ -76,6 +76,7 @@
 
 #if TARGET_OS_TV
 #import <AVFoundation/AVDisplayCriteria.h>
+#import <AVFoundation/AVFoundation.h>
 #import <AVKit/AVDisplayManager.h>
 #import <AVKit/UIWindow.h>
 #endif
@@ -1383,6 +1384,13 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
     UISelectionFeedbackGenerator* _tick;
 }
 
+// Showing or hiding the strip gives its room in the tray to the trackpad or takes it back
+- (void) setHidden:(BOOL)hidden {
+    BOOL changed = hidden != self.hidden;
+    [super setHidden:hidden];
+    if (changed) [self.superview setNeedsLayout];
+}
+
 - (instancetype) init {
     self = [super initWithFrame:CGRectZero];
     _glass = ExfilPanelView();
@@ -1799,6 +1807,11 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
     return self;
 }
 
+// Any change to the reserved space lays the buttons out again
+- (void) setTopReserve:(CGFloat)value { if (_topReserve != value) { _topReserve = value; [self setNeedsLayout]; } }
+- (void) setBottomInset:(CGFloat)value { if (_bottomInset != value) { _bottomInset = value; [self setNeedsLayout]; } }
+- (void) setScrollSlotWidth:(CGFloat)value { if (_scrollSlotWidth != value) { _scrollSlotWidth = value; [self setNeedsLayout]; } }
+
 - (void) updateEditButton {
     NSString* title = _editing ? @"DONE" : @"EDIT";
     UIButtonConfiguration* config = [UIButtonConfiguration plainButtonConfiguration];
@@ -1903,11 +1916,16 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
     NSMutableArray<UIView*>* tiles = [_buttons mutableCopy];
     if (!_addButton.hidden) [tiles addObject:_addButton];
     NSInteger n = MAX(1, (NSInteger)tiles.count);
-    BOOL scrollRow = padOn && [Utils exfilPortraitButtonsScroll];
+    // One sideways-scrolling row: buttons keep a comfortable size (about five
+    // across) instead of shrinking to squeeze in, so the row scrolls as soon
+    // as there are more than that
+    BOOL scrollRow = !self.padMode && [Utils exfilPortraitButtonsScroll];
     NSInteger maxCols = MAX(1, (NSInteger)floor((w - 2 * pad + gap) / (minW + gap)));
     NSInteger cols, rows;
+    CGFloat rowW0 = 0;
     if (scrollRow) {
         cols = n; rows = 1;
+        rowW0 = MIN(MAX(floor((w - 2 * pad - 4 * gap) / 5), 64), maxW);
     } else {
         cols = MIN(maxCols, n);
         rows = (n + cols - 1) / cols;
@@ -1915,6 +1933,7 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
     }
     CGFloat bw = floor((w - 2 * pad - (cols - 1) * gap) / cols);
     bw = MIN(MAX(bw, minW), maxW);
+    if (scrollRow) bw = MAX(bw, rowW0);
     CGFloat bh, used, top;
     if (padOn) {
         // Buttons along the top, the trackpad fills the rest
@@ -1953,7 +1972,7 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
         if (badge) badge.frame = CGRectMake(bw - 13, 4, 9, 9);
         contentW = MAX(contentW, left + rowW + pad);
     }
-    _scroll.alwaysBounceHorizontal = contentW > w;
+    _scroll.alwaysBounceHorizontal = scrollRow || contentW > w;
     _scroll.showsHorizontalScrollIndicator = contentW > w;
     _scroll.contentSize = CGSizeMake(contentW, top + used + 8);
 }
@@ -2045,7 +2064,7 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
 #pragma mark Resizing
 
 - (void) dragged:(UIPanGestureRecognizer*)pan {
-    CGFloat maxH = MAX(78, self.superview.bounds.size.height * 0.5);
+    CGFloat maxH = [Utils exfilPortraitTrayMaxForScreenHeight:self.superview.bounds.size.height];
     if (pan.state == UIGestureRecognizerStateBegan) {
         _dragStart = self.bounds.size.height - self.bottomInset;
         _grip.backgroundColor = [Utils exfilKhaki];
@@ -2642,6 +2661,8 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     BOOL _exfilOnExternal;
     NSLayoutConstraint *_exfilGrabberOnStream;
     CGFloat _exfilTrayLiveHeight;
+    NSLayoutConstraint *_exfilGrabberCenterX;  // the show button moves into the tray's top bar upright
+    BOOL _exfilTraySnapped;                    // the bar being dragged sits at the fitted height
     NSString* _exfilRestartText;
     BOOL _exfilResumeOnRestart;
     UIButton* _exfilOutputButton;
@@ -3528,20 +3549,30 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     _exfilTray.onDragHeight = ^(CGFloat h) {
         typeof(self) me = weakTraySelf;
         if (me == nil) return;
-        me->_exfilTrayLiveHeight = h;
+        me->_exfilTrayLiveHeight = [me exfilSnapTrayHeight:h];
         [me layoutExfilTray];
     };
     _exfilTray.onDragEnded = ^(CGFloat h) {
         typeof(self) me = weakTraySelf;
         if (me == nil) return;
+        h = [me exfilSnapTrayHeight:h];
         me->_exfilTrayLiveHeight = 0;
-        BOOL changed = fabs(h - [Utils exfilPortraitTrayHeightForScreenHeight:me.view.bounds.size.height]) > 4;
-        [Utils setExfilPortraitTrayHeight:h];
-        [me layoutExfilTray];
-        if (changed) {
-            [me showExfilToast:@"RESIZING STREAM"];
-            [me scheduleResizeCheck];
+        if (me->_exfilTraySnapped) {
+            // Back at the fitted height: keep fitting the picture on every screen
+            [Utils clearExfilPortraitTrayHeight];
+            [me showExfilToast:@"BUTTONS FIT THE PICTURE"];
+        } else {
+            [Utils setExfilPortraitTrayHeight:h];
         }
+        me->_exfilTraySnapped = NO;
+        [me layoutExfilTray];
+        // Only a change to the picture's own shape needs the PC to resize;
+        // otherwise the picture just moves or scales into its new space
+        CGSize want = [me exfilWantedStreamSize];
+        if ((int)want.width != me.streamConfig.width || (int)want.height != me.streamConfig.height) {
+            [me showExfilToast:@"RESIZING STREAM"];
+        }
+        [me scheduleResizeCheck];
     };
     [self.view addSubview:_exfilTray];
 
@@ -3635,7 +3666,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [show.trailingAnchor constraintEqualToAnchor:grabber.contentView.trailingAnchor],
         [grabber.widthAnchor constraintEqualToConstant:54],
         [grabber.heightAnchor constraintEqualToConstant:24],
-        [grabber.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        (_exfilGrabberCenterX = [grabber.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor]),
         [grabber.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-6],
     ]];
     NSLayoutConstraint* grabberOnStream = [grabber.bottomAnchor constraintEqualToAnchor:_exfilStreamGuide.bottomAnchor constant:-6];
@@ -4089,7 +4120,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     CGSize size = self.view.bounds.size;
     BOOL shown = [self exfilTrayShownForSize:size];
     CGFloat safeBottom = [self exfilSafeBottom];
-    CGFloat h = _exfilTrayLiveHeight > 0 ? _exfilTrayLiveHeight : [Utils exfilPortraitTrayHeightForScreenHeight:size.height];
+    CGFloat h = _exfilTrayLiveHeight > 0 ? _exfilTrayLiveHeight : [Utils exfilPortraitTrayHeightForWindowSize:size safeBottom:safeBottom];
     if (!shown) [_exfilTray releaseAll];
     _exfilTray.hidden = !shown;
     _exfilTray.bottomInset = safeBottom;
@@ -4098,8 +4129,10 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     _exfilStreamGuideBottom.constant = shown ? -(h + safeBottom) : 0;
 
     // Upright: the scroll strip sits in the tray beside the trackpad, off the picture
-    _exfilTray.scrollSlotWidth = 40;
+    // (the trackpad takes the room back while the strip is hidden)
+    _exfilTray.scrollSlotWidth = (_exfilScrollStrip == nil || _exfilScrollStrip.hidden) ? 0 : 40;
     [_exfilTray layoutIfNeeded];
+    [self exfilRefitPicture];
     CGRect slot = shown ? [self.view convertRect:_exfilTray.scrollSlot fromView:_exfilTray] : CGRectZero;
     if (_exfilStripTrailing != nil && !_exfilInventory) {
         CGFloat trailing = -10, height = 210, centerY = -30;
@@ -4210,9 +4243,18 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     CGFloat band = (area.size.height - videoH) / 2;   // the picture is centred
     CGFloat dockH = _exfilDock.bounds.size.height;
     if (dockH <= 0) dockH = [_exfilDock systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].height;
-    CGFloat dockGap = -10, grabberGap = -6;
+    CGFloat dockGap = -10, grabberGap = -6, grabberX = 0;
+    if ([self exfilTrayShownForSize:self.view.bounds.size]) {
+        // Upright, the show button sits at the left of the tray's top bar,
+        // clear of the picture and of the bar's drag handle
+        grabberGap = kExfilTrayHandle - (kExfilTrayHandle - 24) / 2;
+        grabberX = 10 + 27 - self.view.bounds.size.width / 2;
+    }
+    if (_exfilGrabberCenterX != nil && _exfilGrabberCenterX.constant != grabberX) _exfilGrabberCenterX.constant = grabberX;
     if ([self exfilDockInTray] && dockH > 0) {
         dockGap = kExfilTrayHandle + dockH;
+    } else if (grabberX != 0) {
+        // (tray showing, control bar hidden: nothing to place)
     } else if (dockH > 0 && band >= dockH + 4) {
         dockGap = -MAX(2, (band - dockH) / 2);
         grabberGap = -MAX(2, (band - 24) / 2);
@@ -4566,9 +4608,9 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [Utils exfilImpact:UIImpactFeedbackStyleLight];
     _exfilHidden = NO;
     _exfilDock.hidden = NO;
+    _exfilScrollStrip.hidden = (_exfilCombat != nil);
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
-    _exfilScrollStrip.hidden = (_exfilCombat != nil);
     [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:0 animations:^{
         self->_exfilDock.alpha = 1;
         self->_exfilDock.transform = CGAffineTransformIdentity;
@@ -4752,16 +4794,66 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         return;
     }
     if (external) return;   // the phone turning or folding doesn't change the monitor
-    CGSize want = [Utils exfilMirrorPCScreen] ? [Utils exfilMirrorStreamSize]
-        : [Utils matchScreenEnabled]
-        ? [Utils streamSizeForBounds:area scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width]
-        : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
-    CGRect have = _scrollView != nil ? _scrollView.frame : _streamView.frame;
-    if ((int)want.width == self.streamConfig.width && (int)want.height == self.streamConfig.height &&
-        CGSizeEqualToSize(have.size, [self exfilStreamRect].size)) {
+    CGSize want = [self exfilWantedStreamSize];
+    if ((int)want.width == self.streamConfig.width && (int)want.height == self.streamConfig.height) {
+        // Same picture from the PC: just fit it to its new space, no reconnect
+        [self exfilRefitPicture];
         return;
     }
     [self restartStreamWithSize:want];
+}
+
+/// The size the PC's picture should be for the screen as it is now
+- (CGSize) exfilWantedStreamSize {
+    UIWindow* window = self.view.window;
+    if (window == nil || _exfilOnExternal) return CGSizeMake(self.streamConfig.width, self.streamConfig.height);
+    CGSize area = [Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom];
+    return [Utils exfilMirrorPCScreen] ? [Utils exfilMirrorStreamSize]
+        : [Utils matchScreenEnabled]
+        ? [Utils streamSizeForBounds:area scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width]
+        : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
+}
+
+/// Fits the picture to the stream's part of the screen without restarting it:
+/// the view takes the new space and the video keeps its shape inside it.
+- (void) exfilRefitPicture {
+    if (_streamView == nil || _restarting || _exfilOnExternal) return;
+    CGRect rect = [self exfilStreamRect];
+    if (rect.size.width <= 0 || rect.size.height <= 0) return;
+    CGRect have = _scrollView != nil ? _scrollView.frame : _streamView.frame;
+    if (CGRectEqualToRect(have, rect)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (_scrollView != nil) {
+        if (_scrollView.zoomScale != 1.0f) [_scrollView setZoomScale:1.0f animated:NO];
+        _scrollView.frame = rect;
+        _streamView.frame = (CGRect){CGPointZero, rect.size};
+        _scrollView.contentSize = rect.size;
+    } else {
+        _streamView.frame = rect;
+    }
+    // The video layer keeps the stream's shape, centred (as the renderer sets it up)
+    CGSize bounds = _streamView.bounds.size;
+    CGFloat aspect = self.streamConfig.height > 0 ? (CGFloat)self.streamConfig.width / self.streamConfig.height : 16.0 / 9.0;
+    CGSize video = bounds.width > bounds.height * aspect
+        ? CGSizeMake(bounds.height * aspect, bounds.height)
+        : CGSizeMake(bounds.width, bounds.width / aspect);
+    for (CALayer* layer in _streamView.layer.sublayers) {
+        if (![layer isKindOfClass:[AVSampleBufferDisplayLayer class]]) continue;
+        layer.position = CGPointMake(bounds.width / 2, bounds.height / 2);
+        layer.bounds = (CGRect){CGPointZero, video};
+    }
+    [CATransaction commit];
+    _linkView.contentRect = rect;
+}
+
+/// While dragging the tray's bar: catch it at the height that fits the picture
+- (CGFloat) exfilSnapTrayHeight:(CGFloat)h {
+    CGFloat fit = [Utils exfilPortraitTrayFitForWindowSize:self.view.bounds.size safeBottom:[self exfilSafeBottom]];
+    BOOL snap = fit > 0 && fabs(h - fit) < 14;
+    if (snap && !_exfilTraySnapped) [Utils exfilSelectionTick];
+    _exfilTraySnapped = snap;
+    return snap ? fit : h;
 }
 
 - (void)restartStreamWithSize:(CGSize)size {

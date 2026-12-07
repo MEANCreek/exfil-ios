@@ -119,8 +119,16 @@ static NSString* const kMatchScreenKey = @"ExfilMatchScreen";
     // Games are made for 16:9. In landscape, use the largest standard 16:9
     // resolution that fits the screen instead of the screen's own odd shape
     // (the unfolded Duo is ~1.42:1), so the game isn't stretched; the phone
-    // shows thin black bars instead. Upright, the picture above the buttons
-    // keeps the screen's own pixels, one for one, so small text stays sharp.
+    // shows thin black bars instead.
+    // Upright, the PC's picture is 16:9 too, across the full width of the
+    // screen, one pixel for each of the screen's. It depends only on the
+    // width, so resizing the buttons under it never restarts the stream.
+    if (portrait && [self exfilLandscape169]) {
+        int w = MIN(width, capLong), h = (int)lround(w * 9.0 / 16.0);
+        if (h > capShort) { h = capShort; w = (int)lround(h * 16.0 / 9.0); }
+        return CGSizeMake(MAX(w & ~1, 2), MAX(h & ~1, 2));
+    }
+
     if (landscape && !portrait && [self exfilLandscape169]) {
         static const int sizes[][2] = { {3840, 2160}, {2560, 1440}, {1920, 1080}, {1600, 900}, {1280, 720} };
         for (int i = 0; i < 5; i++) {
@@ -422,14 +430,41 @@ static id ExfilDefault(NSString* key, id fallback) {
     return [ExfilDefault(@"ExfilPortraitTrayHeight", @([self exfilPortraitTrackpadEnabled] ? 250.0 : 88.0)) doubleValue];
 }
 + (void) setExfilPortraitTrayHeight:(CGFloat)value { [[NSUserDefaults standardUserDefaults] setDouble:value forKey:@"ExfilPortraitTrayHeight"]; }
-+ (CGFloat) exfilPortraitTrayHeightForScreenHeight:(CGFloat)screenHeight {
-    // At least one row of buttons, at most half the screen
-    return MIN(MAX([self exfilPortraitTrayHeight], 78), MAX(78, screenHeight * 0.5));
++ (BOOL) exfilPortraitTrayCustom {
+    NSUserDefaults* d = [NSUserDefaults standardUserDefaults];
+    if (![d boolForKey:@"ExfilTrayFitMigrated"]) {
+        // One time: heights dragged before the tray learned to fit the picture
+        // go, so everyone starts from the fitted size
+        [d setBool:YES forKey:@"ExfilTrayFitMigrated"];
+        [d removeObjectForKey:@"ExfilPortraitTrayHeight"];
+    }
+    return [d objectForKey:@"ExfilPortraitTrayHeight"] != nil;
+}
++ (void) clearExfilPortraitTrayHeight { [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"ExfilPortraitTrayHeight"]; }
++ (CGFloat) exfilPortraitTrayMaxForScreenHeight:(CGFloat)screenHeight {
+    // Leave at least about a quarter of the screen for the picture
+    return MAX(78, screenHeight * 0.72);
+}
++ (CGFloat) exfilPortraitTrayFitForWindowSize:(CGSize)size safeBottom:(CGFloat)safeBottom {
+    if (![self exfilLandscape169] && ![self exfilMirrorPCScreen]) return 0;
+    // The PC's picture is 16:9: full width, and the controls get everything under it
+    CGFloat picture = ceil(size.width * 9.0 / 16.0);
+    CGFloat h = floor(size.height - safeBottom - picture);
+    return MIN(MAX(h, 78), [self exfilPortraitTrayMaxForScreenHeight:size.height]);
+}
++ (CGFloat) exfilPortraitTrayHeightForWindowSize:(CGSize)size safeBottom:(CGFloat)safeBottom {
+    CGFloat h = [self exfilPortraitTrayHeight];
+    if (![self exfilPortraitTrayCustom]) {
+        CGFloat fit = [self exfilPortraitTrayFitForWindowSize:size safeBottom:safeBottom];
+        if (fit > 0) h = fit;
+    }
+    // At least one row of buttons
+    return MIN(MAX(h, 78), [self exfilPortraitTrayMaxForScreenHeight:size.height]);
 }
 + (CGSize) exfilStreamAreaForWindowSize:(CGSize)size safeBottom:(CGFloat)safeBottom {
 #if !TARGET_OS_TV
     if (size.height > size.width && [self exfilPortraitTrayEnabled]) {
-        size.height -= [self exfilPortraitTrayHeightForScreenHeight:size.height] + safeBottom;
+        size.height -= [self exfilPortraitTrayHeightForWindowSize:size safeBottom:safeBottom] + safeBottom;
     }
 #endif
     return size;
