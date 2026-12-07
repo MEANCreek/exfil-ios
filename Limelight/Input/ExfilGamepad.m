@@ -500,7 +500,7 @@ static void ExfilPadPresent(UIViewController* host, UIViewController* vc, int at
     [super viewDidLoad];
     self.title = @"CONTROLLER BUTTONS";
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    self.tableView.backgroundColor = [UIColor colorWithRed:0.055 green:0.06 blue:0.045 alpha:1];
+    self.tableView.backgroundColor = [Utils exfilBarColor];
     self.tableView.separatorColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.12];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                                                            target:self action:@selector(done)];
@@ -572,7 +572,7 @@ static void ExfilPadPresent(UIViewController* host, UIViewController* vc, int at
 - (UITableViewCell*) tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"pad"];
     if (cell == nil) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"pad"];
-    cell.backgroundColor = [UIColor colorWithRed:0.84 green:0.80 blue:0.67 alpha:0.05];
+    cell.backgroundColor = [[Utils exfilBone] colorWithAlphaComponent:0.05];
     UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
     content.textProperties.color = [Utils exfilBone];
     content.secondaryTextProperties.color = [Utils exfilKhaki];

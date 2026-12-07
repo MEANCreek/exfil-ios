@@ -14,6 +14,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"os"
@@ -440,4 +443,65 @@ func sysAddPortRule(name string, port int) error {
 
 func sysRelaunchElevated() error {
 	return errors.New("the pretend PC is already running as administrator")
+}
+
+// ---------------------------------------------------------------- games
+
+// A pretend Steam library (two games and a runtime that's skipped), one Epic
+// game and the BSG Launcher with Tarkov, built on first use.
+func mockGamesRoot() string {
+	root := filepath.Join(mock.root, "Games")
+	if sysFileExists(root) {
+		return root
+	}
+	steam := filepath.Join(root, "Steam")
+	lib2 := filepath.Join(root, "SteamLibrary")
+	_ = os.MkdirAll(filepath.Join(steam, "steamapps"), 0o755)
+	_ = os.MkdirAll(filepath.Join(lib2, "steamapps"), 0o755)
+	_ = os.WriteFile(filepath.Join(steam, "steamapps", "libraryfolders.vdf"), []byte(fmt.Sprintf(
+		"\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"%s\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"%s\"\n\t}\n}\n",
+		strings.ReplaceAll(steam, `\`, `\\`), strings.ReplaceAll(lib2, `\`, `\\`))), 0o644)
+	acf := func(dir, id, name string) {
+		_ = os.WriteFile(filepath.Join(dir, "steamapps", "appmanifest_"+id+".acf"), []byte(fmt.Sprintf(
+			"\"AppState\"\n{\n\t\"appid\"\t\t\"%s\"\n\t\"name\"\t\t\"%s\"\n\t\"installdir\"\t\t\"x\"\n}\n", id, name)), 0o644)
+	}
+	acf(steam, "1086940", "Baldur's Gate 3")
+	acf(lib2, "2440510", "Forza Motorsport")
+	acf(steam, "228980", "Steamworks Common Redistributables")
+	// A tiny cover for Baldur's Gate 3
+	cache := filepath.Join(steam, "appcache", "librarycache", "1086940")
+	_ = os.MkdirAll(cache, 0o755)
+	_ = os.WriteFile(filepath.Join(cache, "library_600x900.jpg"), mockJPEG(), 0o644)
+
+	epic := filepath.Join(root, "EpicManifests")
+	_ = os.MkdirAll(epic, 0o755)
+	_ = os.WriteFile(filepath.Join(epic, "A1.item"), []byte(`{"DisplayName":"Fortnite","AppName":"Fortnite","CatalogNamespace":"fn","CatalogItemId":"4fe75bbc","AppCategories":["public","games","applications"]}`), 0o644)
+
+	bsg := filepath.Join(root, "Battlestate Games", "BsgLauncher")
+	_ = os.MkdirAll(bsg, 0o755)
+	_ = os.WriteFile(filepath.Join(bsg, "BsgLauncher.exe"), []byte("pretend"), 0o644)
+	return root
+}
+
+func mockJPEG() []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 60, 90))
+	for y := 0; y < 90; y++ {
+		for x := 0; x < 60; x++ {
+			img.Set(x, y, color.RGBA{uint8(120 + y), 70, 40, 255})
+		}
+	}
+	var buf bytes.Buffer
+	_ = jpeg.Encode(&buf, img, nil)
+	return buf.Bytes()
+}
+
+func sysSteamPath() string       { return filepath.Join(mockGamesRoot(), "Steam") }
+func sysEpicManifestDir() string { return filepath.Join(mockGamesRoot(), "EpicManifests") }
+func sysInstalledApps() []InstalledApp {
+	root := mockGamesRoot()
+	return []InstalledApp{
+		{Name: "BsgLauncher", Location: filepath.Join(root, "Battlestate Games", "BsgLauncher")},
+		{Name: "EscapeFromTarkov", Location: filepath.Join(root, "Battlestate Games", "EFT")},
+		{Name: "Google Chrome"},
+	}
 }

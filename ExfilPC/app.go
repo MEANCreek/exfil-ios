@@ -71,23 +71,25 @@ type PCInfo struct {
 }
 
 type Status struct {
-	PC        PCInfo      `json:"pc"`
-	Ready     bool        `json:"ready"`
-	Headline  string      `json:"headline"`
-	Subline   string      `json:"subline"`
-	Checks    []Check     `json:"checks"`
-	Devices   []Device    `json:"devices"`
-	CanPair   bool        `json:"canPair"`
-	Stream    Stream      `json:"stream"`
-	Job       *Job        `json:"job,omitempty"`
-	Profiles  []Profile   `json:"profiles"`
-	Profile   string      `json:"profile"`
-	FullCtl   bool        `json:"fullControlNew"` // "Give new devices full control"
-	Installed bool        `json:"installed"`
-	Mock      bool        `json:"mock"`
-	Version   string      `json:"version"`
-	Update    *UpdateInfo `json:"update,omitempty"`
-	Updated   time.Time   `json:"updated"`
+	PC            PCInfo      `json:"pc"`
+	Ready         bool        `json:"ready"`
+	Headline      string      `json:"headline"`
+	Subline       string      `json:"subline"`
+	Checks        []Check     `json:"checks"`
+	Devices       []Device    `json:"devices"`
+	CanPair       bool        `json:"canPair"`
+	Stream        Stream      `json:"stream"`
+	Job           *Job        `json:"job,omitempty"`
+	Profiles      []Profile   `json:"profiles"`
+	Profile       string      `json:"profile"`
+	FullCtl       bool        `json:"fullControlNew"` // "Give new devices full control"
+	TermsVersion  int         `json:"termsVersion"`   // current terms of use
+	TermsAccepted int         `json:"termsAccepted"`  // version agreed to, 0 if none
+	Installed     bool        `json:"installed"`
+	Mock          bool        `json:"mock"`
+	Version       string      `json:"version"`
+	Update        *UpdateInfo `json:"update,omitempty"`
+	Updated       time.Time   `json:"updated"`
 }
 
 // ---------------------------------------------------------------- the app
@@ -237,6 +239,7 @@ func (a *App) refresh() {
 	latChecks := a.latencyChecks(lat) // GPU scheduling, Game Mode, power plan, speed test
 
 	st := Status{Profiles: profiles, Profile: getSettings().Profile, FullCtl: !getSettings().LimitNewDevices, Mock: isMock, Version: version, Updated: time.Now()}
+	st.TermsVersion, st.TermsAccepted = termsVersion(), getSettings().TermsAccepted
 	st.PC = PCInfo{Name: sysComputerName(), Windows: sysWindowsVersion(), LAN: lanAddresses()}
 	installed := apolloInstalled()
 	svc := sysService(apolloServiceName)

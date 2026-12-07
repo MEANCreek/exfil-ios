@@ -8,6 +8,7 @@
 
 #import "AppDelegate.h"
 #import "Utils.h"
+#import "SWRevealViewController.h"
 
 #if !TARGET_OS_TV
 // Exfil: current iOS SDKs refuse to launch apps that don't use the UIScene
@@ -31,10 +32,32 @@
     self.window.rootViewController = [storyboard instantiateInitialViewController];
     ((AppDelegate*)UIApplication.sharedApplication.delegate).window = self.window;
     [self.window makeKeyAndVisible];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(exfilSkinChanged) name:ExfilSkinChangedNotification object:nil];
 
     UIApplicationShortcutItem* shortcut = connectionOptions.shortcutItem;
     if (shortcut != nil) {
         ((AppDelegate*)UIApplication.sharedApplication.delegate).pcUuidToLoad = (NSString*)[shortcut.userInfo objectForKey:@"UUID"];
+    }
+}
+
+// A new skin: rebuild the screens so every colour and font follows it,
+// cross-fading over a snapshot of the old look, and reopen Settings
+- (void) exfilSkinChanged {
+    UIWindow* window = self.window;
+    if (window == nil) return;
+    BOOL pad = window.windowScene.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad;
+    UIStoryboard* storyboard = [UIStoryboard storyboardWithName:(pad ? @"iPad" : @"iPhone") bundle:nil];
+    UIView* snapshot = [window snapshotViewAfterScreenUpdates:NO];
+    [Utils applyExfilThemeToWindow:window];
+    UIViewController* root = [storyboard instantiateInitialViewController];
+    window.rootViewController = root;
+    if (snapshot != nil) {
+        [window addSubview:snapshot];
+        [UIView animateWithDuration:0.45 delay:0.05 options:UIViewAnimationOptionCurveEaseInOut animations:^{ snapshot.alpha = 0; }
+                         completion:^(BOOL f) { [snapshot removeFromSuperview]; }];
+    }
+    if ([root isKindOfClass:[SWRevealViewController class]]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [(SWRevealViewController*)root revealToggleAnimated:NO]; });
     }
 }
 

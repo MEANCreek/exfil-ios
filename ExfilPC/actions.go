@@ -13,6 +13,9 @@ var errBusy = errors.New("Exfil PC is already working on something. Wait for it 
 
 // startJob runs fn in the background, one job at a time. The UI shows its log.
 func (a *App) startJob(id, title string, fn func(logf func(string, ...any)) error) error {
+	if !termsAgreed() {
+		return errTerms
+	}
 	a.mu.Lock()
 	if a.job != nil && a.job.Running {
 		a.mu.Unlock()

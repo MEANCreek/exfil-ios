@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -59,9 +60,27 @@ func (s *server) handler() http.Handler {
 		s.app.dismissJob()
 		writeJSON(w, map[string]bool{"ok": true})
 	}))
+	mux.HandleFunc("/api/terms/accept", s.api(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Version int }
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if in.Version != termsVersion() {
+			writeErr(w, "The terms changed while they were open. Read them again.")
+			return
+		}
+		setSetting(func(st *Settings) { st.TermsAccepted = in.Version })
+		logLine("Terms of use agreed to (version " + strconv.Itoa(in.Version) + ")")
+		s.app.poke(false)
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
 	mux.HandleFunc("/api/pair", s.api(func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ PIN, Name string }
 		if !readJSON(w, r, &in) {
+			return
+		}
+		if !termsAgreed() {
+			writeErr(w, errTerms.Error())
 			return
 		}
 		in.PIN = strings.TrimSpace(in.PIN)
@@ -132,6 +151,28 @@ func (s *server) handler() http.Handler {
 		}
 		writeJSON(w, map[string]bool{"ok": true})
 	}))
+	mux.HandleFunc("/api/games", s.api(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"games": detectGames(), "appsFile": sysFileExists(apolloAppsPath()), "apollo": apolloInstalled()})
+	}))
+	mux.HandleFunc("/api/games/change", s.api(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Add, Remove []string }
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if len(in.Add)+len(in.Remove) == 0 {
+			writeErr(w, "Pick a game first.")
+			return
+		}
+		title := "Adding game tiles"
+		if len(in.Add) == 0 {
+			title = "Removing game tiles"
+		}
+		if err := s.app.startJob("games", title, func(l func(string, ...any)) error { return s.app.changeGameTiles(l, in.Add, in.Remove) }); err != nil {
+			writeErr(w, err.Error())
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
 	return mux
 }
 
@@ -147,7 +188,7 @@ func (s *server) api(h http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		if r.URL.Path != "/api/status" && r.URL.Path != "/api/password" && r.Method != http.MethodPost {
+		if r.URL.Path != "/api/status" && r.URL.Path != "/api/password" && r.URL.Path != "/api/games" && r.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
 			return
 		}

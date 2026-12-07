@@ -425,7 +425,7 @@ static UIColor* ExfilKeyFill(void) { return [UIColor colorWithWhite:1 alpha:0.09
     key.layer.cornerRadius = 9;
     key.layer.cornerCurve = kCACornerCurveContinuous;
     key.layer.borderWidth = 0.5;
-    key.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.25].CGColor;
+    key.layer.borderColor = [Utils exfilHairline].CGColor;
     key.contentEdgeInsets = UIEdgeInsetsMake(0, 12, 0, 12);
     key.translatesAutoresizingMaskIntoConstraints = NO;
     [key.heightAnchor constraintEqualToConstant:38].active = YES;
@@ -503,7 +503,7 @@ static UIColor* ExfilKeyFill(void) { return [UIColor colorWithWhite:1 alpha:0.09
 }
 
 - (void) exfilStyleKey:(UIButton*)key on:(BOOL)on {
-    UIColor* ink = on ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] : [Utils exfilBone];
+    UIColor* ink = on ? [Utils exfilInk] : [Utils exfilBone];
     key.backgroundColor = on ? [Utils exfilKhaki] : ExfilKeyFill();
     [key setTitleColor:ink forState:UIControlStateNormal];
     key.tintColor = ink;

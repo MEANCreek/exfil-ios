@@ -82,6 +82,13 @@
         <label class="optline"><input type="checkbox" id="fullCtl" checked> Give new devices full control <span class="optnote">(touch, mouse, keyboard, launching games)</span></label>
       </section>
 
+      <section class="panel" id="gamesPanel">
+        <h2>GAMES ON YOUR PHONE</h2>
+        <p class="panel-note">Pick the games to show as their own tiles in Exfil. The phone then knows what you're playing and matches its look to it.</p>
+        <div id="games"><div class="empty">Looking for games…</div></div>
+        <button class="btn primary wide" id="gamesSave" hidden>Update tiles</button>
+      </section>
+
       <section class="panel">
         <h2>STREAM PROFILE</h2>
         <div id="profiles"></div>
@@ -94,6 +101,7 @@
           <button class="btn ghost wide" data-action="open.apollo">Open Apollo's page</button>
           <button class="btn ghost wide" data-action="open.backups">Open backups folder</button>
           <button class="btn ghost wide" data-action="self.check">Check for updates</button>
+          <button class="btn ghost wide" id="termsBtn">Terms of use</button>
         </div>
       </section>
     </aside>

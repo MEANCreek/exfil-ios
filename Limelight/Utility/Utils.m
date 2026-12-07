@@ -159,27 +159,170 @@ static NSString* const kMatchScreenKey = @"ExfilMatchScreen";
 }
 
 #if !TARGET_OS_TV
-+ (UIColor*) exfilKhaki { return [UIColor colorWithRed:0.74 green:0.69 blue:0.54 alpha:1]; }
-+ (UIColor*) exfilBone  { return [UIColor colorWithRed:0.82 green:0.80 blue:0.71 alpha:1]; }
-+ (UIColor*) exfilFlare { return [UIColor colorWithRed:0.47 green:1.00 blue:0.43 alpha:1]; }
-+ (UIColor*) exfilBarColor { return [UIColor colorWithRed:0.055 green:0.055 blue:0.05 alpha:1]; }
-+ (CGFloat) exfilCorner { return 3; }
-+ (UIColor*) exfilPanelColor { return [UIColor colorWithRed:0.085 green:0.085 blue:0.075 alpha:0.94]; }
-+ (UIColor*) exfilLineColor { return [UIColor colorWithRed:0.74 green:0.69 blue:0.54 alpha:0.22]; }
+NSString* const ExfilSkinChangedNotification = @"ExfilSkinChanged";
+static NSString* const kExfilSkinKey = @"ExfilSkin";
+
+static UIColor* ExfilRGB(CGFloat r, CGFloat g, CGFloat b) { return [UIColor colorWithRed:r green:g blue:b alpha:1]; }
+
+static NSInteger exfilSessionSkin = -1;
++ (ExfilSkin) exfilSkin {
+    if (exfilSessionSkin >= 0 && exfilSessionSkin < [self exfilSkinCount]) return (ExfilSkin)exfilSessionSkin;
+    return [self exfilHomeSkin];
+}
++ (ExfilSkin) exfilHomeSkin {
+    NSInteger s = [[NSUserDefaults standardUserDefaults] integerForKey:kExfilSkinKey];
+    return (s >= 0 && s < [self exfilSkinCount]) ? (ExfilSkin)s : ExfilSkinTactical;
+}
++ (void) setExfilSessionSkin:(NSInteger)skin {
+    exfilSessionSkin = skin;
+}
++ (BOOL) exfilSkinMatchGames {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"ExfilSkinMatchGames"];
+    return v == nil ? YES : [v boolValue];
+}
++ (void) setExfilSkinMatchGames:(BOOL)on {
+    [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"ExfilSkinMatchGames"];
+}
++ (NSString*) exfilSkinKeyForApp:(NSString*)appName {
+    return [appName.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+}
++ (NSInteger) exfilChosenSkinForApp:(NSString*)appName {
+    NSNumber* n = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"ExfilAppSkins"][[self exfilSkinKeyForApp:appName]];
+    return (n != nil && n.integerValue >= 0 && n.integerValue < [self exfilSkinCount]) ? n.integerValue : -1;
+}
++ (void) setExfilChosenSkin:(NSInteger)skin forApp:(NSString*)appName {
+    NSMutableDictionary* all = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:@"ExfilAppSkins"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSString* key = [self exfilSkinKeyForApp:appName];
+    if (skin < 0) [all removeObjectForKey:key]; else all[key] = @(skin);
+    [[NSUserDefaults standardUserDefaults] setObject:all forKey:@"ExfilAppSkins"];
+}
+// Rough guesses from the tile's name. Single words must match a whole word
+// ("rust" isn't "trust"); phrases match anywhere.
++ (NSInteger) exfilGuessedSkinForApp:(NSString*)appName {
+    NSString* name = appName.lowercaseString ?: @"";
+    NSMutableSet* words = [NSMutableSet set];
+    for (NSString* w in [name componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet]) {
+        if (w.length) [words addObject:w];
+    }
+    BOOL (^has)(NSArray<NSString*>*) = ^BOOL(NSArray<NSString*>* keys) {
+        for (NSString* k in keys) {
+            if ([k containsString:@" "] || [k containsString:@"-"] || [k containsString:@":"]) { if ([name containsString:k]) return YES; }
+            else if ([words containsObject:k]) return YES;
+        }
+        return NO;
+    };
+    if (has(@[@"desktop", @"virtual display", @"remote", @"work", @"office", @"mstsc"])) return ExfilSkinClean;
+    if (has(@[@"tarkov", @"dayz", @"rust", @"arma", @"pubg", @"battlefield", @"call of duty", @"warzone", @"counter-strike", @"cs2",
+              @"valorant", @"rainbow six", @"siege", @"squad", @"ready or not", @"stalker", @"s.t.a.l.k.e.r", @"gray zone", @"arena breakout",
+              @"insurgency", @"hell let loose", @"metro", @"hunt: showdown", @"delta force", @"escape from", @"sniper", @"ghost recon", @"division"]))
+        return ExfilSkinTactical;
+    if (has(@[@"forza", @"gran turismo", @"need for speed", @"racing", @"racer", @"rocket league", @"f1", @"assetto", @"dirt", @"trackmania",
+              @"the crew", @"iracing", @"fortnite", @"overwatch", @"apex", @"street fighter", @"tekken", @"mortal kombat", @"cyberpunk",
+              @"beat saber", @"marvel rivals", @"splitgate", @"the finals", @"tetris", @"pac-man", @"hades"]))
+        return ExfilSkinNeon;
+    if (has(@[@"baldur", @"elden ring", @"dark souls", @"souls", @"skyrim", @"elder scrolls", @"oblivion", @"witcher", @"dragon", @"diablo",
+              @"path of exile", @"final fantasy", @"hogwarts", @"divinity", @"pillars of eternity", @"monster hunter", @"valheim",
+              @"lord of the rings", @"kingdom come", @"lies of p", @"bloodborne", @"sekiro", @"black myth", @"enshrouded", @"zelda",
+              @"assassin's creed", @"ghost of tsushima", @"red dead", @"god of war", @"horizon", @"fable"]))
+        return ExfilSkinEmber;
+    return -1;
+}
++ (ExfilSkin) exfilSkinForApp:(NSString*)appName {
+    NSInteger chosen = [self exfilChosenSkinForApp:appName];
+    if (chosen >= 0) return (ExfilSkin)chosen;
+    if ([self exfilSkinMatchGames]) {
+        NSInteger guess = [self exfilGuessedSkinForApp:appName];
+        if (guess >= 0) return (ExfilSkin)guess;
+    }
+    return [self exfilHomeSkin];
+}
++ (void) setExfilSkin:(ExfilSkin)skin {
+    [[NSUserDefaults standardUserDefaults] setInteger:skin forKey:kExfilSkinKey];
+    [[NSNotificationCenter defaultCenter] postNotificationName:ExfilSkinChangedNotification object:nil];
+}
++ (NSInteger) exfilSkinCount { return 4; }
++ (NSString*) exfilSkinName:(ExfilSkin)skin {
+    return @[@"Tactical", @"Clean", @"Neon", @"Ember"][skin];
+}
++ (NSString*) exfilSkinDetail:(ExfilSkin)skin {
+    return @[@"Tarkov, shooters, survival", @"Remote work, everyday PC", @"Racing, arcade, competitive", @"RPGs, fantasy, adventure"][skin];
+}
++ (UIColor*) exfilAccentForSkin:(ExfilSkin)skin {
+    switch (skin) {
+        case ExfilSkinClean: return ExfilRGB(0.42, 0.64, 1.00);
+        case ExfilSkinNeon:  return ExfilRGB(0.22, 0.90, 1.00);
+        case ExfilSkinEmber: return ExfilRGB(0.96, 0.69, 0.36);
+        default:             return ExfilRGB(0.74, 0.69, 0.54);
+    }
+}
++ (UIColor*) exfilTextForSkin:(ExfilSkin)skin {
+    switch (skin) {
+        case ExfilSkinClean: return ExfilRGB(0.92, 0.93, 0.95);
+        case ExfilSkinNeon:  return ExfilRGB(0.90, 0.89, 1.00);
+        case ExfilSkinEmber: return ExfilRGB(0.94, 0.88, 0.80);
+        default:             return ExfilRGB(0.82, 0.80, 0.71);
+    }
+}
++ (UIColor*) exfilSurfaceForSkin:(ExfilSkin)skin {
+    switch (skin) {
+        case ExfilSkinClean: return ExfilRGB(0.075, 0.08, 0.09);
+        case ExfilSkinNeon:  return ExfilRGB(0.065, 0.05, 0.12);
+        case ExfilSkinEmber: return ExfilRGB(0.09, 0.065, 0.05);
+        default:             return ExfilRGB(0.07, 0.072, 0.06);
+    }
+}
++ (UIColor*) exfilKhaki { return [self exfilAccentForSkin:[self exfilSkin]]; }
++ (UIColor*) exfilBone  { return [self exfilTextForSkin:[self exfilSkin]]; }
++ (UIColor*) exfilFlare {
+    switch ([self exfilSkin]) {
+        case ExfilSkinClean: return ExfilRGB(0.36, 0.86, 0.56);
+        case ExfilSkinNeon:  return ExfilRGB(0.45, 1.00, 0.62);
+        default:             return ExfilRGB(0.47, 1.00, 0.43);
+    }
+}
++ (UIColor*) exfilInk {
+    switch ([self exfilSkin]) {
+        case ExfilSkinClean: return UIColor.whiteColor;
+        case ExfilSkinNeon:  return ExfilRGB(0.03, 0.03, 0.09);
+        case ExfilSkinEmber: return ExfilRGB(0.12, 0.07, 0.03);
+        default:             return ExfilRGB(0.08, 0.08, 0.06);
+    }
+}
++ (UIColor*) exfilSurface { return [self exfilSurfaceForSkin:[self exfilSkin]]; }
++ (UIColor*) exfilSurfaceWithAlpha:(CGFloat)alpha { return [[self exfilSurface] colorWithAlphaComponent:alpha]; }
++ (UIColor*) exfilBarColor { return [self exfilShade:0.78]; }
+/// The skin's surface, darker (k < 1) or lighter (k > 1)
++ (UIColor*) exfilShade:(CGFloat)k {
+    CGFloat r, g, b, a;
+    [[self exfilSurface] getRed:&r green:&g blue:&b alpha:&a];
+    return [UIColor colorWithRed:MIN(1, r * k) green:MIN(1, g * k) blue:MIN(1, b * k) alpha:1];
+}
++ (CGFloat) exfilCorner { return 14; }
++ (CGFloat) exfilSmallCorner { return 9; }
++ (UIColor*) exfilHairline { return [UIColor colorWithWhite:1 alpha:0.10]; }
++ (UIColor*) exfilPanelColor { return [[self exfilShade:1.2] colorWithAlphaComponent:0.94]; }
++ (UIColor*) exfilLineColor { return [UIColor colorWithWhite:1 alpha:0.09]; }
 
 static NSString* const kExfilBracketsName = @"ExfilBrackets";
 
 + (void) styleExfilPanel:(UIView*)view {
     view.backgroundColor = [self exfilPanelColor];
     view.layer.cornerRadius = [self exfilCorner];
-    view.layer.cornerCurve = kCACornerCurveCircular;
-    view.layer.borderWidth = 1;
+    view.layer.cornerCurve = kCACornerCurveContinuous;
+    view.layer.borderWidth = 0.75;
     view.layer.borderColor = [self exfilLineColor].CGColor;
     [self layoutExfilBrackets:view];
 }
 
 // Small L-shaped marks on each corner, like a scope or inventory frame
 + (void) layoutExfilBrackets:(UIView*)view {
+    // Retired with the softer look: clear any marks left from before
+    for (CALayer* layer in [view.layer.sublayers copy]) {
+        if ([layer.name isEqualToString:kExfilBracketsName]) [layer removeFromSuperlayer];
+    }
+}
+
++ (void) legacyExfilBrackets:(UIView*)view {
     CAShapeLayer* marks = nil;
     for (CALayer* layer in view.layer.sublayers) {
         if ([layer.name isEqualToString:kExfilBracketsName]) marks = (CAShapeLayer*)layer;
@@ -214,16 +357,45 @@ static NSString* const kExfilBracketsName = @"ExfilBrackets";
     return [r imageWithActions:^(UIGraphicsImageRendererContext* ctx) { [color setFill]; UIRectFill(CGRectMake(0, 0, 1, 1)); }];
 }
 
+static UIFont* ExfilSerif(CGFloat size, UIFontWeight weight) {
+    UIFont* base = [UIFont systemFontOfSize:size weight:weight];
+    UIFontDescriptor* d = [base.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignSerif];
+    return d ? [UIFont fontWithDescriptor:d size:size] : base;
+}
+
+static UIFont* ExfilWide(CGFloat size, UIFontWeight weight) {
+    if (@available(iOS 16.0, *)) return [UIFont systemFontOfSize:size weight:weight width:UIFontWidthExpanded];
+    return [UIFont systemFontOfSize:size weight:weight];
+}
+
++ (UIFont*) exfilFontOfSize:(CGFloat)size skin:(ExfilSkin)skin {
+    switch (skin) {
+        case ExfilSkinClean: return [UIFont systemFontOfSize:size * 0.9 weight:UIFontWeightBold];
+        case ExfilSkinNeon:  return ExfilWide(size * 0.8, UIFontWeightHeavy);
+        case ExfilSkinEmber: return ExfilSerif(size * 0.94, UIFontWeightBold);
+        default: {
+            // Rajdhani (SIL Open Font License, bundled in Fonts/): narrow, square,
+            // technical lettering in the spirit of Tarkov's UI
+            UIFont* font = [UIFont fontWithName:@"Rajdhani-Bold" size:size * 1.06];
+            return font ?: [UIFont systemFontOfSize:size weight:UIFontWeightHeavy];
+        }
+    }
+}
+
 + (UIFont*) exfilFontOfSize:(CGFloat)size {
-    // Rajdhani (SIL Open Font License, bundled in Fonts/): narrow, square,
-    // technical lettering in the spirit of Tarkov's UI
-    UIFont* font = [UIFont fontWithName:@"Rajdhani-Bold" size:size * 1.06];
-    return font ?: [UIFont systemFontOfSize:size weight:UIFontWeightHeavy width:UIFontWidthCondensed];
+    return [self exfilFontOfSize:size skin:[self exfilSkin]];
 }
 
 + (UIFont*) exfilBodyFontOfSize:(CGFloat)size {
-    UIFont* font = [UIFont fontWithName:@"Rajdhani-SemiBold" size:size * 1.06];
-    return font ?: [UIFont systemFontOfSize:size weight:UIFontWeightSemibold];
+    switch ([self exfilSkin]) {
+        case ExfilSkinClean: return [UIFont systemFontOfSize:size * 0.92 weight:UIFontWeightMedium];
+        case ExfilSkinNeon:  return [UIFont systemFontOfSize:size * 0.9 weight:UIFontWeightSemibold];
+        case ExfilSkinEmber: return ExfilSerif(size * 0.94, UIFontWeightMedium);
+        default: {
+            UIFont* font = [UIFont fontWithName:@"Rajdhani-SemiBold" size:size * 1.06];
+            return font ?: [UIFont systemFontOfSize:size weight:UIFontWeightSemibold];
+        }
+    }
 }
 
 + (void) applyExfilThemeToWindow:(UIWindow*)window {
@@ -232,7 +404,7 @@ static NSString* const kExfilBracketsName = @"ExfilBrackets";
     [UINavigationBar appearance].tintColor = [self exfilKhaki];
     [UISwitch appearance].onTintColor = [self exfilKhaki];
     [UISegmentedControl appearance].selectedSegmentTintColor = [self exfilKhaki];
-    [[UISegmentedControl appearance] setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1],
+    [[UISegmentedControl appearance] setTitleTextAttributes:@{NSForegroundColorAttributeName: [self exfilInk],
                                                               NSFontAttributeName: [self exfilFontOfSize:16]}
                                                    forState:UIControlStateSelected];
     [[UISegmentedControl appearance] setTitleTextAttributes:@{NSForegroundColorAttributeName: [[self exfilBone] colorWithAlphaComponent:0.78],
@@ -331,15 +503,9 @@ static NSString* const kExfilGradientName = @"ExfilGradient";
 }
 
 + (void) applyExfilBackgroundToView:(UIView*)view {
-    // Near-black with a faint stash grid and grain over it.
-    // The grain sits on a pass-through view at the very back; the gradient goes behind it.
+    // Clean near-black gradient. An empty pass-through view keeps the old
+    // tag at the very back so cards still slot in above it.
     UIView* grainView = [[UIView alloc] initWithFrame:view.bounds];
-    grainView.backgroundColor = [UIColor colorWithPatternImage:[self exfilGrid]];
-    UIView* grain = [[UIView alloc] initWithFrame:view.bounds];
-    grain.backgroundColor = [UIColor colorWithPatternImage:[self exfilGrain]];
-    grain.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    grain.userInteractionEnabled = NO;
-    [grainView addSubview:grain];
     grainView.userInteractionEnabled = NO;
     grainView.tag = 7799; // Exfil background grain
     grainView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -349,9 +515,9 @@ static NSString* const kExfilGradientName = @"ExfilGradient";
     CAGradientLayer* gradient = [CAGradientLayer layer];
     gradient.name = kExfilGradientName;
     gradient.colors = @[
-        (id)[UIColor colorWithRed:0.10 green:0.10 blue:0.088 alpha:1].CGColor,
-        (id)[UIColor colorWithRed:0.055 green:0.055 blue:0.05 alpha:1].CGColor,
-        (id)[UIColor colorWithRed:0.025 green:0.025 blue:0.022 alpha:1].CGColor,
+        (id)[self exfilShade:1.4].CGColor,
+        (id)[self exfilShade:0.78].CGColor,
+        (id)[self exfilShade:0.35].CGColor,
     ];
     gradient.locations = @[@0, @0.55, @1];
     gradient.frame = view.bounds;

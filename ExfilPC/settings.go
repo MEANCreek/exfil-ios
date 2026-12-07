@@ -24,6 +24,8 @@ type Settings struct {
 	NoAutostart bool `json:"noAutostart,omitempty"`
 	// TrayHintShown: the "still running in the tray" note was shown once.
 	TrayHintShown bool `json:"trayHintShown,omitempty"`
+	// TermsAccepted is the version of the terms of use agreed to (0 = none yet).
+	TermsAccepted int `json:"termsAccepted,omitempty"`
 }
 
 var (

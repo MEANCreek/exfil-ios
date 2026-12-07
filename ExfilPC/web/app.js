@@ -280,8 +280,139 @@ function render(s) {
     lastProfileKey = pk;
   }
   renderJob(s.job);
+  if (s.termsAccepted < s.termsVersion) showTerms(true);
+  const running = !!(s.job && s.job.running);
+  if (lastJobRunning && !running) loadGames(); // setup may have installed Apollo; tiles may have changed
+  lastJobRunning = running;
+  if (games) updateGamesButton();
   document.querySelectorAll("[data-action]").forEach((b) => (b.disabled = busy && b.dataset.action !== "open.apollo"));
 }
+
+// ---------- terms of use
+
+let termsShowing = false;
+
+// Just enough Markdown for terms.md: headings, paragraphs, bullets, **bold**
+function termsDoc(md) {
+  const inline = (text) => text.split(/(\*\*[^*]+\*\*)/).filter(Boolean).map((part) =>
+    part.startsWith("**") ? el("b", {}, part.slice(2, -2)) : document.createTextNode(part));
+  const out = [];
+  let list = null;
+  for (const raw of md.split("\n")) {
+    const line = raw.trim();
+    if (!line) { list = null; continue; }
+    if (line.startsWith("- ")) {
+      if (!list) { list = el("ul"); out.push(list); }
+      list.append(el("li", {}, inline(line.slice(2))));
+      continue;
+    }
+    list = null;
+    if (line.startsWith("## ")) out.push(el("h3", {}, line.slice(3)));
+    else if (line.startsWith("# ")) continue; // the dialog's own title says it
+    else if (line.startsWith("Version ")) out.push(el("p", { class: "terms-meta" }, line));
+    else out.push(el("p", {}, inline(line)));
+  }
+  return el("div", { class: "terms" }, out);
+}
+
+async function showTerms(asking) {
+  if (termsShowing) return;
+  termsShowing = true;
+  try {
+    const md = await fetch("terms.md", { cache: "no-store" }).then((r) => r.text());
+    const ok = await modal({
+      title: asking ? "Before you start: terms of use" : "Terms of use",
+      body: termsDoc(md),
+      ok: asking ? "I agree" : "Close",
+      cancel: null,
+    });
+    if (asking && ok) {
+      await api("/api/terms/accept", { version: status.termsVersion });
+      refresh();
+    }
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    termsShowing = false;
+  }
+}
+
+$("termsBtn").onclick = () => showTerms(false);
+
+// ---------- games
+
+let games = null;          // last list from /api/games
+let gamesReady = false;    // Apollo is installed, so tiles can be added
+const gamePick = new Map(); // id -> wanted on phone (only the ones the person changed)
+
+async function loadGames() {
+  try {
+    const r = await api("/api/games");
+    games = r.games || [];
+    gamesReady = !!r.apollo;
+    gamePick.clear();
+    renderGames();
+  } catch (e) {
+    $("games").replaceChildren(el("div", { class: "empty" }, "Couldn't look for games: " + e.message));
+  }
+}
+
+function renderGames() {
+  const box = $("games");
+  if (!games.length) {
+    box.replaceChildren(el("div", { class: "empty" }, "No Steam, Epic or Battlestate games found on this PC."));
+    $("gamesSave").hidden = true;
+    return;
+  }
+  const rows = games.map((g) => {
+    const want = gamePick.has(g.id) ? gamePick.get(g.id) : g.onPhone;
+    const box = el("input", { type: "checkbox", checked: want, disabled: !gamesReady, onchange: (e) => {
+      if (e.target.checked === g.onPhone) gamePick.delete(g.id); else gamePick.set(g.id, e.target.checked);
+      updateGamesButton();
+    } });
+    return el("label", { class: "game" + (want ? " on" : "") },
+      box,
+      el("div", {},
+        el("div", { class: "game-name" }, g.name),
+        el("div", { class: "game-sub" }, g.store + (g.onPhone ? " · on your phone" : "") + (g.note ? " · " + g.note : ""))));
+  });
+  box.replaceChildren(...(gamesReady ? [] : [el("div", { class: "blocked" }, "Set up Apollo first, then pick games here.")]), ...rows);
+  updateGamesButton();
+}
+
+function updateGamesButton() {
+  const n = gamePick.size;
+  const btn = $("gamesSave");
+  btn.hidden = n === 0;
+  btn.disabled = !!(status && status.job && status.job.running);
+  const adds = [...gamePick.values()].filter(Boolean).length, removes = n - adds;
+  btn.textContent = adds && removes ? `Update ${n} tiles` : adds ? `Add ${adds} tile${adds > 1 ? "s" : ""}` : `Remove ${removes} tile${removes > 1 ? "s" : ""}`;
+  document.querySelectorAll("#games label.game").forEach((row, i) => {
+    const g = games[i];
+    row.classList.toggle("on", gamePick.has(g.id) ? gamePick.get(g.id) : g.onPhone);
+  });
+}
+
+$("gamesSave").onclick = async () => {
+  const add = [], remove = [];
+  for (const [id, on] of gamePick) (on ? add : remove).push(id);
+  if (status && status.stream && status.stream.active) {
+    toast("Finish the stream first: Apollo restarts to show new tiles");
+    return;
+  }
+  const ok = await modal({ title: "Update game tiles", body: el("p", {}, "Exfil PC adds the tiles to Apollo and restarts it. That takes a few seconds and ends any stream."), ok: "Update" });
+  if (!ok) return;
+  try {
+    await api("/api/games/change", { add, remove });
+    gamePick.clear();
+    $("gamesSave").hidden = true;
+    refresh();
+  } catch (e) {
+    toast(e.message);
+  }
+};
+
+let lastJobRunning = false;
 
 async function refresh() {
   try {
@@ -345,4 +476,5 @@ $("pairForm").addEventListener("submit", async (e) => {
 });
 
 refresh();
+loadGames();
 setInterval(refresh, 1500);

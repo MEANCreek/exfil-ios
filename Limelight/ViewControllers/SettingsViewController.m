@@ -41,7 +41,8 @@ static const NSInteger kExfilSectionTag = 7701;     // a card's title
     if ((self = [super initWithFrame:CGRectMake(0, 0, 200, 32)])) {
         _buttons = [NSMutableArray array];
         _dividers = [NSMutableArray array];
-        self.layer.cornerRadius = 2;
+        self.layer.cornerRadius = [Utils exfilSmallCorner];
+        self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.borderWidth = 1;
         self.layer.borderColor = [Utils exfilLineColor].CGColor;
         self.clipsToBounds = YES;
@@ -90,7 +91,7 @@ static const NSInteger kExfilSectionTag = 7701;     // a card's title
     for (UIButton* b in _buttons) {
         BOOL on = b.tag == _selectedSegmentIndex && self.enabled;
         b.backgroundColor = on ? [Utils exfilKhaki] : [UIColor colorWithWhite:1 alpha:0.045];
-        UIColor* text = on ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1]
+        UIColor* text = on ? [Utils exfilInk]
                            : [[Utils exfilBone] colorWithAlphaComponent:self.enabled ? 0.78 : 0.35];
         [b setTitleColor:text forState:UIControlStateNormal];
         b.titleLabel.font = on ? [Utils exfilFontOfSize:17] : [Utils exfilBodyFontOfSize:17];
@@ -136,6 +137,109 @@ static const NSInteger kExfilSectionTag = 7701;     // a card's title
 }
 @end
 #endif
+
+
+/// Four tiles, one per skin, each previewing its own colours and lettering
+@interface ExfilSkinPicker : UIControl
+@property (nonatomic) NSInteger skinIndex;
+@end
+@implementation ExfilSkinPicker {
+    NSMutableArray<UIControl*>* _tiles;
+}
+- (instancetype) init {
+    if ((self = [super initWithFrame:CGRectMake(0, 0, 300, 2 * 92 + 10)])) {
+        _tiles = [NSMutableArray array];
+        _skinIndex = [Utils exfilHomeSkin];
+        for (NSInteger i = 0; i < [Utils exfilSkinCount]; i++) {
+            ExfilSkin skin = (ExfilSkin)i;
+            UIColor* accent = [Utils exfilAccentForSkin:skin];
+            UIControl* tile = [[UIControl alloc] init];
+            tile.tag = i;
+            tile.backgroundColor = [Utils exfilSurfaceForSkin:skin];
+            tile.layer.cornerRadius = 14;
+            tile.layer.cornerCurve = kCACornerCurveContinuous;
+            tile.clipsToBounds = YES;
+            tile.accessibilityLabel = [NSString stringWithFormat:@"%@ skin: %@", [Utils exfilSkinName:skin], [Utils exfilSkinDetail:skin]];
+            tile.accessibilityTraits = UIAccessibilityTraitButton;
+            tile.isAccessibilityElement = YES;
+
+            // A soft wash of the skin's accent from the corner
+            CAGradientLayer* glow = [CAGradientLayer layer];
+            glow.type = kCAGradientLayerRadial;
+            glow.colors = @[(id)[accent colorWithAlphaComponent:0.28].CGColor, (id)[accent colorWithAlphaComponent:0].CGColor];
+            glow.startPoint = CGPointMake(1, 0);
+            glow.endPoint = CGPointMake(0, 1.1);
+            glow.name = @"glow";
+            [tile.layer addSublayer:glow];
+
+            UIView* swatch = [[UIView alloc] init];
+            swatch.backgroundColor = accent;
+            swatch.layer.cornerRadius = 5;
+            swatch.tag = 10;
+            [tile addSubview:swatch];
+
+            UILabel* name = [[UILabel alloc] init];
+            name.attributedText = [[NSAttributedString alloc] initWithString:[Utils exfilSkinName:skin].uppercaseString attributes:@{
+                NSFontAttributeName: [Utils exfilFontOfSize:19 skin:skin], NSKernAttributeName: @1.2,
+                NSForegroundColorAttributeName: [Utils exfilTextForSkin:skin] }];
+            name.tag = 11;
+            [tile addSubview:name];
+
+            UILabel* detail = [[UILabel alloc] init];
+            detail.text = [Utils exfilSkinDetail:skin];
+            detail.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+            detail.textColor = [[Utils exfilTextForSkin:skin] colorWithAlphaComponent:0.6];
+            detail.numberOfLines = 2;
+            detail.tag = 12;
+            [tile addSubview:detail];
+
+            UIImageView* check = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"checkmark.circle.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold]]];
+            check.tintColor = accent;
+            check.tag = 13;
+            [tile addSubview:check];
+
+            for (UIView* v in tile.subviews) v.userInteractionEnabled = NO;
+            [tile addTarget:self action:@selector(tileTapped:) forControlEvents:UIControlEventTouchUpInside];
+            [self addSubview:tile];
+            [_tiles addObject:tile];
+        }
+        [self refresh];
+    }
+    return self;
+}
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    CGFloat gap = 10, w = floor((self.bounds.size.width - gap) / 2), h = 92;
+    for (UIControl* tile in _tiles) {
+        NSInteger i = tile.tag;
+        tile.frame = CGRectMake((i % 2) * (w + gap), (i / 2) * (h + gap), w, h);
+        for (CALayer* l in tile.layer.sublayers) if ([l.name isEqualToString:@"glow"]) l.frame = tile.bounds;
+        [tile viewWithTag:10].frame = CGRectMake(14, 16, 22, 10);
+        [tile viewWithTag:13].frame = CGRectMake(w - 32, 10, 22, 22);
+        [tile viewWithTag:11].frame = CGRectMake(14, 34, w - 28, 24);
+        [tile viewWithTag:12].frame = CGRectMake(14, 58, w - 28, 28);
+    }
+}
+- (void) refresh {
+    for (UIControl* tile in _tiles) {
+        BOOL on = tile.tag == _skinIndex;
+        UIColor* accent = [Utils exfilAccentForSkin:(ExfilSkin)tile.tag];
+        tile.layer.borderWidth = on ? 2 : 0.75;
+        tile.layer.borderColor = (on ? accent : [Utils exfilHairline]).CGColor;
+        [tile viewWithTag:13].hidden = !on;
+        tile.accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
+    }
+}
+- (void) tileTapped:(UIControl*)tile {
+    if (tile.tag == _skinIndex) return;
+    _skinIndex = tile.tag;
+    [Utils exfilSelectionTick];
+    [UIView animateWithDuration:0.12 animations:^{ tile.transform = CGAffineTransformMakeScale(0.96, 0.96); }
+                     completion:^(BOOL f) { [UIView animateWithDuration:0.18 animations:^{ tile.transform = CGAffineTransformIdentity; }]; }];
+    [self refresh];
+    [self sendActionsForControlEvents:UIControlEventValueChanged];
+}
+@end
 
 @implementation SettingsViewController {
     NSInteger _bitrate;
@@ -965,7 +1069,7 @@ BOOL isCustomResolution(CGSize res) {
         button.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
         button.layer.cornerRadius = [Utils exfilCorner];
         button.layer.borderWidth = 0.75;
-        button.layer.borderColor = [UIColor colorWithRed:0.77 green:0.71 blue:0.52 alpha:0.28].CGColor;
+        button.layer.borderColor = [Utils exfilHairline].CGColor;
         button.accessibilityLabel = @"Close settings";
         [button addTarget:self action:@selector(exfilCloseTapped) forControlEvents:UIControlEventTouchUpInside];
         _exfilCloseButton = button;
@@ -985,6 +1089,19 @@ BOOL isCustomResolution(CGSize res) {
     // Closing the panel saves the settings (MainFrameViewController's reveal delegate)
     [self.revealViewController revealToggleAnimated:YES];
 #endif
+}
+
+- (void) exfilMatchGamesChanged:(UISegmentedControl*)control {
+    [Utils setExfilSkinMatchGames:control.selectedSegmentIndex == 1];
+    [Utils exfilSelectionTick];
+}
+
+- (void) exfilSkinChanged:(ExfilSkinPicker*)picker {
+    // Let the tile animate, then rebuild the app in the new skin
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self saveSettings];
+        [Utils setExfilSkin:(ExfilSkin)picker.skinIndex];
+    });
 }
 
 - (NSArray<UIView*>*) exfilRows {
@@ -1031,8 +1148,16 @@ BOOL isCustomResolution(CGSize res) {
     [padLook addTarget:self action:@selector(exfilPadLookChanged:) forControlEvents:UIControlEventValueChanged];
     [self.scrollView addSubview:padLook];
 
+    ExfilSkinPicker* skins = [[ExfilSkinPicker alloc] init];
+    [skins addTarget:self action:@selector(exfilSkinChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:skins];
+
     return @[
         section,
+        [self exfilSection:@"SKIN"],
+        skins,
+        [self exfilHeading:@"MATCH THE GAME YOU OPEN"],
+        [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilSkinMatchGames] ? 1 : 0 action:@selector(exfilMatchGamesChanged:)],
         [self exfilSection:@"TRACKPAD"],
         _exfilPointerLabel, pointer,
         [self exfilHeading:@"POINTER ACCELERATION"],
@@ -1090,6 +1215,8 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilHapticsEnabled] ? 1 : 0 action:@selector(exfilHapticsChanged:)],
         [self exfilHeading:@"FADE CONTROLS WHEN IDLE"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilAutoFadeControls] ? 1 : 0 action:@selector(exfilAutoFadeChanged:)],
+        [self exfilSection:@"ABOUT"],
+        [self exfilCardButton:@"TERMS OF USE" symbol:@"doc.text" action:@selector(exfilTermsTapped)],
         [self exfilSection:@"STREAM"],
     ];
 }
@@ -1154,6 +1281,11 @@ BOOL isCustomResolution(CGSize res) {
 - (void) exfilMouseKeyboardTapped {
     [Utils exfilImpact:UIImpactFeedbackStyleLight];
     [self presentViewController:[MouseKeyboardGuideLauncher makeViewController] animated:YES completion:nil];
+}
+
+- (void) exfilTermsTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [self presentViewController:[ExfilTermsLauncher makeReadingViewController] animated:YES completion:nil];
 }
 
 - (UIButton*) exfilRemotePlayButton {

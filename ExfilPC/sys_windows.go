@@ -599,3 +599,65 @@ func sysRelaunchElevated() error {
 	}()
 	return nil
 }
+
+// ---------------------------------------------------------------- games
+
+// sysSteamPath is where Steam is installed, or "".
+func sysSteamPath() string {
+	if k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Valve\Steam`, registry.QUERY_VALUE); err == nil {
+		p, _, _ := k.GetStringValue("SteamPath")
+		k.Close()
+		if p != "" && sysFileExists(p) {
+			return filepath.Clean(p)
+		}
+	}
+	if k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\WOW6432Node\Valve\Steam`, registry.QUERY_VALUE); err == nil {
+		p, _, _ := k.GetStringValue("InstallPath")
+		k.Close()
+		if p != "" && sysFileExists(p) {
+			return filepath.Clean(p)
+		}
+	}
+	if p := filepath.Join(os.Getenv("ProgramFiles(x86)"), "Steam"); sysFileExists(p) {
+		return p
+	}
+	return ""
+}
+
+// sysEpicManifestDir holds one .item file per game the Epic launcher installed.
+func sysEpicManifestDir() string {
+	return filepath.Join(os.Getenv("ProgramData"), "Epic", "EpicGamesLauncher", "Data", "Manifests")
+}
+
+// sysInstalledApps reads Windows' installed programs list (both registry
+// views, machine and user).
+func sysInstalledApps() []InstalledApp {
+	var out []InstalledApp
+	read := func(root registry.Key, path string) {
+		k, err := registry.OpenKey(root, path, registry.ENUMERATE_SUB_KEYS|registry.QUERY_VALUE)
+		if err != nil {
+			return
+		}
+		defer k.Close()
+		names, _ := k.ReadSubKeyNames(-1)
+		for _, n := range names {
+			sk, err := registry.OpenKey(k, n, registry.QUERY_VALUE)
+			if err != nil {
+				continue
+			}
+			disp, _, _ := sk.GetStringValue("DisplayName")
+			loc, _, _ := sk.GetStringValue("InstallLocation")
+			icon, _, _ := sk.GetStringValue("DisplayIcon")
+			sk.Close()
+			if disp == "" {
+				disp = n
+			}
+			out = append(out, InstalledApp{Name: disp, Location: strings.Trim(loc, `"`), Icon: icon})
+		}
+	}
+	const un = `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`
+	read(registry.LOCAL_MACHINE, un)
+	read(registry.LOCAL_MACHINE, `SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall`)
+	read(registry.CURRENT_USER, un)
+	return out
+}

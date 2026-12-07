@@ -6,6 +6,8 @@
 //  Copyright (c) 2014 Moonlight Stream. All rights reserved.
 //
 
+#import <UIKit/UIKit.h>
+
 // Set while the sound plays on the PC only: the phone drops the audio it receives
 extern volatile BOOL ExfilPhoneAudioMuted;
 
@@ -51,7 +53,37 @@ FOUNDATION_EXPORT NSString *const deviceName;
 
 #if !TARGET_OS_TV
 // Exfil's look: dark olive-black, worn khaki, a green flare accent.
-+ (UIColor*) exfilKhaki;
+// Skins: the whole look (accent, text, surfaces, lettering) follows the chosen one
+typedef NS_ENUM(NSInteger, ExfilSkin) {
+    ExfilSkinTactical = 0,   // olive and khaki, stencil lettering: Tarkov, shooters, survival
+    ExfilSkinClean,          // graphite and blue, SF lettering: remote work, everyday PC use
+    ExfilSkinNeon,           // indigo and cyan, wide lettering: racing, arcade, competitive
+    ExfilSkinEmber,          // warm umber and amber, serif lettering: RPGs, fantasy, adventure
+};
+extern NSString* const ExfilSkinChangedNotification;
++ (ExfilSkin) exfilSkin;                     // the look in effect: the game's while streaming, else the usual one
++ (ExfilSkin) exfilHomeSkin;                 // the usual look, chosen in Settings
++ (void) setExfilSkin:(ExfilSkin)skin;       // sets the usual look and rebuilds the app in it
+// Skins per game: a tile can have its own look, picked by hand or matched from its name
++ (BOOL) exfilSkinMatchGames;                // default YES
++ (void) setExfilSkinMatchGames:(BOOL)on;
++ (NSInteger) exfilChosenSkinForApp:(NSString*)appName;           // -1 = automatic
++ (void) setExfilChosenSkin:(NSInteger)skin forApp:(NSString*)appName;
++ (NSInteger) exfilGuessedSkinForApp:(NSString*)appName;          // -1 = no idea
++ (ExfilSkin) exfilSkinForApp:(NSString*)appName;                 // what a stream of this app will look like
++ (void) setExfilSessionSkin:(NSInteger)skin;                     // -1 clears; doesn't rebuild the app
++ (NSInteger) exfilSkinCount;
++ (NSString*) exfilSkinName:(ExfilSkin)skin;
++ (NSString*) exfilSkinDetail:(ExfilSkin)skin;
++ (UIColor*) exfilAccentForSkin:(ExfilSkin)skin;
++ (UIColor*) exfilTextForSkin:(ExfilSkin)skin;
++ (UIColor*) exfilSurfaceForSkin:(ExfilSkin)skin;
++ (UIFont*) exfilFontOfSize:(CGFloat)size skin:(ExfilSkin)skin;
++ (UIColor*) exfilInk;                                     // text and icons on the accent colour
++ (UIColor*) exfilBarColor;                                // darkest bars and backdrops
++ (UIColor*) exfilSurface;                                 // base of trays, sheets and panels
++ (UIColor*) exfilSurfaceWithAlpha:(CGFloat)alpha;
++ (UIColor*) exfilKhaki;                                   // the skin's accent
 + (UIColor*) exfilBone;
 + (UIColor*) exfilFlare;
 + (UIFont*) exfilFontOfSize:(CGFloat)size;      // Rajdhani Bold
@@ -62,7 +94,9 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (void) layoutExfilBackgroundInView:(UIView*)view;
 + (UIImage*) exfilTintedImage:(UIImage*)image;
 // Tarkov-style panels: near-square corners, thin hard borders, corner brackets
-+ (CGFloat) exfilCorner;                                   // 3pt
++ (CGFloat) exfilCorner;                                   // panels and cards
++ (CGFloat) exfilSmallCorner;                              // buttons and chips
++ (UIColor*) exfilHairline;                                // resting button outline
 + (UIColor*) exfilPanelColor;                              // flat dark panel fill
 + (UIColor*) exfilLineColor;                               // thin panel border
 + (void) styleExfilPanel:(UIView*)view;                    // fill, border, corners and brackets
