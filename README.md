@@ -37,3 +37,7 @@ GPLv3, like Moonlight. See [LICENSE.txt](LICENSE.txt). The Rajdhani font is unde
 ## Privacy
 
 Exfil collects nothing. See [docs/PRIVACY.md](docs/PRIVACY.md).
+
+## Terms of use
+
+Using Exfil means agreeing to its terms, including that you follow each game's rules and that Exfil isn't responsible for bans. See [docs/TERMS.md](docs/TERMS.md).
