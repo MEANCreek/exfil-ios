@@ -15,6 +15,7 @@
 		E7F11A0000000000000000A4 /* ExfilGamepad.m in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A0000000000000000A2 /* ExfilGamepad.m */; };
 		E7F11A000000000000000103 /* RemotePlayGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A000000000000000003 /* RemotePlayGuide.swift */; };
 		E7F11A000000000000000104 /* SpeedTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A000000000000000004 /* SpeedTest.swift */; };
+		E7F11A000000000000000105 /* ControllerMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A000000000000000005 /* ControllerMap.swift */; };
 		E7F11A000000000000000102 /* ExfilStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A000000000000000002 /* ExfilStyle.swift */; };
 		693B3A9B218638CD00982F7B /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = 693B3A9A218638CD00982F7B /* Settings.bundle */; };
 		98181BE92791277400E43572 /* libSDL2.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 98181BE82791275D00E43572 /* libSDL2.a */; };
@@ -186,6 +187,7 @@
 		E7F11A0000000000000000A2 /* ExfilGamepad.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ExfilGamepad.m; sourceTree = "<group>"; };
 		E7F11A000000000000000003 /* RemotePlayGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePlayGuide.swift; sourceTree = "<group>"; };
 		E7F11A000000000000000004 /* SpeedTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeedTest.swift; sourceTree = "<group>"; };
+		E7F11A000000000000000005 /* ControllerMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControllerMap.swift; sourceTree = "<group>"; };
 		E7F11A000000000000000002 /* ExfilStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExfilStyle.swift; sourceTree = "<group>"; };
 		566E9D2B2770B23A00EF7BFE /* Moonlight v1.7.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "Moonlight v1.7.xcdatamodel"; sourceTree = "<group>"; };
 		693B3A9A218638CD00982F7B /* Settings.bundle */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.plug-in"; path = Settings.bundle; sourceTree = "<group>"; };
@@ -399,6 +401,7 @@
 				E7F11A000000000000000002 /* ExfilStyle.swift */,
 				E7F11A000000000000000003 /* RemotePlayGuide.swift */,
 				E7F11A000000000000000004 /* SpeedTest.swift */,
+				E7F11A000000000000000005 /* ControllerMap.swift */,
 			);
 			path = ExfilUI;
 			sourceTree = "<group>";
@@ -936,6 +939,7 @@
 				E7F11A000000000000000102 /* ExfilStyle.swift in Sources */,
 				E7F11A000000000000000103 /* RemotePlayGuide.swift in Sources */,
 				E7F11A000000000000000104 /* SpeedTest.swift in Sources */,
+				E7F11A000000000000000105 /* ControllerMap.swift in Sources */,
 				FB290D0719B2C406004C83CF /* Limelight.xcdatamodeld in Sources */,
 				9819CC22254F180F008A7C8E /* AbsoluteTouchHandler.m in Sources */,
 				9819CC14254F107A008A7C8E /* RelativeTouchHandler.m in Sources */,
@@ -1258,7 +1262,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 24;
+				CURRENT_PROJECT_VERSION = 28;
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = "Limelight/Limelight-Prefix.pch";
 				HEADER_SEARCH_PATHS = (
@@ -1308,7 +1312,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 24;
+				CURRENT_PROJECT_VERSION = 28;
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = "Limelight/Limelight-Prefix.pch";
 				HEADER_SEARCH_PATHS = (

@@ -12,6 +12,10 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netdb.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
+#include <sys/socket.h>
 
 volatile BOOL ExfilPhoneAudioMuted = NO;
 
@@ -115,8 +119,16 @@ static NSString* const kMatchScreenKey = @"ExfilMatchScreen";
     // Games are made for 16:9. In landscape, use the largest standard 16:9
     // resolution that fits the screen instead of the screen's own odd shape
     // (the unfolded Duo is ~1.42:1), so the game isn't stretched; the phone
-    // shows thin black bars instead. Upright, the picture above the buttons
-    // keeps the screen's own pixels, one for one, so small text stays sharp.
+    // shows thin black bars instead.
+    // Upright, the PC's picture is 16:9 too, across the full width of the
+    // screen, one pixel for each of the screen's. It depends only on the
+    // width, so resizing the buttons under it never restarts the stream.
+    if (portrait && [self exfilLandscape169]) {
+        int w = MIN(width, capLong), h = (int)lround(w * 9.0 / 16.0);
+        if (h > capShort) { h = capShort; w = (int)lround(h * 16.0 / 9.0); }
+        return CGSizeMake(MAX(w & ~1, 2), MAX(h & ~1, 2));
+    }
+
     if (landscape && !portrait && [self exfilLandscape169]) {
         static const int sizes[][2] = { {3840, 2160}, {2560, 1440}, {1920, 1080}, {1600, 900}, {1280, 720} };
         for (int i = 0; i < 5; i++) {
@@ -418,14 +430,41 @@ static id ExfilDefault(NSString* key, id fallback) {
     return [ExfilDefault(@"ExfilPortraitTrayHeight", @([self exfilPortraitTrackpadEnabled] ? 250.0 : 88.0)) doubleValue];
 }
 + (void) setExfilPortraitTrayHeight:(CGFloat)value { [[NSUserDefaults standardUserDefaults] setDouble:value forKey:@"ExfilPortraitTrayHeight"]; }
-+ (CGFloat) exfilPortraitTrayHeightForScreenHeight:(CGFloat)screenHeight {
-    // At least one row of buttons, at most half the screen
-    return MIN(MAX([self exfilPortraitTrayHeight], 78), MAX(78, screenHeight * 0.5));
++ (BOOL) exfilPortraitTrayCustom {
+    NSUserDefaults* d = [NSUserDefaults standardUserDefaults];
+    if (![d boolForKey:@"ExfilTrayFitMigrated"]) {
+        // One time: heights dragged before the tray learned to fit the picture
+        // go, so everyone starts from the fitted size
+        [d setBool:YES forKey:@"ExfilTrayFitMigrated"];
+        [d removeObjectForKey:@"ExfilPortraitTrayHeight"];
+    }
+    return [d objectForKey:@"ExfilPortraitTrayHeight"] != nil;
+}
++ (void) clearExfilPortraitTrayHeight { [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"ExfilPortraitTrayHeight"]; }
++ (CGFloat) exfilPortraitTrayMaxForScreenHeight:(CGFloat)screenHeight {
+    // Leave at least about a quarter of the screen for the picture
+    return MAX(78, screenHeight * 0.72);
+}
++ (CGFloat) exfilPortraitTrayFitForWindowSize:(CGSize)size safeBottom:(CGFloat)safeBottom {
+    if (![self exfilLandscape169] && ![self exfilMirrorPCScreen]) return 0;
+    // The PC's picture is 16:9: full width, and the controls get everything under it
+    CGFloat picture = ceil(size.width * 9.0 / 16.0);
+    CGFloat h = floor(size.height - safeBottom - picture);
+    return MIN(MAX(h, 78), [self exfilPortraitTrayMaxForScreenHeight:size.height]);
+}
++ (CGFloat) exfilPortraitTrayHeightForWindowSize:(CGSize)size safeBottom:(CGFloat)safeBottom {
+    CGFloat h = [self exfilPortraitTrayHeight];
+    if (![self exfilPortraitTrayCustom]) {
+        CGFloat fit = [self exfilPortraitTrayFitForWindowSize:size safeBottom:safeBottom];
+        if (fit > 0) h = fit;
+    }
+    // At least one row of buttons
+    return MIN(MAX(h, 78), [self exfilPortraitTrayMaxForScreenHeight:size.height]);
 }
 + (CGSize) exfilStreamAreaForWindowSize:(CGSize)size safeBottom:(CGFloat)safeBottom {
 #if !TARGET_OS_TV
     if (size.height > size.width && [self exfilPortraitTrayEnabled]) {
-        size.height -= [self exfilPortraitTrayHeightForScreenHeight:size.height] + safeBottom;
+        size.height -= [self exfilPortraitTrayHeightForWindowSize:size safeBottom:safeBottom] + safeBottom;
     }
 #endif
     return size;
@@ -518,6 +557,46 @@ static BOOL ExfilIsHomeAddress(const struct sockaddr* sa) {
         return (ntohl(v4.s_addr) & 0xFFC00000) == 0x64400000;   // 100.64.0.0/10
     }
     return [host.lowercaseString hasPrefix:@"fd7a:115c:a1e0:"];
+}
+
++ (BOOL) exfilIsHomeAddress:(NSString*)address {
+    if (address.length == 0) return NO;
+    NSString* host = [self addressPortStringToAddress:address] ?: address;
+    struct in_addr v4;
+    if (inet_pton(AF_INET, host.UTF8String, &v4) != 1) return NO;
+    uint32_t a = ntohl(v4.s_addr);
+    return (a & 0xFF000000) == 0x0A000000 || (a & 0xFFF00000) == 0xAC100000 || (a & 0xFFFF0000) == 0xC0A80000;
+}
+
++ (BOOL) exfilCanReach:(NSString*)addressPort timeoutMs:(int)timeoutMs {
+    NSString* host = [self addressPortStringToAddress:addressPort];
+    unsigned short port = [self addressPortStringToPort:addressPort] ?: 47989;
+    if (host.length == 0) return NO;
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_NUMERICHOST;
+    if (getaddrinfo(host.UTF8String, [NSString stringWithFormat:@"%u", port].UTF8String, &hints, &res) != 0 || res == NULL) return NO;
+    BOOL ok = NO;
+    int fd = socket(res->ai_family, SOCK_STREAM, 0);
+    if (fd >= 0) {
+        int on = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+        int r = connect(fd, res->ai_addr, res->ai_addrlen);
+        if (r == 0) {
+            ok = YES;
+        } else if (errno == EINPROGRESS) {
+            struct pollfd p = { .fd = fd, .events = POLLOUT };
+            if (poll(&p, 1, timeoutMs) == 1) {
+                int err = 0; socklen_t len = sizeof(err);
+                ok = getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0;
+            }
+        }
+        close(fd);
+    }
+    freeaddrinfo(res);
+    return ok;
 }
 
 + (double) exfilMouseSensitivity { return MIN(MAX([ExfilDefault(@"ExfilMouseSensitivity", @1.0) doubleValue], 0.2), 4.0); }

@@ -104,7 +104,13 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (void) setExfilPortraitButtonsScroll:(BOOL)value;
 + (CGFloat) exfilPortraitTrayHeight;       // height of the button area (excluding the home-indicator inset)
 + (void) setExfilPortraitTrayHeight:(CGFloat)value;
-+ (CGFloat) exfilPortraitTrayHeightForScreenHeight:(CGFloat)screenHeight; // clamped to fit
++ (CGFloat) exfilPortraitTrayMaxForScreenHeight:(CGFloat)screenHeight;
+/// The tray height that leaves exactly a 16:9 picture above it (0 in "match screen" shape)
++ (CGFloat) exfilPortraitTrayFitForWindowSize:(CGSize)size safeBottom:(CGFloat)safeBottom;
+/// The tray height to use: the one dragged to, else the one that fits the picture; clamped
++ (CGFloat) exfilPortraitTrayHeightForWindowSize:(CGSize)size safeBottom:(CGFloat)safeBottom;
++ (BOOL) exfilPortraitTrayCustom;          // the bar was dragged away from the fitted height
++ (void) clearExfilPortraitTrayHeight;     // back to fitting the picture
 /// The part of the window the stream picture gets: all of it, minus the tray in portrait
 + (CGSize) exfilStreamAreaForWindowSize:(CGSize)size safeBottom:(CGFloat)safeBottom;
 + (void) setExfilCellularMode:(NSInteger)mode;
@@ -122,6 +128,9 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (BOOL) exfilAutoFadeControls;          // default YES
 + (void) setExfilAutoFadeControls:(BOOL)on;
 + (BOOL) exfilIsTailscaleAddress:(NSString*)address;   // 100.64/10 or fd7a:115c:a1e0::/48, port optional
++ (BOOL) exfilIsHomeAddress:(NSString*)address;        // private home-network IPv4, port optional
+/// Whether a TCP connection to the address (default port 47989) opens within the timeout. Blocks.
++ (BOOL) exfilCanReach:(NSString*)addressPort timeoutMs:(int)timeoutMs;
 + (double) exfilMouseSensitivity;        // hardware mouse, 0.2 ... 4.0, default 1.0
 + (void) setExfilMouseSensitivity:(double)value;
 + (double) exfilLookSensitivity;         // combat look, 0.3 ... 3.0, default 1.0

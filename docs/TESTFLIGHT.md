@@ -3,11 +3,11 @@
 Paste these into App Store Connect → Exfil → TestFlight → Test Information.
 
 ## Beta app description
-Exfil streams your gaming PC to your iPhone, tuned for playing mouse-and-keyboard shooters on a phone. It adds a trackpad mode, on-screen combat controls you can rearrange, play with a Bluetooth controller translated into mouse and keyboard, a connection monitor and a weapon-build planner. Your PC needs Sunshine or Apollo installed.
+Exfil streams your gaming PC to your iPhone, iPhone Duo or iPad, tuned for playing mouse-and-keyboard shooters on a phone. It adds a trackpad mode, on-screen combat controls and keybinds you can rearrange, play with a Bluetooth controller translated into mouse and keyboard, and a connection monitor. On iPhone Duo it follows you as you fold, unfold and rotate. Your PC needs Apollo or Sunshine: the free Exfil PC app (meancreek.github.io/exfil-pc) sets everything up, or the in-app guide walks you through doing it yourself.
 
 ## What to test
-- Pair with your PC and start a stream.
-- Try combat controls and the layout editor (Settings → Edit buttons, keys & layout).
+- Set up your PC (with Exfil PC or by hand), pair, and start a stream at home and away from home.
+- Try combat controls, keybinds and the layout editor (Settings → Edit buttons, keys & layout).
 - If you have a Bluetooth controller, try it in "Mouse & keyboard" mode.
 - Report anything that feels laggy, confusing or broken with a screenshot.
 

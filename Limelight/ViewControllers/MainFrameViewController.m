@@ -643,6 +643,16 @@ static NSMutableSet* hostList;
     _streamConfig = [[StreamConfiguration alloc] init];
     _streamConfig.host = app.host.activeAddress;
 #if !TARGET_OS_TV
+    // On the home Wi-Fi, always stream straight to the PC, never through Tailscale:
+    // if the last check reached it another way but its home address answers now, use that
+    NSString* home = app.host.localAddress;
+    if (![Utils exfilOnCellular] && [Utils exfilIsHomeAddress:home]
+        && ![Utils exfilIsHomeAddress:_streamConfig.host]
+        && [Utils exfilCanReach:home timeoutMs:400]) {
+        Log(LOG_I, @"Exfil: %@ answers at home address %@, streaming there instead of %@", app.host.name, home, _streamConfig.host);
+        _streamConfig.host = home;
+        app.host.activeAddress = home;
+    }
     [Utils exfilSetStreamAddress:_streamConfig.host];   // home or away, before sizing the stream
 #endif
     _streamConfig.httpsPort = app.host.httpsPort;

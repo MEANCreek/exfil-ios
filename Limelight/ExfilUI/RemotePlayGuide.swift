@@ -4,6 +4,8 @@
 //
 //  The setup walkthrough: from a fresh install of the iOS app to a paired PC
 //  reachable anywhere (Exfil PC on the PC, Tailscale on both, add and pair).
+//  People who'd rather not use Exfil PC can set up Apollo (or Sunshine) and
+//  Tailscale themselves instead; the rest of the walkthrough is the same.
 //  Shown on first launch, and from Settings and the Add PC prompt.
 //
 
@@ -44,6 +46,13 @@ private enum Links {
     static let tailscaleAppStore = URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!
     static let exfilPC = "https://meancreek.github.io/exfil-pc/"
     static let exfilPCShort = "meancreek.github.io/exfil-pc"
+    static let apolloShort = "github.com/ClassicOldSong/Apollo"
+    static let tailscaleShort = "tailscale.com/download"
+}
+
+/// The walkthrough's pages, in order
+private enum GuidePage {
+    case welcome, download, run, setUpPC, manual, phone, add
 }
 
 /// Whether Tailscale's VPN is up on this device: a tunnel interface with a
@@ -70,12 +79,17 @@ enum TailscaleProbe {
 struct SetupWalkthrough: View, ExfilGuideBlocks {
     @Environment(\.dismiss) private var dismiss
     @State private var page = 0
+    @State private var manual = false   // setting up Apollo/Sunshine and Tailscale by hand, no Exfil PC
     @State private var copied = false
     @State private var sharing = false
     @State private var tailscaleUp = TailscaleProbe.isConnected()
     private let isPad = UIDevice.current.userInterfaceIdiom == .pad
     private var device: String { isPad ? "iPad" : "iPhone" }
-    private let pageCount = 6
+    private var pages: [GuidePage] {
+        manual ? [.welcome, .manual, .phone, .add] : [.welcome, .download, .run, .setUpPC, .phone, .add]
+    }
+    private var pageCount: Int { pages.count }
+    private var current: GuidePage { pages[min(page, pageCount - 1)] }
     private let ticker = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -85,13 +99,14 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
                 topBar
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
-                        switch page {
-                        case 0: welcome
-                        case 1: downloadPage
-                        case 2: runPage
-                        case 3: setUpPCPage
-                        case 4: phonePage
-                        default: addPage
+                        switch current {
+                        case .welcome: welcome
+                        case .download: downloadPage
+                        case .run: runPage
+                        case .setUpPC: setUpPCPage
+                        case .manual: manualPage
+                        case .phone: phonePage
+                        case .add: addPage
                         }
                     }
                     .padding(.horizontal, 20)
@@ -192,19 +207,30 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
     }
 
     private var nextTitle: String {
-        switch page {
-        case 0: return "START"
-        case 1: return "I'VE DOWNLOADED IT"
-        case 2: return "IT'S OPEN"
-        case 3: return "IT'S READY"
-        case 4: return tailscaleUp ? "NEXT" : "NEXT ANYWAY"
-        default: return "NEXT"
+        switch current {
+        case .welcome: return "START"
+        case .download: return "I'VE DOWNLOADED IT"
+        case .run: return "IT'S OPEN"
+        case .setUpPC: return "IT'S READY"
+        case .manual: return "IT'S SET UP"
+        case .phone: return tailscaleUp ? "NEXT" : "NEXT ANYWAY"
+        case .add: return "NEXT"
         }
+    }
+
+    private func go(_ target: GuidePage, manual useManual: Bool) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        manual = useManual
+        let path: [GuidePage] = useManual ? [.welcome, .manual, .phone, .add] : [.welcome, .download, .run, .setUpPC, .phone, .add]
+        let index = path.firstIndex(of: target) ?? 0
+        withAnimation(.easeInOut(duration: 0.2)) { page = index }
     }
 
     private func go(_ newPage: Int) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.easeInOut(duration: 0.2)) { page = max(0, min(pageCount - 1, newPage)) }
+        let target = max(0, min(pageCount - 1, newPage))
+        if target == 0 { manual = false }
+        withAnimation(.easeInOut(duration: 0.2)) { page = target }
     }
 
     private func addPC() {
@@ -246,13 +272,23 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
                 step(4, "Tailscale on your \(device)", "So Exfil can reach the PC from anywhere.")
                 step(5, "Add and pair your PC", "Type its address, then a 4-digit PIN.")
             }
-            Button { go(4) } label: {
-                Text("My PC is already set up with Exfil PC →")
-                    .font(GS.body(16))
-                    .foregroundStyle(GS.khaki)
-                    .underline()
+            VStack(alignment: .leading, spacing: 14) {
+                Button { go(.phone, manual: false) } label: {
+                    Text("My PC is already set up →")
+                        .font(GS.body(16))
+                        .foregroundStyle(GS.khaki)
+                        .underline()
+                }
+                .buttonStyle(.plain)
+                Button { go(.manual, manual: true) } label: {
+                    Text("I'd rather set up Apollo and Tailscale myself, without Exfil PC →")
+                        .font(GS.body(16))
+                        .foregroundStyle(GS.khaki)
+                        .underline()
+                        .multilineTextAlignment(.leading)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
     }
 
@@ -322,6 +358,43 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
         }
     }
 
+    private var manualPage: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            title("SET IT UP\nYOURSELF",
+                  "Exfil PC is optional. Exfil works with any PC running Apollo or Sunshine, the same streaming software Moonlight uses. Skip anything you have already.")
+            part("ON YOUR PC", symbol: "desktopcomputer") {
+                step(1, "Install Apollo",
+                     "Download the latest Apollo installer from its GitHub releases page and run it. Set a username and password when its settings page opens.") {
+                    monospaced(Links.apolloShort)
+                }
+                step(2, "Install Tailscale",
+                     "Install Tailscale for Windows and sign in. Remember which account: you'll use the same one on your \(device).") {
+                    monospaced(Links.tailscaleShort)
+                }
+                step(3, "Keep the PC awake",
+                     "In Windows Settings → System → Power, set sleep to Never while plugged in. A sleeping PC can't stream.")
+                step(4, "Find its Tailscale address",
+                     "Click the Tailscale icon in the taskbar. Its address starts with 100. (like 100.82.14.7). You'll type it in Exfil in a moment.")
+            }
+            part("GOOD TO KNOW", symbol: "lightbulb") {
+                tip("Sunshine works too, but only Apollo can resize the PC's screen to fit your \(device), so the picture fills it exactly. With Sunshine you get the PC's own resolution.")
+                tip("Apollo gives full control only to the first device you pair. If you pair more, turn on their permissions in Apollo's settings page under Clients.")
+                tip("Exfil PC can still be added later. It checks firewall and driver settings and shows how your stream is doing.")
+            }
+        }
+    }
+
+    private func monospaced(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 15, weight: .semibold, design: .monospaced))
+            .foregroundStyle(GS.bone)
+            .textSelection(.enabled)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 2).fill(Color.black.opacity(0.5)))
+            .overlay(RoundedRectangle(cornerRadius: 2).stroke(GS.line, lineWidth: 1))
+    }
+
     private var phonePage: some View {
         VStack(alignment: .leading, spacing: 22) {
             title("TAILSCALE ON\nYOUR \(device.uppercased())",
@@ -364,20 +437,27 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
 
     private var addPage: some View {
         VStack(alignment: .leading, spacing: 22) {
-            title("ADD AND\nPAIR YOUR PC", "Last step. Have Exfil PC open on the PC.")
+            title("ADD AND\nPAIR YOUR PC", manual ? "Last step. Sit at the PC for this one." : "Last step. Have Exfil PC open on the PC.")
             part("ADD IT", symbol: "plus.square") {
                 step(1, "Find the PC's Tailscale address",
-                     "In Exfil PC, look under AWAY · TAILSCALE. It starts with 100. (like 100.82.14.7).")
+                     manual ? "Click the Tailscale icon in the PC's taskbar. Its address starts with 100. (like 100.82.14.7)."
+                            : "In Exfil PC, look under AWAY · TAILSCALE. It starts with 100. (like 100.82.14.7).")
                 step(2, "Tap Add my PC below",
                      "Type that address and tap OK. Using the 100. address means it works both at home and away.")
             }
             part("PAIR IT", symbol: "lock.open") {
-                step(3, "Type the PIN into Exfil PC",
-                     "Exfil shows a 4-digit PIN. On the PC, type it into the PAIR A PHONE box in Exfil PC and click PAIR. You only do this once.")
+                if manual {
+                    step(3, "Type the PIN into Apollo",
+                         "Exfil shows a 4-digit PIN. On the PC, open Apollo's settings page (https://localhost:47990), go to PIN, type it in with a name for this \(device), and click Send. You only do this once.")
+                } else {
+                    step(3, "Type the PIN into Exfil PC",
+                         "Exfil shows a 4-digit PIN. On the PC, type it into the PAIR A PHONE box in Exfil PC and click PAIR. You only do this once.")
+                }
                 step(4, "Play", "Your PC appears in the list. Tap it, pick the game, and you're in.")
             }
             part("IF IT DOESN'T CONNECT", symbol: "wrench.adjustable") {
-                tip("Check the PC is on and awake, and Exfil PC says READY TO STREAM.")
+                tip(manual ? "Check the PC is on and awake, and Apollo is running (its icon is in the taskbar)."
+                           : "Check the PC is on and awake, and Exfil PC says READY TO STREAM.")
                 tip("Check Tailscale is switched on on both the PC and this \(device).")
                 tip("On cellular, if the stream stutters, set Settings → Connection → On cellular to Light.")
                 tip("You can open this walkthrough again from Settings → Set up play away from home.")

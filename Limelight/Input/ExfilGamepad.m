@@ -150,14 +150,12 @@ static const short kVKShift = 0xA0, kVKCtrl = 0xA2, kVKAlt = 0xA4, kVKTab = 0x09
     short _lx, _ly, _rx, _ry;
 
     NSMutableDictionary<NSNumber*, dispatch_block_t>* _releases;   // per held button: how to let go
-    NSMutableDictionary<NSNumber*, NSNumber*>* _repeatAt;          // wheel buttons: next repeat time
-    NSMutableDictionary<NSNumber*, NSDictionary*>* _repeatBinding;
 
     BOOL _viewHeld, _viewUsedAsLayer;
     BOOL _inventory, _sprint, _adsLatched;
     BOOL _w, _a, _s, _d;
     CFTimeInterval _neutralSince, _fullLookTime;
-    double _accX, _accY, _accScroll;
+    double _accX, _accY;
 }
 
 #pragma mark Settings
@@ -175,6 +173,40 @@ static const short kVKShift = 0xA0, kVKCtrl = 0xA2, kVKAlt = 0xA4, kVKTab = 0x09
 + (void) setDeadzoneIndex:(NSInteger)v { [[self d] setInteger:v forKey:@"ExfilPadDeadzone"]; }
 + (double) deadzone { static const double z[] = { 0.08, 0.14, 0.22 }; return z[MAX(0, MIN(2, [self deadzoneIndex]))]; }
 
++ (NSArray<NSDictionary<NSString*, NSString*>*>*) buttonMapForMode:(NSInteger)mode {
+    NSMutableArray* out = [NSMutableArray array];
+    void (^add)(NSString*, NSString*, NSString*) = ^(NSString* bid, NSString* action, NSString* key) {
+        [out addObject:@{ @"id": bid, @"action": action ?: @"", @"key": key ?: @"" }];
+    };
+    NSDictionary* inventory = @{
+        @"A": @[@"Take / drag", @"LEFT CLICK"], @"X": @[@"Item menu", @"RIGHT CLICK"],
+        @"Y": @[@"Quick move", @"CTRL + CLICK"], @"B": @[@"Close inventory", @"TAB"],
+        @"UP": @[@"Scroll up", @"WHEEL ↑"], @"DOWN": @[@"Scroll down", @"WHEEL ↓"],
+    };
+    BOOL layer = mode == 1;
+    for (int i = 0; i < kPadButtonCount; i++) {
+        NSString* bid = kPadButtons[i].id;
+        if (mode == 2 && inventory[bid]) { add(bid, inventory[bid][0], inventory[bid][1]); continue; }
+        if (layer && [bid isEqualToString:@"VIEW"]) { add(bid, @"Hold for these keys", @""); continue; }
+        if (mode == 2 && [bid isEqualToString:@"VIEW"]) { add(bid, @"Close inventory", @"TAB"); continue; }
+        NSString* hint = nil;
+        NSDictionary* def = ExfilPadDefault(bid, layer, &hint);
+        NSDictionary* current = ExfilPadBinding(bid, layer);
+        if ([current[@"type"] isEqualToString:@"none"]) { add(bid, @"", @"—"); continue; }
+        BOOL isDefault = [current isEqualToDictionary:def];
+        if (!layer && [bid isEqualToString:@"LT"] && [ExfilGamepad adsToggle] && isDefault) hint = @"Aim down sights (tap to toggle)";
+        add(bid, isDefault ? hint : @"Your key", ExfilBindingLabel(current));
+    }
+    if (mode == 2) {
+        add(@"LS", @"", @"—");
+        add(@"RS", @"Move cursor", @"MOUSE");
+    } else {
+        add(@"LS", @"Walk", @"W A S D");
+        add(@"RS", @"Look", @"MOUSE");
+    }
+    return out;
+}
+
 + (instancetype) shared {
     static ExfilGamepad* shared;
     static dispatch_once_t once;
@@ -186,8 +218,6 @@ static const short kVKShift = 0xA0, kVKCtrl = 0xA2, kVKAlt = 0xA4, kVKTab = 0x09
     if ((self = [super init])) {
         _q = dispatch_queue_create("exfil.gamepad", DISPATCH_QUEUE_SERIAL);
         _releases = [NSMutableDictionary dictionary];
-        _repeatAt = [NSMutableDictionary dictionary];
-        _repeatBinding = [NSMutableDictionary dictionary];
     }
     return self;
 }
@@ -246,6 +276,10 @@ static const short kVKShift = 0xA0, kVKCtrl = 0xA2, kVKAlt = 0xA4, kVKTab = 0x09
         binding = Type(@"ctrlClick");
     } else if (_inventory && [bid isEqualToString:@"B"]) {
         binding = Type(@"inventory");
+    } else if (_inventory && [bid isEqualToString:@"UP"]) {
+        binding = Type(@"wheelUp");
+    } else if (_inventory && [bid isEqualToString:@"DOWN"]) {
+        binding = Type(@"wheelDown");
     } else {
         binding = ExfilPadBinding(bid, NO);
     }
@@ -256,20 +290,14 @@ static const short kVKShift = 0xA0, kVKCtrl = 0xA2, kVKAlt = 0xA4, kVKTab = 0x09
         LiSendMouseButtonEvent(_adsLatched ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
         return;
     }
+    // One press, one action: buttons never repeat or chain input on their own
     dispatch_block_t release = [self pressBinding:binding];
     if (release) _releases[@(flag)] = release;
-    NSString* type = binding[@"type"];
-    if ([type isEqualToString:@"wheelUp"] || [type isEqualToString:@"wheelDown"]) {
-        _repeatAt[@(flag)] = @(CACurrentMediaTime() + 0.35);
-        _repeatBinding[@(flag)] = binding;
-    }
 }
 
 - (void) releaseButton:(uint32_t)flag {
     dispatch_block_t release = _releases[@(flag)];
     [_releases removeObjectForKey:@(flag)];
-    [_repeatAt removeObjectForKey:@(flag)];
-    [_repeatBinding removeObjectForKey:@(flag)];
     if (release) release();
 }
 
@@ -394,19 +422,11 @@ static double ExfilStick(short x, short y, double dz, double* ux, double* uy) {
     _lastTick = now;
     double dz = [ExfilGamepad deadzone];
 
-    // Left stick: WASD in a raid, scrolling in the inventory
+    // Left stick: WASD in a raid, nothing in the inventory (the D-pad scrolls there)
     double lux, luy;
     double lm = ExfilStick(_lx, _ly, dz, &lux, &luy);
     if (_inventory) {
         [self releaseMovement];
-        if (lm > 0 && fabs(luy) > 0.5) {
-            _accScroll += (luy > 0 ? 1 : -1) * pow(lm, 1.5) * 1200.0 * dt;   // up to ~10 notches a second
-            if (fabs(_accScroll) >= 1) {
-                short amount = (short)_accScroll;
-                _accScroll -= amount;
-                LiSendHighResScrollEvent(amount);
-            }
-        }
     } else {
         // 8 directions; a little hysteresis so the keys don't chatter
         double px = lm * lux, py = lm * luy;
@@ -449,14 +469,6 @@ static double ExfilStick(short x, short y, double dz, double* ux, double* uy) {
     } else {
         _fullLookTime = 0;
         _accX = _accY = 0;
-    }
-
-    // Held wheel buttons repeat
-    for (NSNumber* flag in _repeatAt.allKeys) {
-        if (now >= _repeatAt[flag].doubleValue) {
-            [self pressBinding:_repeatBinding[flag]];
-            _repeatAt[flag] = @(now + 0.12);
-        }
     }
 }
 
@@ -568,7 +580,7 @@ static void ExfilPadPresent(UIViewController* host, UIViewController* vc, int at
     content.secondaryTextProperties.font = [Utils exfilFontOfSize:17];
 
     if (indexPath.section == 2) {
-        NSArray* rows = @[@[@"Right stick", @"MOVE CURSOR"], @[@"Left stick ↑ ↓", @"SCROLL"], @[@"A", @"LEFT CLICK (HOLD TO DRAG)"],
+        NSArray* rows = @[@[@"Right stick", @"MOVE CURSOR"], @[@"D-pad ↑ ↓", @"SCROLL (ONE NOTCH A PRESS)"], @[@"A", @"LEFT CLICK (HOLD TO DRAG)"],
                           @[@"X", @"RIGHT CLICK"], @[@"Y", @"CTRL + CLICK (QUICK MOVE)"], @[@"B", @"CLOSE (TAB)"]];
         content.text = rows[indexPath.row][0];
         content.secondaryText = rows[indexPath.row][1];

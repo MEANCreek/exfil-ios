@@ -14,6 +14,7 @@
 #import "DataManager.h"
 
 #include <arpa/inet.h>
+#include <netdb.h>
 
 @implementation DiscoveryWorker {
     TemporaryHost* _host;
@@ -172,6 +173,28 @@ static BOOL ExfilIsTailscale(NSString* addr) {
     return [[addr lowercaseString] hasPrefix:@"fd7a:115c:a1e0:"];
 }
 
+// A host name's first IPv4 (else IPv6) address; an IP or unresolvable name is returned as is
+static NSString* ExfilResolveName(NSString* host) {
+    if (host.length == 0) return host;
+    struct in_addr a4; struct in6_addr a6;
+    if (inet_pton(AF_INET, host.UTF8String, &a4) == 1 || inet_pton(AF_INET6, host.UTF8String, &a6) == 1) return host;
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host.UTF8String, NULL, &hints, &res) != 0 || res == NULL) return host;
+    NSString* found = nil;
+    char buf[INET6_ADDRSTRLEN];
+    for (int pass = 0; pass < 2 && found == nil; pass++) {
+        for (struct addrinfo* r = res; r != NULL; r = r->ai_next) {
+            if (pass == 0 && r->ai_family == AF_INET
+                && inet_ntop(AF_INET, &((struct sockaddr_in*)r->ai_addr)->sin_addr, buf, sizeof(buf))) { found = @(buf); break; }
+            if (pass == 1 && r->ai_family == AF_INET6
+                && inet_ntop(AF_INET6, &((struct sockaddr_in6*)r->ai_addr)->sin6_addr, buf, sizeof(buf))) { found = @(buf); break; }
+        }
+    }
+    freeaddrinfo(res);
+    return found ?: host;
+}
+
 // When a paired PC answers, ask Exfil PC (TCP 47920, GET /exfil/info) for its
 // addresses:
 //  - Reached at home: keep its Tailscale address as the PC's address, so the
@@ -188,6 +211,8 @@ static BOOL ExfilIsTailscale(NSString* addr) {
 
     NSString* uuid = _host.uuid;
     NSString* active = [Utils addressPortStringToAddress:_host.activeAddress];
+    // Reached by name (a Tailscale name like "mypc"): classify by the IP it resolves to
+    active = ExfilResolveName(active);
     BOOL atHome = ExfilIsHomeIPv4(active);
     BOOL viaTailscale = ExfilIsTailscale(active);
     if (uuid == nil || active == nil || (!atHome && !viaTailscale)) return;
@@ -245,7 +270,7 @@ static BOOL ExfilIsTailscale(NSString* addr) {
     }
 
     // The Tailscale address. Keep an address the user typed that isn't an IP
-    // (a Tailscale name like "parkerspc" works away from home too).
+    // (a Tailscale machine name works away from home too).
     if (atHome && (current == nil || ExfilIsHomeIPv4(current) || ExfilIsTailscale(current))) {
         NSString* ts = nil;
         id v4 = info[@"tailscale_ipv4"], v6 = info[@"tailscale_ipv6"];

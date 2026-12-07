@@ -33,6 +33,11 @@ FOUNDATION_EXPORT NSString* ExfilBindingLabel(NSDictionary* _Nullable binding);
 + (NSInteger) deadzoneIndex;         // 0 small, 1 medium, 2 large
 + (void) setDeadzoneIndex:(NSInteger)value;
 
+/// What every control does, for the controller map. mode 0: combat, 1: holding View, 2: inventory.
+/// Each entry: id (RT LT RB LB A B X Y L3 R3 LS RS UP DOWN LEFT RIGHT VIEW MENU),
+/// action (what it does in the game, may be empty) and key (what the PC gets).
++ (NSArray<NSDictionary<NSString*, NSString*>*>*) buttonMapForMode:(NSInteger)mode;
+
 + (instancetype) shared;
 
 /// The controller's whole state, in Moonlight's units (sticks ±32767, up is +; triggers 0-255)
