@@ -2663,6 +2663,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     CGFloat _exfilTrayLiveHeight;
     NSLayoutConstraint *_exfilGrabberCenterX;  // the show button moves into the tray's top bar upright
     BOOL _exfilTraySnapped;                    // the bar being dragged sits at the fitted height
+    BOOL _exfilTrayOnlyChange;                 // the pending resize check comes from the tray's bar alone
     NSString* _exfilRestartText;
     BOOL _exfilResumeOnRestart;
     UIButton* _exfilOutputButton;
@@ -3568,11 +3569,11 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [me layoutExfilTray];
         // Only a change to the picture's own shape needs the PC to resize;
         // otherwise the picture just moves or scales into its new space
-        CGSize want = [me exfilWantedStreamSize];
-        if ((int)want.width != me.streamConfig.width || (int)want.height != me.streamConfig.height) {
+        if ([me exfilTrayCoversPicture]) {
             [me showExfilToast:@"RESIZING STREAM"];
         }
         [me scheduleResizeCheck];
+        me->_exfilTrayOnlyChange = YES;
     };
     [self.view addSubview:_exfilTray];
 
@@ -4779,6 +4780,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
 - (void)scheduleResizeCheck {
     // Wait for the fold or rotation to settle before reconnecting
+    _exfilTrayOnlyChange = NO;
     [_resizeTimer invalidate];
     _resizeTimer = [NSTimer scheduledTimerWithTimeInterval:0.8
                                                     target:self
@@ -4789,6 +4791,8 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
 - (void)resizeTimerFired:(NSTimer*)timer {
     _resizeTimer = nil;
+    BOOL trayOnly = _exfilTrayOnlyChange;
+    _exfilTrayOnlyChange = NO;
     UIWindow* window = self.view.window;
     if (window == nil) {
         return;
@@ -4796,6 +4800,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     if (_restarting) {
         // Still reconnecting from the last change: look again once that's done
         [self scheduleResizeCheck];
+        _exfilTrayOnlyChange = trayOnly;
         return;
     }
 
@@ -4814,12 +4819,31 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     }
     if (external) return;   // the phone turning or folding doesn't change the monitor
     CGSize want = [self exfilWantedStreamSize];
+    if (trayOnly && ![self exfilTrayCoversPicture]) {
+        // Only the buttons/trackpad changed size and the picture still fits
+        // above them: keep the stream going and just move the picture
+        [self exfilRefitPicture];
+        return;
+    }
     if ((int)want.width == self.streamConfig.width && (int)want.height == self.streamConfig.height) {
         // Same picture from the PC: just fit it to its new space, no reconnect
         [self exfilRefitPicture];
         return;
     }
     [self restartStreamWithSize:want];
+}
+
+/// After the tray's bar moved: does the tray now cover part of the PC's current
+/// picture (at full width)? If not, the stream never needs to restart.
+- (BOOL) exfilTrayCoversPicture {
+    CGSize want = [self exfilWantedStreamSize];
+    if ((int)want.width == self.streamConfig.width && (int)want.height == self.streamConfig.height) return NO;
+    UIWindow* window = self.view.window;
+    if (window == nil || _exfilOnExternal || self.streamConfig.width <= 0 || self.streamConfig.height <= 0) return NO;
+    CGSize area = [Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom];
+    // The current picture across the full width: does it still fit above the tray?
+    CGFloat h = area.width * self.streamConfig.height / self.streamConfig.width;
+    return h > area.height + 1;
 }
 
 /// The size the PC's picture should be for the screen as it is now
