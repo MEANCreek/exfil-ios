@@ -20,6 +20,11 @@
 extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
                               int write_seq_header);
 
+// Exfil: bumped each time a video thread starts. A thread from an earlier
+// stream that outlived its stop (it only gets a second to finish) sees a
+// newer number and quits instead of taking the new stream's frames.
+static volatile int64_t exfilVideoThreadGeneration;
+
 @implementation VideoDecoderRenderer {
     StreamView* _view;
     id<ConnectionCallbacks> _callbacks;
@@ -113,7 +118,8 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     if (!framePacing) {
         _videoThreadStop = NO;
         _videoThreadDone = dispatch_semaphore_create(0);
-        _videoThread = [[NSThread alloc] initWithTarget:self selector:@selector(videoThreadMain) object:nil];
+        NSNumber* generation = @(__atomic_add_fetch(&exfilVideoThreadGeneration, 1, __ATOMIC_SEQ_CST));
+        _videoThread = [[NSThread alloc] initWithTarget:self selector:@selector(videoThreadMain:) object:generation];
         _videoThread.name = @"Exfil video";
         _videoThread.qualityOfService = NSQualityOfServiceUserInteractive;
         [_videoThread start];
@@ -148,10 +154,11 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
 // TODO: Refactor this
 int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
 
-- (void)videoThreadMain
+- (void)videoThreadMain:(NSNumber*)generation
 {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-    while (!_videoThreadStop) {
+    const int64_t mine = generation.longLongValue;
+    while (!_videoThreadStop && __atomic_load_n(&exfilVideoThreadGeneration, __ATOMIC_SEQ_CST) == mine) {
         VIDEO_FRAME_HANDLE handle;
         PDECODE_UNIT du;
         if (LiWaitForNextVideoFrame(&handle, &du)) {
@@ -564,8 +571,12 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
             formatDesc = [self createAV1FormatDescriptionForIDRFrame:fullFrameData];
         }
         else {
-            // Unsupported codec!
-            abort();
+            // No codec yet: a frame reached this renderer before the stream
+            // set it up (e.g. a stream starting right after another ended).
+            // Skip it and ask for a fresh keyframe instead of crashing.
+            Log(LOG_E, @"Frame arrived before the video format was set (%d); waiting for the next IDR", videoFormat);
+            free(data);
+            return DR_NEED_IDR;
         }
     }
     
