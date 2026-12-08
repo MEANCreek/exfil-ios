@@ -4110,12 +4110,26 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     return window.safeAreaInsets.bottom;
 }
 
-/// Where the stream picture goes: the whole screen, or the part above the tray
+/// Where the stream picture goes: the whole screen, or, upright with the tray,
+/// the picture itself sitting right on top of the tray's resize bar so the two
+/// slide up and down together (it follows the bar live while it's dragged)
 - (CGRect) exfilStreamRect {
     CGSize size = self.view.bounds.size;
     if (_exfilOnExternal) return (CGRect){CGPointZero, size};
-    CGSize area = [Utils exfilStreamAreaForWindowSize:size safeBottom:[self exfilSafeBottom]];
-    return CGRectMake(0, 0, area.width, area.height);
+    CGFloat safeBottom = [self exfilSafeBottom];
+    if (![self exfilTrayShownForSize:size]) {
+        CGSize area = [Utils exfilStreamAreaForWindowSize:size safeBottom:safeBottom];
+        return CGRectMake(0, 0, area.width, area.height);
+    }
+    CGFloat tray = _exfilTrayLiveHeight > 0 ? _exfilTrayLiveHeight
+        : [Utils exfilPortraitTrayHeightForWindowSize:size safeBottom:safeBottom];
+    CGFloat areaH = MAX(1, size.height - tray - safeBottom);
+    CGFloat aspect = (self.streamConfig.width > 0 && self.streamConfig.height > 0)
+        ? (CGFloat)self.streamConfig.width / self.streamConfig.height : 16.0 / 9.0;
+    CGSize pic = size.width > areaH * aspect
+        ? CGSizeMake(round(areaH * aspect), areaH)
+        : CGSizeMake(size.width, round(size.width / aspect));
+    return CGRectMake(round((size.width - pic.width) / 2), areaH - pic.height, pic.width, pic.height);
 }
 
 - (void) layoutExfilTray {
