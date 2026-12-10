@@ -181,7 +181,7 @@ type Profile struct {
 
 var profiles = []Profile{
 	{"balanced", "Balanced", "Caps the stream at 50 Mbps. Good on home Wi-Fi, 5G and away from home.", 50000, 0},
-	{"mobile", "Mobile data", "Caps the stream at 20 Mbps to save data, and sends twice Apollo's usual repair data so lost packets on weak signal don't freeze the picture.", 20000, 40},
+	{"mobile", "Mobile data", "Caps the stream at 15 Mbps so it stays under what a cell connection can carry without stalling, and sends twice Apollo's usual repair data so lost packets on weak signal don't freeze the picture.", 15000, 40},
 	{"lan", "No cap", "The phone's own bitrate setting decides. Best picture on strong Wi-Fi.", 0, 0},
 }
 
@@ -194,14 +194,27 @@ func profileByID(id string) Profile {
 	return profiles[0]
 }
 
+// pingTimeoutMs is how long Apollo waits without hearing from the phone before
+// ending the stream (Apollo's default is 10000). Cellular hand-offs and Tailscale
+// path changes can go quiet for several seconds; 20 s rides those out instead of
+// dropping the session.
+const pingTimeoutMs = 20000
+
 // desiredConf is the set of sunshine.conf keys Exfil PC manages: the stream
-// profile's caps, and the lowest-latency encoder settings for the card Apollo
-// encodes on. Names and values were checked against Apollo's src/config.cpp
-// and docs/configuration.md (master, Dec 2026); an empty value removes the
-// key so Apollo's default applies.
+// profile's caps, the ping timeout, and the lowest-latency encoder settings for
+// the card Apollo encodes on.
+//
+// There is no host-side minimum-FEC-packets key: Apollo takes it from the
+// phone's RTSP request (x-nv-vqos[0].fec.minRequiredFecPackets), so the
+// Mobile profile can only raise fec_percentage here.
+//
+// Names and values were checked against Apollo's src/config.cpp and
+// docs/configuration.md (master, Dec 2026); an empty value removes the key so
+// Apollo's default applies.
 func desiredConf(p Profile, gpus []GPU) map[string]string {
 	set := map[string]string{
-		"max_bitrate": fmt.Sprint(p.MaxBitrate),
+		"max_bitrate":  fmt.Sprint(p.MaxBitrate),
+		"ping_timeout": fmt.Sprint(pingTimeoutMs),
 	}
 	if p.MaxBitrate == 0 {
 		set["max_bitrate"] = "" // remove the key: Apollo's default is no cap

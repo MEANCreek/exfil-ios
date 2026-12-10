@@ -34,6 +34,8 @@ var mock = struct {
 	root            string
 	services        map[string]*ServiceInfo
 	firewall        bool
+	firewallBlock   bool // a "sunshine.exe" Block rule, as Windows makes when its prompt is cancelled
+	tsRelayed       bool // the phone reaches the PC through a DERP relay
 	sleepMin        int
 	tsInstalled     bool
 	tsState         string
@@ -46,6 +48,7 @@ var mock = struct {
 	gameMode        bool
 	power           string
 	speedRule       bool
+	adapterEEE      bool
 }{services: map[string]*ServiceInfo{}, sleepMin: 30, tsState: "NeedsLogin", regCount: 7, gameMode: true, power: powerBalanced}
 
 func init() {
@@ -72,6 +75,11 @@ func init() {
 		_ = os.WriteFile(settingsPath(), b, 0o600)
 		mock.clients = []ApolloClient{{Name: "iPhone Duo", UUID: "c1", Connected: true, Perm: apolloPermAll}}
 	}
+	// EXFIL_MOCK_FWBLOCK=1 adds Windows' "sunshine.exe" Block rules; EXFIL_MOCK_RELAY=1
+	// makes the phone's Tailscale traffic go through a DERP relay.
+	mock.firewallBlock = os.Getenv("EXFIL_MOCK_FWBLOCK") != ""
+	mock.tsRelayed = os.Getenv("EXFIL_MOCK_RELAY") != ""
+	mock.adapterEEE = os.Getenv("EXFIL_MOCK") != "ready"
 }
 
 func mockDelay(d time.Duration) { time.Sleep(d) }
@@ -142,8 +150,14 @@ func sysRun(exe string, args ...string) (string, error) {
 	case strings.HasSuffix(base, "tailscale.exe"):
 		mock.Lock()
 		defer mock.Unlock()
+		phone := map[string]any{"HostName": "iPhone", "DNSName": "iphone-duo.tail1234.ts.net.", "OS": "iOS",
+			"Relay": "nyc", "Online": true, "Active": true, "CurAddr": "203.0.113.9:41641"}
+		if mock.tsRelayed {
+			phone["CurAddr"] = ""
+		}
 		st := map[string]any{"BackendState": mock.tsState, "Self": map[string]any{
-			"HostName": "GAMING-PC", "DNSName": "gaming-pc.tail1234.ts.net.", "TailscaleIPs": []string{"100.101.42.7", "fd7a:115c:a1e0::1"}}}
+			"HostName": "GAMING-PC", "DNSName": "gaming-pc.tail1234.ts.net.", "TailscaleIPs": []string{"100.101.42.7", "fd7a:115c:a1e0::1"}},
+			"Peer": map[string]any{"nodekey:abc": phone}}
 		b, _ := json.Marshal(st)
 		return string(b), nil
 	case base == "sunshine.exe":
@@ -162,7 +176,12 @@ func sysRun(exe string, args ...string) (string, error) {
 
 func sysPowerShell(script string) (string, error) { return "", nil }
 
-func sysFirewallRules(name string) ([]FirewallRule, error) {
+func mockRule(name, id, action, proto, program string) FirewallRule {
+	return FirewallRule{Name: name, ID: id, Enabled: true, Inbound: true, Allow: action == "Allow",
+		Action: action, Protocol: proto, Program: program}
+}
+
+func sysFirewallRules(name, program string) ([]FirewallRule, error) {
 	mockDelay(200 * time.Millisecond)
 	mock.Lock()
 	defer mock.Unlock()
@@ -170,12 +189,31 @@ func sysFirewallRules(name string) ([]FirewallRule, error) {
 		if !mock.speedRule {
 			return nil, nil
 		}
-		return []FirewallRule{{name, true, true, true, "Any"}, {name, true, true, true, "Any"}}, nil
+		return []FirewallRule{mockRule(name, "{s1}", "Allow", "TCP", "Any"), mockRule(name, "{s2}", "Allow", "TCP", "Any")}, nil
 	}
-	if !mock.firewall {
-		return nil, nil
+	var out []FirewallRule
+	if mock.firewall {
+		out = append(out, mockRule("Apollo", "{a1}", "Allow", "TCP", apolloExe()), mockRule("Apollo", "{a2}", "Allow", "UDP", apolloExe()))
 	}
-	return []FirewallRule{{"Apollo", true, true, true, apolloExe()}, {"Apollo", true, true, true, apolloExe()}}, nil
+	if mock.firewallBlock && program != "" {
+		out = append(out, mockRule("sunshine.exe", "TCP Query User{b1}", "Block", "TCP", program),
+			mockRule("sunshine.exe", "UDP Query User{b2}", "Block", "UDP", program))
+	}
+	return out, nil
+}
+
+func sysRemoveFirewallRules(ids []string) error {
+	mockDelay(300 * time.Millisecond)
+	mock.Lock()
+	defer mock.Unlock()
+	for _, id := range ids {
+		if strings.Contains(id, "Query User") {
+			mock.firewallBlock = false
+		} else {
+			mock.firewall = false
+		}
+	}
+	return nil
 }
 
 func sysAddFirewallRules(name, program string) error {
@@ -388,6 +426,24 @@ func sysReplaceSelfAndRestart(newExe string) error {
 }
 
 func sysCleanupOldExe() {}
+
+func sysAdapterPower() (AdapterPower, error) {
+	mock.Lock()
+	defer mock.Unlock()
+	ap := AdapterPower{Name: "Ethernet", Desc: "Realtek PCIe 2.5GbE Family Controller (pretend)", WifiPowerSave: -1}
+	if mock.adapterEEE {
+		ap.EEE = []AdapterProperty{{"*EEE", "Energy-Efficient Ethernet"}, {"EnableGreenEthernet", "Green Ethernet"}}
+	}
+	return ap, nil
+}
+
+func sysFixAdapterPower(AdapterPower) error {
+	mockDelay(800 * time.Millisecond)
+	mock.Lock()
+	mock.adapterEEE = false
+	mock.Unlock()
+	return nil
+}
 
 func sysHAGS() (bool, error) {
 	mock.Lock()

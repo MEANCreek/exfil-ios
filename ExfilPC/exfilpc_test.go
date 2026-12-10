@@ -31,10 +31,10 @@ func TestMergeConfRemovesEmpty(t *testing.T) {
 func TestTuningDiff(t *testing.T) {
 	gpus := []GPU{{Name: "NVIDIA GeForce RTX 4070", Vendor: "nvidia"}}
 	want := desiredConf(profileByID("balanced"), gpus)
-	if d := tuningDiff(map[string]string{}, want); len(d) != 7 {
-		t.Fatalf("fresh conf should need max_bitrate and 6 NVENC keys, got %v", d)
+	if d := tuningDiff(map[string]string{}, want); len(d) != 8 {
+		t.Fatalf("fresh conf should need max_bitrate, ping_timeout and 6 NVENC keys, got %v", d)
 	}
-	applied := map[string]string{"max_bitrate": "50000"}
+	applied := map[string]string{"max_bitrate": "50000", "ping_timeout": "20000"}
 	for k, v := range encoderConf["nvidia"] {
 		applied[k] = v
 	}
@@ -51,10 +51,10 @@ func TestTuningDiff(t *testing.T) {
 		t.Fatalf("hevc off should be flagged, got %v", d)
 	}
 	lan := desiredConf(profileByID("lan"), nil)
-	if d := tuningDiff(map[string]string{}, lan); len(d) != 0 {
-		t.Fatalf("no-cap on a default conf should match, got %v", d)
+	if d := tuningDiff(map[string]string{}, lan); len(d) != 1 || d[0] != "ping_timeout" {
+		t.Fatalf("no-cap on a default conf should only need ping_timeout, got %v", d)
 	}
-	if d := tuningDiff(map[string]string{"fec_percentage": "40"}, lan); len(d) != 1 || d[0] != "fec_percentage" {
+	if d := tuningDiff(map[string]string{"fec_percentage": "40", "ping_timeout": "20000"}, lan); len(d) != 1 || d[0] != "fec_percentage" {
 		t.Fatalf("no-cap should put repair data back to Apollo's default, got %v", d)
 	}
 }

@@ -197,17 +197,47 @@ func sysFileExists(path string) bool {
 	return err == nil
 }
 
-func sysFirewallRules(displayName string) ([]FirewallRule, error) {
-	out, err := sysPowerShell(fmt.Sprintf(`ConvertTo-Json -Compress -InputObject @(Get-NetFirewallRule -DisplayName '%s' -ErrorAction SilentlyContinue | ForEach-Object {
+// sysFirewallRules returns the rules with this display name, plus (when
+// program is set) every rule tied to that program under any name, such as the
+// "sunshine.exe" Block rules Windows creates when someone answers its
+// "allow access?" prompt with Cancel.
+func sysFirewallRules(displayName, program string) ([]FirewallRule, error) {
+	out, err := sysPowerShell(fmt.Sprintf(`$name = '%s'; $prog = '%s'
+$rules = @()
+if ($name) { $rules += @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue) }
+if ($prog) {
+  $rules += @(Get-NetFirewallApplicationFilter -All | Where-Object {
+    [Environment]::ExpandEnvironmentVariables([string]$_.Program) -ieq $prog } | Get-NetFirewallRule -ErrorAction SilentlyContinue)
+}
+ConvertTo-Json -Compress -InputObject @($rules | Sort-Object -Property Name -Unique | ForEach-Object {
   $f = $_ | Get-NetFirewallApplicationFilter
-  [pscustomobject]@{ Name=[string]$_.DisplayName; Enabled=([string]$_.Enabled -eq 'True');
-    Inbound=([string]$_.Direction -eq 'Inbound'); Allow=([string]$_.Action -eq 'Allow'); Program=[string]$f.Program } })`, psQuote(displayName)))
+  $pf = $_ | Get-NetFirewallPortFilter
+  [pscustomobject]@{ Name=[string]$_.DisplayName; ID=[string]$_.Name; Enabled=([string]$_.Enabled -eq 'True');
+    Inbound=([string]$_.Direction -eq 'Inbound'); Allow=([string]$_.Action -eq 'Allow'); Action=[string]$_.Action;
+    Protocol=[string]$pf.Protocol; Program=[Environment]::ExpandEnvironmentVariables([string]$f.Program) } })`,
+		psQuote(displayName), psQuote(program)))
 	if err != nil {
 		return nil, err
 	}
 	var rules []FirewallRule
 	err = json.Unmarshal([]byte(strings.TrimSpace(out)), &rules)
 	return rules, err
+}
+
+// sysRemoveFirewallRules deletes rules by their unique name (FirewallRule.ID).
+func sysRemoveFirewallRules(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	q := make([]string, len(ids))
+	for i, id := range ids {
+		q[i] = "'" + psQuote(id) + "'"
+	}
+	out, err := sysPowerShell("Remove-NetFirewallRule -Name " + strings.Join(q, ",") + " -ErrorAction Stop")
+	if err != nil {
+		return fmt.Errorf("couldn't remove firewall rules: %v %s", err, strings.TrimSpace(out))
+	}
+	return nil
 }
 
 func sysAddFirewallRules(name, program string) error {
@@ -558,6 +588,75 @@ func sysSetPowerScheme(guid string) error {
 	}
 	if out, err := sysRun("powercfg", "/setactive", m[1]); err != nil {
 		return fmt.Errorf("powercfg: %v %s", err, strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// eeeKeywords are adapter properties that make Ethernet nap between packets
+// (IEEE 802.3az and vendor "green" modes). A value of 0 turns each of them off.
+var eeeKeywords = []string{"*EEE", "EEE", "EEELinkAdvertisement", "AdvancedEEE", "EnableGreenEthernet", "GreenEthernet", "*GreenEthernet"}
+
+// Power plan: Wireless Adapter Settings > Power Saving Mode.
+const (
+	wifiPowerSub     = "19cbb8fa-5279-450e-9fac-8a3d5fedd0c1"
+	wifiPowerSetting = "12bbebe6-58d6-4636-95bb-3217ef867c1a"
+)
+
+var powerIndexRe = regexp.MustCompile(`:\s*0x([0-9a-fA-F]{8})`)
+
+func sysAdapterPower() (AdapterPower, error) {
+	q := make([]string, len(eeeKeywords))
+	for i, k := range eeeKeywords {
+		q[i] = "'" + psQuote(k) + "'"
+	}
+	out, err := sysPowerShell(`$r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+if (-not $r) { throw 'no network adapter has a default route' }
+$a = Get-NetAdapter -InterfaceIndex $r.ifIndex
+$kw = @(` + strings.Join(q, ",") + `)
+$eee = @(Get-NetAdapterAdvancedProperty -Name $a.Name -AllProperties -ErrorAction SilentlyContinue | Where-Object {
+  $kw -contains $_.RegistryKeyword -and ([string]$_.RegistryValue) -ne '0' } | ForEach-Object {
+  [pscustomobject]@{ Keyword=[string]$_.RegistryKeyword; Name=[string]$_.DisplayName } })
+ConvertTo-Json -Compress -Depth 3 -InputObject ([pscustomobject]@{ Name=[string]$a.Name; Desc=[string]$a.InterfaceDescription;
+  Wireless=([string]$a.PhysicalMediaType -match '802\.11' -or [string]$a.NdisPhysicalMedium -eq '9'); EEE=$eee })`)
+	if err != nil {
+		return AdapterPower{WifiPowerSave: -1}, err
+	}
+	var ap AdapterPower
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &ap); err != nil {
+		return AdapterPower{WifiPowerSave: -1}, err
+	}
+	ap.WifiPowerSave = -1
+	if ap.Wireless {
+		// Lists the AC index, then the DC index; labels are localized, the hex isn't.
+		if out, err := sysRun("powercfg", "/query", "SCHEME_CURRENT", wifiPowerSub, wifiPowerSetting); err == nil {
+			if m := powerIndexRe.FindStringSubmatch(out); m != nil {
+				if v, err := strconv.ParseInt(m[1], 16, 32); err == nil {
+					ap.WifiPowerSave = int(v)
+				}
+			}
+		}
+	}
+	return ap, nil
+}
+
+// sysFixAdapterPower turns off the given adapter properties (the adapter
+// restarts, dropping the network for a few seconds) and, for Wi-Fi, sets the
+// power plan's wireless power saving to Maximum Performance when plugged in.
+func sysFixAdapterPower(ap AdapterPower) error {
+	for _, p := range ap.EEE {
+		out, err := sysPowerShell(fmt.Sprintf(`Set-NetAdapterAdvancedProperty -Name '%s' -RegistryKeyword '%s' -RegistryValue 0 -ErrorAction Stop`,
+			psQuote(ap.Name), psQuote(p.Keyword)))
+		if err != nil {
+			return fmt.Errorf("couldn't turn off %s: %v %s", p.Name, err, strings.TrimSpace(out))
+		}
+	}
+	if ap.Wireless && ap.WifiPowerSave > 0 {
+		if out, err := sysRun("powercfg", "/setacvalueindex", "SCHEME_CURRENT", wifiPowerSub, wifiPowerSetting, "0"); err != nil {
+			return fmt.Errorf("powercfg: %v %s", err, strings.TrimSpace(out))
+		}
+		if out, err := sysRun("powercfg", "/setactive", "SCHEME_CURRENT"); err != nil {
+			return fmt.Errorf("powercfg: %v %s", err, strings.TrimSpace(out))
+		}
 	}
 	return nil
 }

@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -34,6 +35,8 @@ type latencyFacts struct {
 	powerName  string
 	powerErr   error
 	speedRules []FirewallRule
+	adapter    AdapterPower
+	adapterErr error
 }
 
 func readLatencyFacts() latencyFacts {
@@ -41,7 +44,8 @@ func readLatencyFacts() latencyFacts {
 	f.hags, f.hagsErr = sysHAGS()
 	f.gameMode, f.gameErr = sysGameMode()
 	f.powerGUID, f.powerName, f.powerErr = sysPowerScheme()
-	f.speedRules, _ = sysFirewallRules(speedTestRuleName)
+	f.speedRules, _ = sysFirewallRules(speedTestRuleName, "")
+	f.adapter, f.adapterErr = sysAdapterPower()
 	return f
 }
 
@@ -119,7 +123,54 @@ func (a *App) latencyChecks(f latencyFacts) []Check {
 		sp.Actions = []Action{{ID: "speedtest.allow", Label: "Allow", Primary: true}}
 	}
 	out = append(out, sp)
+	out = append(out, adapterCheck(f.adapter, f.adapterErr))
 	return out
+}
+
+// adapterSaving lists what the adapter does to save power that costs latency.
+func adapterSaving(ap AdapterPower) []string {
+	var s []string
+	for _, p := range ap.EEE {
+		s = append(s, p.Name)
+	}
+	if ap.Wireless && ap.WifiPowerSave > 0 {
+		s = append(s, "Wi-Fi power saving")
+	}
+	return s
+}
+
+func adapterCheck(ap AdapterPower, err error) Check {
+	c := Check{ID: "adapter", Group: "Network", Title: "Network adapter power saving"}
+	saving := adapterSaving(ap)
+	switch {
+	case err != nil:
+		c.State, c.Summary, c.Detail = "warn", "Couldn't read it", err.Error()
+	case len(saving) == 0:
+		c.State, c.Summary = "ok", "Off on "+ap.Name
+	default:
+		c.State, c.Summary = "warn", strings.Join(saving, ", ")+" on "+ap.Name
+		c.Detail = "Power saving lets the adapter nap between packets, which adds small, uneven delays to every frame (jitter the phone sees as stutter). Turning it off costs a watt or so."
+		if len(ap.EEE) > 0 {
+			c.Detail += " The adapter restarts, so the network drops for a few seconds."
+		}
+		c.Actions = []Action{{ID: "adapter.fix", Label: "Turn off power saving", Primary: true,
+			Confirm: "Turn off power saving on " + ap.Name + "? The network drops for a few seconds while the adapter restarts, which ends any stream."}}
+	}
+	return c
+}
+
+func doAdapterPower(logf func(string, ...any)) error {
+	ap, err := sysAdapterPower()
+	if err != nil {
+		return err
+	}
+	saving := adapterSaving(ap)
+	if len(saving) == 0 {
+		logf("Power saving is already off on %s", ap.Name)
+		return nil
+	}
+	logf("Turning off %s on %s", strings.Join(saving, ", "), ap.Name)
+	return sysFixAdapterPower(ap)
 }
 
 func countEnabledInbound(rules []FirewallRule) int {

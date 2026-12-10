@@ -267,6 +267,8 @@ function render(s) {
   $("tsIP").textContent = s.pc.tailscaleIP || "—";
   $("copyTS").hidden = !s.pc.tailscaleIP;
   $("tsName").textContent = s.pc.tailscaleIP ? (s.pc.tailscaleName ? s.pc.tailscaleName + " · phone needs Tailscale on" : "Phone needs Tailscale on") : s.pc.tailscaleState ? "Tailscale: " + s.pc.tailscaleState : "Not set up";
+  $("tsRelay").hidden = !s.pc.tailscaleRelay;
+  $("tsRelay").textContent = s.pc.tailscaleRelay ? "RELAYED · " + s.pc.tailscaleRelay : "";
 
   renderChecks(s.checks);
   renderDevices(s.devices);

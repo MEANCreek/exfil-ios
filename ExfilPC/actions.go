@@ -120,6 +120,7 @@ func (a *App) runAction(id string) error {
 		"gamemode.on":      {"Turning on Game Mode", doGameMode},
 		"power.high":       {"Changing the power plan", doPowerPlan},
 		"speedtest.allow":  {"Allowing the speed test", doSpeedTestRule},
+		"adapter.fix":      {"Turning off network power saving", doAdapterPower},
 		"self.check":       {"Checking for updates", a.doCheckUpdate},
 	}
 	j, ok := jobs[id]
@@ -270,6 +271,18 @@ func (a *App) doApplyTuning(logf func(string, ...any)) error {
 }
 
 func doFirewall(logf func(string, ...any)) error {
+	rules, err := sysFirewallRules("Apollo", apolloExe())
+	if err != nil {
+		logf("Couldn't read the current rules (%v); adding Apollo's rules anyway", err)
+	}
+	if blocks := countRules(rules, apolloExe()).Blocks; len(blocks) > 0 {
+		logf("Removing rules that block sunshine.exe: %s", ruleNames(blocks))
+	}
+	if ids := firewallFixIDs(rules, "Apollo", apolloExe()); len(ids) > 0 {
+		if err := sysRemoveFirewallRules(ids); err != nil {
+			return err
+		}
+	}
 	logf("Adding inbound rules \"Apollo\" for sunshine.exe (TCP and UDP)")
 	return sysAddFirewallRules("Apollo", apolloExe())
 }
@@ -382,7 +395,7 @@ func (a *App) doSetupAll(logf func(string, ...any)) error {
 	fw := a.firewall
 	sleepMin, sleepErr := a.sleepMin, a.sleepErr
 	a.slowMu.Unlock()
-	if countRules(fw, apolloExe()) < 2 {
+	if !countRules(fw, apolloExe()).ok() {
 		if err := step("Allowing Apollo through the firewall", doFirewall); err != nil {
 			return err
 		}

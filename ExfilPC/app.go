@@ -67,6 +67,7 @@ type PCInfo struct {
 	TailscaleIP    string   `json:"tailscaleIP,omitempty"`
 	TailscaleName  string   `json:"tailscaleName,omitempty"`
 	TailscaleState string   `json:"tailscaleState,omitempty"`
+	TailscaleRelay string   `json:"tailscaleRelay,omitempty"` // set when a device's traffic goes through a DERP relay
 	GPU            string   `json:"gpu,omitempty"`
 }
 
@@ -167,7 +168,7 @@ func (a *App) poke(slow bool) {
 
 func (a *App) refreshSlow() {
 	gpus, gerr := sysGPUs()
-	fw, ferr := sysFirewallRules("Apollo")
+	fw, ferr := sysFirewallRules("Apollo", apolloExe())
 	vd := sysDevicePresent("SudoVDA") || sysDevicePresent("SudoMaker")
 	sm, serr := sysSleepTimeoutAC()
 	lat := readLatencyFacts()
@@ -390,15 +391,24 @@ func (a *App) refresh() {
 	fwc := Check{ID: "firewall", Group: "Network", Title: "Windows Firewall"}
 	if !installed {
 		fwc.State, fwc.Summary = "wait", "Install Apollo first"
-	} else if n := countRules(fw, apolloExe()); n >= 2 {
-		fwc.State, fwc.Summary = "ok", "Apollo is allowed in"
+	} else if v := countRules(fw, apolloExe()); v.ok() {
+		fwc.State, fwc.Summary = "ok", "Apollo is allowed in (TCP and UDP)"
+	} else if len(v.Blocks) > 0 {
+		fwc.State, fwc.Summary = "fail", fmt.Sprintf("Apollo is blocked by %d firewall rule%s", len(v.Blocks), plural(len(v.Blocks)))
+		fwc.Detail = "A Block rule wins over Allow, so the phone can find the PC but can't connect (often from pressing Cancel on Windows' \"allow access?\" prompt). Blocking rules: " +
+			ruleNames(v.Blocks) + ". The fix removes them and adds Apollo's two Allow rules again."
+		fwc.Actions = []Action{{ID: "firewall.add", Label: "Remove block and allow Apollo", Primary: true}}
 	} else {
 		fwc.State, fwc.Summary = "todo", "Apollo isn't allowed through the firewall"
-		fwc.Detail = "Without this, the phone can find the PC but can't connect. Adds the same two rules Apollo's installer adds."
+		if missing := v.missing(); len(missing) == 1 {
+			fwc.Summary = "Apollo's " + missing[0] + " rule is missing"
+		}
+		fwc.Detail = "Without this, the phone can find the PC but can't connect: video and audio use UDP, pairing and control use TCP. Adds the same two rules Apollo's installer adds."
 		fwc.Actions = []Action{{ID: "firewall.add", Label: "Allow Apollo", Primary: true}}
 	}
 	add(fwc)
 	add(latChecks[3])
+	add(latChecks[4]) // network adapter power saving
 
 	// 9. Tailscale
 	add(a.tailscaleCheck(&st.PC))
@@ -574,14 +584,77 @@ func mainGPU(gpus []GPU) *GPU {
 	return best
 }
 
-func countRules(rules []FirewallRule, program string) int {
-	n := 0
+// fwVerdict is what the firewall says about Apollo's program.
+type fwVerdict struct {
+	AllowTCP bool           // an enabled inbound Allow rule covers TCP
+	AllowUDP bool           // … and UDP
+	Blocks   []FirewallRule // enabled inbound Block rules for the program (Block beats Allow)
+}
+
+func (v fwVerdict) ok() bool { return v.AllowTCP && v.AllowUDP && len(v.Blocks) == 0 }
+
+func (v fwVerdict) missing() []string {
+	var m []string
+	if !v.AllowTCP {
+		m = append(m, "TCP")
+	}
+	if !v.AllowUDP {
+		m = append(m, "UDP")
+	}
+	return m
+}
+
+// countRules sorts the enabled inbound rules for program into allows by
+// protocol and blocks.
+func countRules(rules []FirewallRule, program string) fwVerdict {
+	var v fwVerdict
 	for _, r := range rules {
-		if r.Enabled && r.Inbound && r.Allow && strings.EqualFold(filepath.Clean(r.Program), filepath.Clean(program)) {
-			n++
+		if !r.Enabled || !r.Inbound || !strings.EqualFold(filepath.Clean(r.Program), filepath.Clean(program)) {
+			continue
+		}
+		if strings.EqualFold(r.Action, "Block") || (r.Action == "" && !r.Allow) {
+			v.Blocks = append(v.Blocks, r)
+			continue
+		}
+		switch strings.ToUpper(r.Protocol) {
+		case "TCP":
+			v.AllowTCP = true
+		case "UDP":
+			v.AllowUDP = true
+		case "ANY", "":
+			v.AllowTCP, v.AllowUDP = true, true
 		}
 	}
-	return n
+	return v
+}
+
+// firewallFixIDs lists the rules the fix deletes before adding Apollo's two
+// Allow rules: every inbound Block rule for program, and the existing rules
+// named name for it (so the re-added pair doesn't pile up duplicates).
+func firewallFixIDs(rules []FirewallRule, name, program string) []string {
+	var ids []string
+	for _, r := range rules {
+		if r.ID == "" || !strings.EqualFold(filepath.Clean(r.Program), filepath.Clean(program)) {
+			continue
+		}
+		block := r.Inbound && (strings.EqualFold(r.Action, "Block") || (r.Action == "" && !r.Allow))
+		if block || strings.EqualFold(r.Name, name) {
+			ids = append(ids, r.ID)
+		}
+	}
+	return ids
+}
+
+func ruleNames(rules []FirewallRule) string {
+	names := make([]string, 0, len(rules))
+	for _, r := range rules {
+		n := "\"" + r.Name + "\""
+		if r.Protocol != "" && r.Protocol != "Any" {
+			n += " (" + r.Protocol + ")"
+		}
+		names = append(names, n)
+	}
+	return strings.Join(names, ", ")
 }
 
 func gpuVendor(name string) string {
@@ -658,6 +731,12 @@ func (a *App) tailscaleCheck(pc *PCInfo) Check {
 			c.Summary += " · " + pc.TailscaleName
 		}
 		c.Detail = "Away from home, add this PC in Exfil by this address. Your phone needs Tailscale on and signed in to the same account."
+		if w := relayWarning(st.relayedPeers()); w != "" {
+			c.State = "warn"
+			c.Summary += " · relayed"
+			c.Detail = w + " " + c.Detail
+			pc.TailscaleRelay = w
+		}
 	case "NeedsLogin", "NeedsMachineAuth":
 		c.State, c.Summary = "warn", "Not signed in"
 		c.Actions = []Action{{ID: "ts.login", Label: "Sign in", Primary: true}}
@@ -666,6 +745,22 @@ func (a *App) tailscaleCheck(pc *PCInfo) Check {
 		c.Actions = []Action{{ID: "ts.login", Label: "Turn on", Primary: true}}
 	}
 	return c
+}
+
+// relayWarning explains a DERP-relayed connection, or returns "" when none is.
+func relayWarning(peers []tsPeer) string {
+	if len(peers) == 0 {
+		return ""
+	}
+	p := peers[0]
+	who := p.Name()
+	if len(peers) > 1 {
+		who = fmt.Sprintf("%s and %d other device%s", who, len(peers)-1, plural(len(peers)-1))
+	}
+	return "Traffic with " + who + " is going through Tailscale's relay in " + derpRegionName(p.Relay) +
+		" instead of straight to this PC, which adds lag and caps the speed. Usually the router is blocking UDP:" +
+		" turn on UPnP or NAT-PMP on the router, or forward UDP port 41641 to this PC, and check no firewall blocks outgoing UDP." +
+		" Some mobile networks always relay; try Wi-Fi to compare."
 }
 
 func displayCheck(clients []ApolloClient, loginOK bool, regCount int) Check {

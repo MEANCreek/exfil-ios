@@ -6,12 +6,12 @@ One program for the gaming PC. It takes a fresh Windows PC to "ready to stream t
 |---|---|
 | Installs **Apollo**, the streaming host | Downloads the latest `Apollo-x.y.z.exe` from Apollo's GitHub releases and runs it silently (`/S`). Apollo's installer also adds its SudoVDA virtual display driver, firewall rules and the `ApolloService` service. If Sunshine is installed, Exfil PC turns it off, because the two use the same ports. |
 | Creates Apollo's login and remembers it | Makes the user `exfil` with a random password, saved encrypted with Windows DPAPI in `%ProgramData%\Exfil PC\settings.json`. Or type an existing login, or reset a forgotten one (`sunshine.exe --creds`). |
-| Applies Exfil settings | Writes `max_bitrate` (by stream profile) and, on NVIDIA, `nvenc_preset = 1` into `C:\Program Files\Apollo\config\sunshine.conf`, keeps every other line, backs up the old file, and turns HEVC back on if it was off. Profiles: **Balanced** (50 Mbps cap), **Mobile data** (20 Mbps), **No cap**. |
+| Applies Exfil settings | Writes these keys into `C:\Program Files\Apollo\config\sunshine.conf`, keeps every other line, backs up the old file, and turns HEVC back on if it was off (removes `hevc_mode = 1`): `max_bitrate` by stream profile (removed for No cap), `fec_percentage` (40 on Mobile data, otherwise removed so Apollo's default 20 applies), `ping_timeout = 20000` on every profile (Apollo's default is 10000; cellular hand-offs can go quiet for longer), `system_tray = disabled`, plus the encoder keys below. Profiles: **Balanced** (50 Mbps cap), **Mobile data** (15 Mbps, double repair data), **No cap**. There is no host-side minimum-FEC-packets key: Apollo takes `minRequiredFecPackets` from the phone's RTSP request. |
 | Tunes for the lowest latency | Writes the fastest encoder settings for the card Apollo encodes on (checked against Apollo's `src/config.cpp` and docs). NVIDIA: `nvenc_preset = 1`, `nvenc_twopass = disabled`, `nvenc_spatial_aq = disabled`, `nvenc_vbv_increase = 0`, `nvenc_realtime_hags = enabled`, `nvenc_latency_over_power = enabled`. AMD: `amd_usage = ultralowlatency`, `amd_quality = speed`, `amd_preanalysis = disabled`, `amd_vbaq = disabled` (`amd_rc` stays at Apollo's default `vbr_latency`, which its docs recommend). Intel: `qsv_preset = veryfast`. Checks Windows' hardware-accelerated GPU scheduling, Game Mode and power plan, each with a fix button. |
 | Speed test for the phone | Plain HTTP on TCP 47920, all interfaces, while Exfil PC runs: `GET /exfil/speedtest/ping` → 204; `GET /exfil/speedtest/download?bytes=N` → N random bytes (capped at 64 MB; 429 when 4 are running). Firewall rule "Exfil PC speed test" allows it from the local subnet (private networks) and Tailscale addresses. |
 | Pairs the phone | You type the 4-digit PIN Exfil shows into the app (Apollo's `/api/pin`). Lists paired devices, shows which one is streaming, removes them. |
-| Sets up **Tailscale** | Installs the latest MSI from pkgs.tailscale.com (`TS_UNATTENDEDMODE=always`), runs `tailscale up --unattended`, opens the sign-in page, and shows the PC's `100.x` address with a Copy button. |
-| Checks the PC | Graphics card and driver age, the Apollo service, virtual display driver, Windows Firewall rules for `sunshine.exe`, and whether the PC goes to sleep when plugged in (a sleeping PC can't be reached). Each problem has a button that fixes it. |
+| Sets up **Tailscale** | Installs the latest MSI from pkgs.tailscale.com (`TS_UNATTENDEDMODE=always`), runs `tailscale up --unattended`, opens the sign-in page, and shows the PC's `100.x` address with a Copy button. Warns (in its row and under the address) when a device that is sending traffic has no direct address (`CurAddr` empty in `tailscale status --json`), which means it goes through a DERP relay: it names the relay region and suggests UPnP/NAT-PMP or forwarding UDP 41641 on the router. |
+| Checks the PC | Graphics card and driver age, the Apollo service, virtual display driver, Windows Firewall rules for `sunshine.exe` (needs an inbound Allow rule for TCP and for UDP, and no inbound Block rule under any name, such as the ones Windows adds when its "allow access?" prompt is cancelled; the fix deletes the blocks and re-adds Apollo's two rules), Energy-Efficient Ethernet or Wi-Fi power saving on the adapter with the default route, and whether the PC goes to sleep when plugged in (a sleeping PC can't be reached). Each problem has a button that fixes it. |
 | Repairs the 4:3 / stretched picture | Apollo's FAQ fix: stops Apollo, backs up `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Configuration`, `Connectivity` and `ScaleFactors` to `.reg` files in `%ProgramData%\Exfil PC\backups`, clears their subkeys, starts Apollo again. It also finds and removes per-device "Display Mode Override" sizes that aren't 16:9. |
 | Shows the status | "READY TO STREAM" / "SETUP NEEDED" / "STREAMING", the home and Tailscale addresses, and while a phone plays: device, app, upload Mbps, GPU encoder load, time. |
 
@@ -69,7 +69,7 @@ On macOS the app runs against a **pretend PC** (`sys_mock.go`) so the UI and eve
 go run . -browser
 ```
 
-`EXFIL_MOCK=ready go run . -browser` starts with everything set up and a phone streaming. PIN `0000` is refused, any other PIN pairs a pretend phone with a 4:3 override to try the repair on.
+`EXFIL_MOCK=ready go run . -browser` starts with everything set up and a phone streaming. Add `EXFIL_MOCK_FWBLOCK=1` for Windows' `sunshine.exe` Block rules, or `EXFIL_MOCK_RELAY=1` for a phone relayed through DERP. PIN `0000` is refused, any other PIN pairs a pretend phone with a 4:3 override to try the repair on.
 
 ## How it's built
 
@@ -92,6 +92,6 @@ go run . -browser
 | What | Tested? |
 |---|---|
 | Builds for Windows x64 (cross-compiled on macOS), `go vet` for Windows | Yes |
-| Unit tests: `sunshine.conf` merge, settings diff, 16:9 detection, Tailscale JSON, GPU vendor, Apollo asset name | Yes, on macOS |
+| Unit tests: `sunshine.conf` merge, settings diff, stream profiles (`ping_timeout`, Mobile caps), 16:9 detection, Tailscale JSON and relay detection, firewall allow/block rules, adapter power check, GPU vendor, Apollo asset name | Yes, on macOS |
 | Whole UI and setup flow against the pretend PC (fresh install → Set up this PC → pair → unfix override → 4:3 repair) | Yes, in a browser on macOS |
 | Anything on real Windows: WebView2 window, Apollo/Tailscale installs, firewall, registry, services, Apollo's API | **No** |

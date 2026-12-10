@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
@@ -34,6 +35,76 @@ type tsStatus struct {
 	CurrentTailnet *struct {
 		Name string `json:"Name"`
 	} `json:"CurrentTailnet"`
+	// Peer is keyed by node public key.
+	Peer map[string]tsPeer `json:"Peer"`
+}
+
+// tsPeer is one other device on the tailnet, as `tailscale status --json` shows it.
+type tsPeer struct {
+	HostName string `json:"HostName"`
+	DNSName  string `json:"DNSName"`
+	OS       string `json:"OS"`
+	// CurAddr is the ip:port of the direct path; empty while traffic goes through
+	// a relay.
+	CurAddr string `json:"CurAddr"`
+	// Relay is the DERP region code (e.g. "nyc") the peer is homed on. With an
+	// empty CurAddr, traffic is relayed through it.
+	Relay string `json:"Relay"`
+	// PeerRelay is set when traffic goes through a Tailscale peer relay (one of
+	// the user's own devices) rather than DERP; that is a UDP path, not the slow
+	// HTTPS fallback.
+	PeerRelay string `json:"PeerRelay"`
+	Active    bool   `json:"Active"`
+	Online    bool   `json:"Online"`
+}
+
+// Name is the peer's MagicDNS short name, or its host name.
+func (p tsPeer) Name() string {
+	n := strings.TrimSuffix(p.DNSName, ".")
+	if i := strings.IndexByte(n, '.'); i > 0 {
+		return n[:i]
+	}
+	if p.HostName != "" {
+		return p.HostName
+	}
+	return "a device"
+}
+
+// relayedPeers lists peers whose traffic right now goes through a DERP relay:
+// active (sending traffic) with no direct address. Idle peers are skipped even
+// when online, because Tailscale only finds a direct path once traffic flows,
+// so an idle peer always has an empty CurAddr.
+func (s *tsStatus) relayedPeers() []tsPeer {
+	var out []tsPeer
+	for _, p := range s.Peer {
+		if p.Active && p.CurAddr == "" && p.PeerRelay == "" {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
+	return out
+}
+
+// derpRegions names Tailscale's DERP regions by code (tailscale netcheck lists them).
+var derpRegions = map[string]string{
+	"nyc": "New York", "sfo": "San Francisco", "sea": "Seattle", "ord": "Chicago",
+	"dfw": "Dallas", "den": "Denver", "lax": "Los Angeles", "mia": "Miami",
+	"tor": "Toronto", "hnl": "Honolulu", "iad": "Ashburn", "atl": "Atlanta",
+	"fra": "Frankfurt", "par": "Paris", "lhr": "London", "ams": "Amsterdam",
+	"mad": "Madrid", "waw": "Warsaw", "sin": "Singapore", "tok": "Tokyo",
+	"hkg": "Hong Kong", "syd": "Sydney", "blr": "Bangalore", "sao": "São Paulo",
+	"jnb": "Johannesburg", "dbi": "Dubai", "nai": "Nairobi",
+}
+
+// derpRegionName turns "nyc" into "New York (nyc)"; unknown codes stay as they are.
+func derpRegionName(code string) string {
+	if code == "" {
+		return "a Tailscale relay"
+	}
+	if n, ok := derpRegions[code]; ok {
+		return n + " (" + code + ")"
+	}
+	return code
 }
 
 func (s *tsStatus) IPv4() string {
