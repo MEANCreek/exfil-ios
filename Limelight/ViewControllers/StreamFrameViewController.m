@@ -114,6 +114,30 @@ static UIImageSymbolConfiguration* ExfilSymbolConfig(CGFloat size) {
 @end
 
 /// A label with room around its text (for the toast capsule)
+/// The connection monitor's label. Its numbers change every second, and each change in
+/// width would re-run the whole stream view's layout (tray, picture fit, touch mode) once a
+/// second, which can drop a frame. It only reports a new size when it must grow, when its
+/// line count changes, or when it would shrink a lot.
+@interface ExfilSteadyLabel : UILabel
+@end
+@implementation ExfilSteadyLabel {
+    CGSize _held;
+}
+- (CGSize) intrinsicContentSize {
+    if (_held.width <= 0) _held = [super intrinsicContentSize];
+    return _held;
+}
+- (void) invalidateIntrinsicContentSize {
+    CGSize s = [super intrinsicContentSize];
+    if (_held.width <= 0 || s.width > _held.width || fabs(s.height - _held.height) > 0.5 || s.width < _held.width - 60) {
+        _held = s;
+        [super invalidateIntrinsicContentSize];
+    } else {
+        [self setNeedsDisplay];
+    }
+}
+@end
+
 @interface ExfilPaddedLabel : UILabel
 @end
 @implementation ExfilPaddedLabel
@@ -2617,6 +2641,8 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     BOOL _restarting;
     BOOL _exfilAwaitingPicture;    // a resize restart hasn't shown a picture yet
     NSInteger _exfilRestartRetries; // quiet retries used for the current restart
+    NSInteger _exfilDropReconnects; // reconnects after a mid-stream drop, in the current window
+    NSDate* _exfilDropWindowStart;
 #if !TARGET_OS_TV
     // Exfil controls: a dock (keyboard, pointer mode, hide, disconnect),
     // a scroll strip on the right edge, and a grabber to bring them back
@@ -2673,7 +2699,9 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     NSInteger _exfilShownScreen;               // 1-based monitor picked this session, 0 = Apollo's default
     UIView* _exfilWeakBanner;                  // "Weak connection" with lighter-stream choices
     NSDate* _exfilWeakShownAt;
-    BOOL _exfilWeakDismissed;                  // closed with ✕: don't ask again this stream
+    BOOL _exfilWeakDismissed;                  // closed with ✕: don't ask again for 5 minutes
+    NSDate* _exfilWeakDismissedAt;
+    NSInteger _exfilJitterySeconds;            // seconds in a row the round trip has been unsteady
 #endif
     NSTimer *_resizeTimer;
 
@@ -3022,6 +3050,9 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     // Never leave a key or mouse button held while the app isn't in front
     [_exfilCombat releaseAll];
     [_exfilTray releaseAll];
+    // The controller mapper keeps steering from the last stick values it saw, and an inactive app
+    // gets no new controller events, so let go of everything now
+    [[ExfilGamepad shared] releaseAll];
 #endif
     if (_inactivityTimer != nil) {
         [_inactivityTimer invalidate];
@@ -3261,6 +3292,9 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 /// picks; nothing changes on its own. A pick lasts until they leave the stream.
 - (void) exfilMaybeShowWeakBanner {
     NSInteger current = [Utils exfilLightMode];
+    if (_exfilWeakDismissed && _exfilWeakDismissedAt != nil && [[NSDate date] timeIntervalSinceDate:_exfilWeakDismissedAt] > 300) {
+        _exfilWeakDismissed = NO;   // closing it quiets it for 5 minutes, not the whole stream
+    }
     if (_exfilWeakDismissed || _restarting || _streamMan == nil || _exfilWeakBanner != nil || current >= 2) return;
     if (_exfilWeakShownAt != nil && [[NSDate date] timeIntervalSinceDate:_exfilWeakShownAt] < 60) return;
     _exfilWeakShownAt = [NSDate date];
@@ -3344,6 +3378,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
 - (void) exfilWeakCloseTapped {
     _exfilWeakDismissed = YES;
+    _exfilWeakDismissedAt = [NSDate date];
     [self hideExfilWeakBanner];
 }
 
@@ -3354,6 +3389,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [Utils exfilImpact:UIImpactFeedbackStyleMedium];
     [Utils setExfilSessionMode:mode];
     self.streamConfig.bitRate = MIN(self.streamConfig.bitRate, [Utils exfilLightBitrateKbps]);
+    if ([Utils exfilSpeedCapKbps] > 0) self.streamConfig.bitRate = MIN(self.streamConfig.bitRate, [Utils exfilSpeedCapKbps]);
     self.streamConfig.frameRate = MIN(self.streamConfig.frameRate, 60);
     self.streamConfig.useFramePacing = NO;
     UIWindow* window = self.view.window;
@@ -3706,7 +3742,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
     // Connection monitor, top left (the Duo's camera is top right)
     _exfilHud = ExfilPanelView();
-    _exfilHudLabel = [[UILabel alloc] init];
+    _exfilHudLabel = [[ExfilSteadyLabel alloc] init];
     _exfilHudLabel.numberOfLines = 2;
     _exfilHudLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_exfilHud.contentView addSubview:_exfilHudLabel];
@@ -3742,6 +3778,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
     // Tuck the dock and scroll strip away while the keyboard is up
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(exfilKeyboardWillShow:) name:UIKeyboardWillShowNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(exfilNetworkChanged:) name:@"ExfilNetworkChanged" object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(exfilKeyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
 
     [self applyExfilTouchMode:[_streamView isAbsoluteTouchMode] animated:NO];
@@ -3852,12 +3889,48 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     return text;
 }
 
+// Frame loss alone (CONN_STATUS_POOR) misses the lag that hurts most on cellular: a round trip
+// that swings or spikes without packets being lost. If it stays unsteady for 3 seconds, offer
+// a lighter stream (the banner has its own once-a-minute limit)
+- (void) exfilCheckLinkSteadiness {
+    if (_restarting || _streamMan == nil || _exfilAwaitingPicture) {
+        _exfilJitterySeconds = 0;
+        return;
+    }
+    uint32_t rtt = 0, variance = 0;
+    if (!LiGetEstimatedRttInfo(&rtt, &variance)) return;
+    BOOL away = [Utils exfilOnCellular] || [Utils exfilAway];
+    BOOL unsteady = variance >= 40 || (away && rtt >= 160);
+    _exfilJitterySeconds = unsteady ? _exfilJitterySeconds + 1 : 0;
+    if (_exfilJitterySeconds >= 3) {
+        Log(LOG_W, @"Unsteady link: rtt %u ms, variance %u ms", rtt, variance);
+        _exfilJitterySeconds = 0;
+        [self exfilMaybeShowWeakBanner];
+    }
+}
+
+// Moved onto cellular mid-stream: the stream is still sized for the old network, so offer a
+// lighter one now instead of waiting for it to start dropping frames
+- (void) exfilNetworkChanged:(NSNotification*)note {
+    if (![Utils exfilOnCellular] || _streamMan == nil || _restarting) return;
+    int cap = [Utils exfilLightBitrateKbps];
+    if (cap > 0 && self.streamConfig.bitRate <= cap) return;   // already light enough
+    Log(LOG_W, @"Switched to cellular mid-stream at %d kbps", self.streamConfig.bitRate);
+    _exfilWeakShownAt = nil;      // this is news: skip the once-a-minute limit
+    _exfilWeakDismissed = NO;
+    [self exfilMaybeShowWeakBanner];
+}
+
 - (void) updateExfilHud {
+    [self exfilCheckLinkSteadiness];
     NSInteger mode = [Utils exfilConnectionMonitor];
     _exfilHud.hidden = (mode == 0);
     _exfilMonitorButton.tintColor = (mode == 0) ? [[Utils exfilBone] colorWithAlphaComponent:0.45] : [Utils exfilKhaki];
     if (mode != 0) {
-        _exfilHudLabel.attributedText = [self exfilHudText];
+        NSAttributedString* text = [self exfilHudText];
+        if (![text isEqualToAttributedString:_exfilHudLabel.attributedText]) {
+            _exfilHudLabel.attributedText = text;
+        }
     }
 }
 
@@ -3971,7 +4044,32 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     if (r.jitterMs > 8) {
         [lines addObject:@"Jitter is high: other devices or a busy Wi-Fi can cause hitches. 5 GHz Wi-Fi or a cable to the PC helps."];
     }
-    [self exfilPresentSpeedAlert:[NSString stringWithFormat:@"CONNECTION: %@", verdict] message:[lines componentsJoinedByString:@"\n"]];
+    NSString* title = [NSString stringWithFormat:@"CONNECTION: %@", verdict];
+    NSString* message = [lines componentsJoinedByString:@"\n"];
+    int suggested = capacity >= 0 ? MAX((int)floor(capacity * 0.6), 2) : 0;
+    // Away from home, offer to stream at what this link carries smoothly, now and for the next
+    // 12 hours on this kind of network
+    if (suggested > 0 && ([Utils exfilOnCellular] || [Utils exfilAway]) && suggested * 1000 < self.streamConfig.bitRate) {
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"Use %d Mbps", suggested] style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+            [weakSelf exfilUseSpeedCapKbps:suggested * 1000];
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Not now" style:UIAlertActionStyleCancel handler:nil]];
+        alert.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    [self exfilPresentSpeedAlert:title message:message];
+}
+
+- (void) exfilUseSpeedCapKbps:(int)kbps {
+    [Utils setExfilSpeedCapKbps:kbps];
+    if (![self exfilCanRestartNow]) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    self.streamConfig.bitRate = MIN(self.streamConfig.bitRate, kbps);
+    _exfilRestartText = [NSString stringWithFormat:@"Switching to %d Mbps...", kbps / 1000];
+    [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
 }
 
 - (void) exfilPresentSpeedAlert:(NSString*)title message:(NSString*)message {
@@ -5022,6 +5120,34 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
                 if (self->_restarting || self.navigationController == nil) return;
                 self->_exfilRestartText = @"Reconnecting...";
                 self->_exfilResumeOnRestart = NO;
+                [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
+            });
+            return;
+        }
+    }
+    // A stream that was playing and dropped (a cellular dead spot, a tower handoff, Wi-Fi to
+    // cellular): reconnect to the same game quietly, up to 3 times in 2 minutes, before giving up
+    if (errorCode != ML_ERROR_GRACEFUL_TERMINATION && errorCode != ML_ERROR_PROTECTED_CONTENT) {
+        __block BOOL reconnect = NO;
+        void (^check)(void) = ^{
+            if (self->_exfilAwaitingPicture || self->_restarting || self.navigationController == nil ||
+                UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+            if (self->_exfilDropWindowStart == nil || [[NSDate date] timeIntervalSinceDate:self->_exfilDropWindowStart] > 120) {
+                self->_exfilDropWindowStart = [NSDate date];
+                self->_exfilDropReconnects = 0;
+            }
+            if (self->_exfilDropReconnects < 3) {
+                self->_exfilDropReconnects++;
+                reconnect = YES;
+            }
+        };
+        if (NSThread.isMainThread) check(); else dispatch_sync(dispatch_get_main_queue(), check);
+        if (reconnect) {
+            Log(LOG_W, @"Stream dropped (%d) while playing; reconnect %ld", errorCode, (long)_exfilDropReconnects);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_restarting || self.navigationController == nil) return;
+                self->_exfilRestartText = @"Connection dropped, reconnecting...";
+                self->_exfilResumeOnRestart = YES;   // same game, same screen: just pick it back up
                 [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
             });
             return;

@@ -159,6 +159,8 @@ extern NSString* const ExfilSkinChangedNotification;
 + (void) setExfilSessionMode:(NSInteger)mode;
 + (BOOL) exfilLightModeActive;            // a lighter mode is in effect
 + (int) exfilLightBitrateKbps;            // cap for that mode (0 = no cap)
++ (int) exfilSpeedCapKbps;                // cap picked from a speed test for this kind of network (0 = none)
++ (void) setExfilSpeedCapKbps:(int)kbps;
 + (BOOL) exfilAutoFadeControls;          // default YES
 + (void) setExfilAutoFadeControls:(BOOL)on;
 + (BOOL) exfilIsTailscaleAddress:(NSString*)address;   // 100.64/10 or fd7a:115c:a1e0::/48, port optional

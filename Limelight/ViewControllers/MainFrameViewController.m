@@ -1045,6 +1045,10 @@ static NSMutableSet* hostList;
         Log(LOG_I, @"Lighter stream (%@, mode %ld): %dx%d at %d FPS, %d kbps", [Utils exfilOnCellular] ? @"cellular" : @"away",
             (long)[Utils exfilLightMode], _streamConfig.width, _streamConfig.height, _streamConfig.frameRate, _streamConfig.bitRate);
     }
+    if ([Utils exfilSpeedCapKbps] > 0 && [Utils exfilSpeedCapKbps] < _streamConfig.bitRate) {
+        _streamConfig.bitRate = [Utils exfilSpeedCapKbps];
+        Log(LOG_I, @"Using the speed test's cap: %d kbps", _streamConfig.bitRate);
+    }
 #endif
 #if !TARGET_OS_TV
     // Exfil: "sops" is what makes Apollo build a phone-shaped virtual screen and

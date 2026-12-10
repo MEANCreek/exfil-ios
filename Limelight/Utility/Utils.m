@@ -653,7 +653,17 @@ static volatile BOOL sExfilCellular = NO;
             BOOL cell = nw_path_uses_interface_type(path, nw_interface_type_cellular);
             // Through a VPN like Tailscale the interface can be "other"; an
             // expensive path without Wi-Fi is cellular (or a phone hotspot)
-            sExfilCellular = !wifi && (cell || nw_path_is_expensive(path));
+            BOOL nowCellular = !wifi && (cell || nw_path_is_expensive(path));
+            static BOOL seen = NO;
+            BOOL changed = seen && nowCellular != sExfilCellular;
+            seen = YES;
+            sExfilCellular = nowCellular;
+            if (changed) {
+                // Let a running stream know (Wi-Fi to cellular mid-game, for example)
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [[NSNotificationCenter defaultCenter] postNotificationName:@"ExfilNetworkChanged" object:nil];
+                });
+            }
         });
         nw_path_monitor_start(monitor);
     });
@@ -779,11 +789,29 @@ static BOOL ExfilIsHomeAddress(const struct sockaddr* sa) {
 }
 + (BOOL) exfilLightModeActive { return [self exfilLightMode] > 0; }
 + (int) exfilLightBitrateKbps {
+    // Cellular gets lower caps than Wi-Fi away from home: a phone's uplink and the carrier's
+    // buffers turn a 20 Mbps burst of frames into latency spikes long before the link is "full"
     switch ([self exfilLightMode]) {
-        case 1: return 20000;  // balanced
-        case 2: return 10000;  // light
+        case 1: return sExfilCellular ? 12000 : 20000;  // balanced
+        case 2: return sExfilCellular ? 6000 : 10000;   // light
         default: return 0;
     }
+}
+
+// A cap the user chose from a speed test ("Use this"), kept for 12 hours and only for the
+// kind of network it was measured on (cellular, or Wi-Fi away from home)
+static NSString* ExfilSpeedCapKey(void) { return sExfilCellular ? @"ExfilSpeedCapCell" : @"ExfilSpeedCapAway"; }
++ (int) exfilSpeedCapKbps {
+    if (!sExfilCellular && !sExfilAway) return 0;
+    NSDictionary* saved = [[NSUserDefaults standardUserDefaults] dictionaryForKey:ExfilSpeedCapKey()];
+    NSDate* at = saved[@"at"];
+    int kbps = [saved[@"kbps"] intValue];
+    if (![at isKindOfClass:[NSDate class]] || -[at timeIntervalSinceNow] > 12 * 3600 || kbps <= 0) return 0;
+    return MAX(kbps, 2000);
+}
++ (void) setExfilSpeedCapKbps:(int)kbps {
+    if (!sExfilCellular && !sExfilAway) return;
+    [[NSUserDefaults standardUserDefaults] setObject:@{ @"kbps": @(kbps), @"at": [NSDate date] } forKey:ExfilSpeedCapKey()];
 }
 
 + (BOOL) exfilLandscape169 { return [ExfilDefault(@"ExfilLandscape169", @YES) boolValue]; }
@@ -795,8 +823,22 @@ static BOOL ExfilIsHomeAddress(const struct sockaddr* sa) {
 + (void) setExfilLookSensitivity:(double)value { [[NSUserDefaults standardUserDefaults] setDouble:value forKey:@"ExfilLookSensitivity"]; }
 
 + (void) exfilImpact:(UIImpactFeedbackStyle)style {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self exfilImpact:style]; });
+        return;
+    }
     if ([self exfilHapticsEnabled]) {
-        [[[UIImpactFeedbackGenerator alloc] initWithStyle:style] impactOccurred];
+        // One prepared generator per style: making a new one for every fire or aim press
+        // costs main-thread time and leaves the Taptic Engine cold, so the tap lands late
+        static NSMutableDictionary<NSNumber*, UIImpactFeedbackGenerator*>* generators;
+        if (generators == nil) generators = [NSMutableDictionary dictionary];
+        UIImpactFeedbackGenerator* g = generators[@(style)];
+        if (g == nil) {
+            g = [[UIImpactFeedbackGenerator alloc] initWithStyle:style];
+            generators[@(style)] = g;
+        }
+        [g impactOccurred];
+        [g prepare];
     }
 }
 

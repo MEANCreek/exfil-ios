@@ -156,6 +156,10 @@ static const short kVKShift = 0xA0, kVKCtrl = 0xA2, kVKAlt = 0xA4, kVKTab = 0x09
     BOOL _w, _a, _s, _d;
     CFTimeInterval _neutralSince, _fullLookTime;
     double _accX, _accY;
+    // Settings read by the 120 Hz tick, refreshed once a second instead of every tick
+    CFTimeInterval _settingsAt;
+    double _dz, _look;
+    BOOL _invert;
 }
 
 #pragma mark Settings
@@ -420,7 +424,13 @@ static double ExfilStick(short x, short y, double dz, double* ux, double* uy) {
     CFTimeInterval now = CACurrentMediaTime();
     double dt = MIN(0.05, now - _lastTick);
     _lastTick = now;
-    double dz = [ExfilGamepad deadzone];
+    if (now - _settingsAt > 1.0) {
+        _settingsAt = now;
+        _dz = [ExfilGamepad deadzone];
+        _look = [ExfilGamepad lookSensitivity];
+        _invert = [ExfilGamepad invertLook];
+    }
+    double dz = _dz;
 
     // Left stick: WASD in a raid, nothing in the inventory (the D-pad scrolls there)
     double lux, luy;
@@ -456,9 +466,9 @@ static double ExfilStick(short x, short y, double dz, double* ux, double* uy) {
             // Gentle near the centre for aiming, ramps up when held all the way to turn
             _fullLookTime = rm > 0.95 ? _fullLookTime + dt : 0;
             double boost = 1.0 + 0.8 * MIN(1.0, MAX(0.0, (_fullLookTime - 0.2) / 0.4));
-            speed = pow(rm, 2.0) * 1500.0 * [ExfilGamepad lookSensitivity] * boost;
+            speed = pow(rm, 2.0) * 1500.0 * _look * boost;
         }
-        double invert = (!_inventory && [ExfilGamepad invertLook]) ? -1 : 1;
+        double invert = (!_inventory && _invert) ? -1 : 1;
         _accX += rux * speed * dt;
         _accY += -ruy * speed * dt * invert;
         short dx = (short)_accX, dy = (short)_accY;

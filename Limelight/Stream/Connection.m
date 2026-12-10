@@ -76,6 +76,17 @@ void DrStop(void)
     if (lastVideoStats.endTime != 0) {
         memcpy(stats, &lastVideoStats, sizeof(*stats));
         [videoStatsLock unlock];
+        // Windows only roll over when a frame arrives, so during a stall the last good second
+        // would keep showing. Past 2 seconds with no new window, report the frames received
+        // so far in the current one (few or none), so the monitor shows the stall
+        CFTimeInterval now = CACurrentMediaTime();
+        if (now - stats->endTime > 2.0) {
+            video_stats_t current = currentVideoStats;
+            if (current.startTime > 0 && now > current.startTime) {
+                memcpy(stats, &current, sizeof(*stats));
+                stats->endTime = now;
+            }
+        }
         return YES;
     }
     
