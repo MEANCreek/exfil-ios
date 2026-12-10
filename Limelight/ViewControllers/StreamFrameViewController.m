@@ -114,30 +114,6 @@ static UIImageSymbolConfiguration* ExfilSymbolConfig(CGFloat size) {
 @end
 
 /// A label with room around its text (for the toast capsule)
-/// The connection monitor's label. Its numbers change every second, and each change in
-/// width would re-run the whole stream view's layout (tray, picture fit, touch mode) once a
-/// second, which can drop a frame. It only reports a new size when it must grow, when its
-/// line count changes, or when it would shrink a lot.
-@interface ExfilSteadyLabel : UILabel
-@end
-@implementation ExfilSteadyLabel {
-    CGSize _held;
-}
-- (CGSize) intrinsicContentSize {
-    if (_held.width <= 0) _held = [super intrinsicContentSize];
-    return _held;
-}
-- (void) invalidateIntrinsicContentSize {
-    CGSize s = [super intrinsicContentSize];
-    if (_held.width <= 0 || s.width > _held.width || fabs(s.height - _held.height) > 0.5 || s.width < _held.width - 60) {
-        _held = s;
-        [super invalidateIntrinsicContentSize];
-    } else {
-        [self setNeedsDisplay];
-    }
-}
-@end
-
 @interface ExfilPaddedLabel : UILabel
 @end
 @implementation ExfilPaddedLabel
@@ -3742,7 +3718,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
     // Connection monitor, top left (the Duo's camera is top right)
     _exfilHud = ExfilPanelView();
-    _exfilHudLabel = [[ExfilSteadyLabel alloc] init];
+    _exfilHudLabel = [[UILabel alloc] init];
     _exfilHudLabel.numberOfLines = 2;
     _exfilHudLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_exfilHud.contentView addSubview:_exfilHudLabel];
