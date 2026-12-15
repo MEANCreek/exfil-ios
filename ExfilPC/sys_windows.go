@@ -760,3 +760,48 @@ func sysInstalledApps() []InstalledApp {
 	read(registry.CURRENT_USER, un)
 	return out
 }
+
+// sysAudioOutputs lists the sound outputs Windows has switched on (speakers,
+// headsets, a monitor's or TV's speakers). Apollo captures the PC's sound from
+// one of these; with none, the phone gets a picture but no sound.
+func sysAudioOutputs() ([]string, error) {
+	const base = `SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render`
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, base, registry.ENUMERATE_SUB_KEYS)
+	if err != nil {
+		return nil, err
+	}
+	defer k.Close()
+	ids, err := k.ReadSubKeyNames(-1)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, id := range ids {
+		dk, err := registry.OpenKey(registry.LOCAL_MACHINE, base+`\`+id, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		state, _, err := dk.GetIntegerValue("DeviceState")
+		dk.Close()
+		if err != nil || state != 1 { // DEVICE_STATE_ACTIVE
+			continue
+		}
+		name := "Sound output"
+		if pk, err := registry.OpenKey(registry.LOCAL_MACHINE, base+`\`+id+`\Properties`, registry.QUERY_VALUE); err == nil {
+			// PKEY_Device_DeviceDesc ("Speakers", "Headphones", …) and the device's own name
+			desc, _, _ := pk.GetStringValue("{a45c254e-df1c-4efd-8020-67d146a850e0},2")
+			dev, _, _ := pk.GetStringValue("{b3f8fa53-0004-438e-9003-51a46e139bfc},6")
+			pk.Close()
+			switch {
+			case desc != "" && dev != "":
+				name = desc + " (" + dev + ")"
+			case desc != "":
+				name = desc
+			case dev != "":
+				name = dev
+			}
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}

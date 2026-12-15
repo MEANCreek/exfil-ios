@@ -271,7 +271,7 @@ static NSInteger exfilSessionSkin = -1;
         default:             return ExfilRGB(0.07, 0.072, 0.06);
     }
 }
-+ (UIColor*) exfilKhaki { return [self exfilAccentForSkin:[self exfilSkin]]; }
++ (UIColor*) exfilKhaki { return [self exfilCustomAccent] ?: [self exfilAccentForSkin:[self exfilSkin]]; }
 + (UIColor*) exfilBone  { return [self exfilTextForSkin:[self exfilSkin]]; }
 + (UIColor*) exfilFlare {
     switch ([self exfilSkin]) {
@@ -840,6 +840,117 @@ static NSString* ExfilSpeedCapKey(void) { return sExfilCellular ? @"ExfilSpeedCa
         [g impactOccurred];
         [g prepare];
     }
+}
+
+#pragma mark Make it yours
+
+NSString* const ExfilLookChangedNotification = @"ExfilLookChanged";
+
+static void ExfilLookChanged(void) {
+    [[NSNotificationCenter defaultCenter] postNotificationName:ExfilLookChangedNotification object:nil];
+}
+static void ExfilSetDouble(NSString* key, double v) { [[NSUserDefaults standardUserDefaults] setDouble:v forKey:key]; ExfilLookChanged(); }
+static void ExfilSetInteger(NSString* key, NSInteger v) { [[NSUserDefaults standardUserDefaults] setInteger:v forKey:key]; ExfilLookChanged(); }
+static double ExfilClampedDouble(NSString* key, double fallback, double lo, double hi) {
+    return MIN(MAX([ExfilDefault(key, @(fallback)) doubleValue], lo), hi);
+}
+static NSInteger ExfilClampedInteger(NSString* key, NSInteger fallback, NSInteger lo, NSInteger hi) {
+    return MIN(MAX([ExfilDefault(key, @(fallback)) integerValue], lo), hi);
+}
+
++ (UIColor*) exfilCustomAccent {
+    NSArray* rgb = [[NSUserDefaults standardUserDefaults] arrayForKey:@"ExfilCustomAccent"];
+    if (rgb.count != 3) return nil;
+    return [UIColor colorWithRed:[rgb[0] doubleValue] green:[rgb[1] doubleValue] blue:[rgb[2] doubleValue] alpha:1];
+}
++ (void) setExfilCustomAccent:(UIColor*)color {
+    CGFloat r, g, b, a;
+    if (color != nil && [color getRed:&r green:&g blue:&b alpha:&a]) {
+        [[NSUserDefaults standardUserDefaults] setObject:@[@(MIN(MAX(r, 0), 1)), @(MIN(MAX(g, 0), 1)), @(MIN(MAX(b, 0), 1))] forKey:@"ExfilCustomAccent"];
+    } else {
+        [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"ExfilCustomAccent"];
+    }
+    ExfilLookChanged();
+}
++ (double) exfilPadOpacity { return ExfilClampedDouble(@"ExfilPadOpacity", 1.0, 0.25, 1.0); }
++ (void) setExfilPadOpacity:(double)v { ExfilSetDouble(@"ExfilPadOpacity", v); }
++ (double) exfilPadScale { return ExfilClampedDouble(@"ExfilPadScale", 1.0, 0.7, 1.4); }
++ (void) setExfilPadScale:(double)v { ExfilSetDouble(@"ExfilPadScale", v); }
++ (NSInteger) exfilPadStyle { return ExfilClampedInteger(@"ExfilPadStyle", 0, 0, 2); }
++ (void) setExfilPadStyle:(NSInteger)v { ExfilSetInteger(@"ExfilPadStyle", v); }
++ (double) exfilDockOpacity { return ExfilClampedDouble(@"ExfilDockOpacity", 1.0, 0.35, 1.0); }
++ (void) setExfilDockOpacity:(double)v { ExfilSetDouble(@"ExfilDockOpacity", v); }
++ (NSInteger) exfilDockSize { return ExfilClampedInteger(@"ExfilDockSize", 1, 0, 2); }
++ (void) setExfilDockSize:(NSInteger)v { ExfilSetInteger(@"ExfilDockSize", v); }
++ (NSInteger) exfilHudTextSize { return ExfilClampedInteger(@"ExfilHudTextSize", 1, 0, 2); }
++ (void) setExfilHudTextSize:(NSInteger)v { ExfilSetInteger(@"ExfilHudTextSize", v); }
++ (double) exfilHudOpacity { return ExfilClampedDouble(@"ExfilHudOpacity", 1.0, 0.35, 1.0); }
++ (void) setExfilHudOpacity:(double)v { ExfilSetDouble(@"ExfilHudOpacity", v); }
++ (NSInteger) exfilHudCorner { return ExfilClampedInteger(@"ExfilHudCorner", 0, 0, 2); }
++ (void) setExfilHudCorner:(NSInteger)v {
+    // A corner pick replaces wherever it was dragged to
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"exfilHudPositionUpright"];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"exfilHudPositionSideways"];
+    ExfilSetInteger(@"ExfilHudCorner", v);
+}
++ (NSInteger) exfilStripSide { return ExfilClampedInteger(@"ExfilStripSide", 0, 0, 1); }
++ (void) setExfilStripSide:(NSInteger)v { ExfilSetInteger(@"ExfilStripSide", v); }
++ (NSInteger) exfilStripLength { return ExfilClampedInteger(@"ExfilStripLength", 1, 0, 2); }
++ (void) setExfilStripLength:(NSInteger)v { ExfilSetInteger(@"ExfilStripLength", v); }
++ (NSInteger) exfilMacroStyle { return ExfilClampedInteger(@"ExfilMacroStyle", 0, 0, 2); }
++ (void) setExfilMacroStyle:(NSInteger)v { ExfilSetInteger(@"ExfilMacroStyle", v); }
++ (NSInteger) exfilMacroTextSize { return ExfilClampedInteger(@"ExfilMacroTextSize", 1, 0, 2); }
++ (void) setExfilMacroTextSize:(NSInteger)v { ExfilSetInteger(@"ExfilMacroTextSize", v); }
+
+static NSURL* ExfilTrackpadImageURL(void) {
+    NSURL* dir = [[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"Exfil"];
+    [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return [dir URLByAppendingPathComponent:@"trackpad-background.jpg"];
+}
+static UIImage* sExfilTrackpadImage;
+static BOOL sExfilTrackpadImageLoaded;
++ (UIImage*) exfilTrackpadImage {
+    if (!sExfilTrackpadImageLoaded) {
+        sExfilTrackpadImageLoaded = YES;
+        NSData* data = [NSData dataWithContentsOfURL:ExfilTrackpadImageURL()];
+        sExfilTrackpadImage = data != nil ? [UIImage imageWithData:data] : nil;
+    }
+    return sExfilTrackpadImage;
+}
++ (void) setExfilTrackpadImage:(UIImage*)image {
+    NSURL* url = ExfilTrackpadImageURL();
+    if (image == nil) {
+        [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+        sExfilTrackpadImage = nil;
+    } else {
+        // Shrink big photos: the pad is at most a few hundred points across
+        CGFloat longest = MAX(image.size.width, image.size.height);
+        CGFloat k = longest > 1600 ? 1600 / longest : 1;
+        CGSize size = CGSizeMake(round(image.size.width * k), round(image.size.height * k));
+        UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat preferredFormat];
+        format.scale = 1;
+        UIImage* small = [[[UIGraphicsImageRenderer alloc] initWithSize:size format:format] imageWithActions:^(UIGraphicsImageRendererContext* ctx) {
+            [image drawInRect:CGRectMake(0, 0, size.width, size.height)];
+        }];
+        [UIImageJPEGRepresentation(small, 0.85) writeToURL:url atomically:YES];
+        sExfilTrackpadImage = small;
+    }
+    sExfilTrackpadImageLoaded = YES;
+    ExfilLookChanged();
+}
++ (double) exfilTrackpadDim { return ExfilClampedDouble(@"ExfilTrackpadDim", 0.45, 0, 0.85); }
++ (void) setExfilTrackpadDim:(double)v { ExfilSetDouble(@"ExfilTrackpadDim", v); }
++ (BOOL) exfilTrackpadLabels { return [ExfilDefault(@"ExfilTrackpadLabels", @YES) boolValue]; }
++ (void) setExfilTrackpadLabels:(BOOL)on { [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"ExfilTrackpadLabels"]; ExfilLookChanged(); }
+
++ (void) resetExfilLook {
+    for (NSString* key in @[@"ExfilCustomAccent", @"ExfilPadOpacity", @"ExfilPadScale", @"ExfilPadStyle",
+                            @"ExfilDockOpacity", @"ExfilDockSize", @"ExfilHudTextSize", @"ExfilHudOpacity",
+                            @"ExfilHudCorner", @"ExfilStripSide", @"ExfilStripLength", @"ExfilMacroStyle",
+                            @"ExfilMacroTextSize", @"ExfilTrackpadDim", @"ExfilTrackpadLabels"]) {
+        [[NSUserDefaults standardUserDefaults] removeObjectForKey:key];
+    }
+    [self setExfilTrackpadImage:nil];   // posts the change
 }
 
 + (void) exfilSelectionTick {

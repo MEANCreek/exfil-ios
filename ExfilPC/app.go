@@ -427,10 +427,13 @@ func (a *App) refresh() {
 	}
 	add(sl)
 
-	// 11. Screen shape
+	// 11. Sound
+	add(soundCheck(installed))
+
+	// 12. Screen shape
 	add(displayCheck(clients, loginOK, regCount))
 
-	// 12. Phone pairing
+	// 13. Phone pairing
 	ph := Check{ID: "phone", Group: "Phone", Title: "Paired phone"}
 	for _, c := range clients {
 		st.Devices = append(st.Devices, Device{Name: c.Name, UUID: c.UUID, Connected: c.Connected,
@@ -821,4 +824,30 @@ func lanAddresses() []string {
 func documentsDir() string {
 	h, _ := os.UserHomeDir()
 	return filepath.Join(h, "Documents")
+}
+
+// soundCheck: Apollo streams the PC's sound by recording a sound output. With
+// none switched on (the monitor with the speakers is off, the headset is
+// unplugged) the phone gets the picture and no sound, which looks random.
+func soundCheck(installed bool) Check {
+	c := Check{ID: "sound", Group: "Streaming host", Title: "Sound"}
+	outs, err := sysAudioOutputs()
+	switch {
+	case !installed:
+		c.State, c.Summary = "wait", "Install Apollo first"
+	case err != nil:
+		c.State, c.Summary = "warn", "Couldn't read the PC's sound outputs"
+	case len(outs) == 0:
+		c.State, c.Summary = "fail", "No sound output is on"
+		c.Detail = "Apollo records the PC's sound from a speaker, headset or monitor output. With none on, streams have a picture but no sound. " +
+			"Leave one on (a monitor's speakers count only while the monitor is on), or add a virtual output such as Steam Streaming Speakers, which Steam installs with Remote Play."
+		c.Actions = []Action{{ID: "open.sound", Label: "Open Sound settings", Primary: true}}
+	default:
+		c.State, c.Summary = "ok", outs[0]
+		if len(outs) > 1 {
+			c.Summary = fmt.Sprintf("%s and %d more", outs[0], len(outs)-1)
+		}
+		c.Detail = "Apollo records the sound from the PC's default output. If it's a monitor's speakers, the sound stops when that monitor turns off."
+	}
+	return c
 }

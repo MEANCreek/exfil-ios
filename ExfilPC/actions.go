@@ -78,6 +78,9 @@ func (a *App) runAction(id string) error {
 	case "open.apollo":
 		sysOpenURL(apolloWebURL)
 		return nil
+	case "open.sound":
+		sysOpenURL("ms-settings:sound")
+		return nil
 	case "gpu.driver":
 		a.slowMu.Lock()
 		gpus := a.gpus

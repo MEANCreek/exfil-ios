@@ -343,6 +343,8 @@
 static BOOL exfilWearingGameSkin = NO;
 
 @implementation MainFrameViewController {
+    UILabel* _exfilTitleLabel;     // the bar's title, held in the middle (see setTitle:)
+    BOOL _exfilOnScreen;           // between viewWillAppear and viewWillDisappear
     NSOperationQueue* _opQueue;
     TemporaryHost* _selectedHost;
     BOOL _showHiddenApps;
@@ -425,6 +427,7 @@ static NSMutableSet* hostList;
 #if !TARGET_OS_TV
     [self->_upButton setTitle:nil];
     self->_upButton.hidden = YES; // Exfil: no empty pill in the top bar
+    [self exfilSyncTitle];
 #endif
 }
 
@@ -432,6 +435,50 @@ static NSMutableSet* hostList;
 #if !TARGET_OS_TV
     [self->_upButton setTitle:@"Select New Host"];
     self->_upButton.hidden = NO;
+    [self exfilSyncTitle];
+#endif
+}
+
+// Exfil: on wide screens (the Duo opened, iPad) iOS 26 sets the bar's title
+// next to the left button instead of in the middle. Draw it ourselves, centred
+// on the bar, and keep the system one empty.
+- (void)setTitle:(NSString*)title {
+    [super setTitle:title];
+    [self exfilSyncTitle];
+}
+
+- (void)exfilSyncTitle {
+#if !TARGET_OS_TV
+    UINavigationBar* bar = self.navigationController.navigationBar;
+    if (bar == nil) return;
+    if (_exfilTitleLabel == nil || _exfilTitleLabel.superview != bar) {
+        [_exfilTitleLabel removeFromSuperview];
+        _exfilTitleLabel = [[UILabel alloc] init];
+        _exfilTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _exfilTitleLabel.textAlignment = NSTextAlignmentCenter;
+        _exfilTitleLabel.adjustsFontSizeToFitWidth = YES;
+        _exfilTitleLabel.minimumScaleFactor = 0.6;
+        _exfilTitleLabel.accessibilityTraits = UIAccessibilityTraitHeader;
+        [bar addSubview:_exfilTitleLabel];
+        [NSLayoutConstraint activateConstraints:@[
+            [_exfilTitleLabel.centerXAnchor constraintEqualToAnchor:bar.centerXAnchor],
+            [_exfilTitleLabel.centerYAnchor constraintEqualToAnchor:bar.centerYAnchor constant:-5],
+            // clear of the Settings button on the left and the host button on the right
+            [_exfilTitleLabel.widthAnchor constraintLessThanOrEqualToAnchor:bar.widthAnchor constant:-2 * 150],
+        ]];
+    }
+    NSDictionary* attrs = bar.standardAppearance.titleTextAttributes ?: @{};
+    _exfilTitleLabel.attributedText = [[NSAttributedString alloc] initWithString:self.title ?: @"" attributes:attrs];
+    // With a host's button on the right ("Select New Host") there isn't room to
+    // centre it without overlapping: let iOS place the title then
+    BOOL useOwn = _upButton == nil || _upButton.hidden;
+    _exfilTitleLabel.hidden = !useOwn || !_exfilOnScreen;
+    if (useOwn && self.navigationItem.titleView == nil) {
+        self.navigationItem.titleView = [[UIView alloc] initWithFrame:CGRectZero];
+    }
+    else if (!useOwn && self.navigationItem.titleView != nil) {
+        self.navigationItem.titleView = nil;
+    }
 #endif
 }
 
@@ -1627,6 +1674,8 @@ static NSMutableSet* hostList;
 - (void)viewWillAppear:(BOOL)animated
 {
     [super viewWillAppear:animated];
+    _exfilOnScreen = YES;
+    [self exfilSyncTitle];
     
     // We can get here on home press while streaming
     // since the stream view segues to us just before
@@ -1640,6 +1689,13 @@ static NSMutableSet* hostList;
     // view, so we won't get a return to active notification
     // for that which would normally fire beginForegroundRefresh.
     [self beginForegroundRefresh];
+}
+
+- (void)viewWillDisappear:(BOOL)animated
+{
+    [super viewWillDisappear:animated];
+    _exfilOnScreen = NO;
+    _exfilTitleLabel.hidden = YES;   // the stream screen shares this bar
 }
 
 - (void)viewDidDisappear:(BOOL)animated
@@ -1758,6 +1814,27 @@ static NSMutableSet* hostList;
     
     [hostScrollView addSubview:addComp];
     [hostScrollView setContentSize:CGSizeMake(prevEdge + addComp.frame.size.width, hostScrollView.frame.size.height)];
+    [self exfilCenterHostRow];
+}
+
+// Exfil: the PCs are laid out from the left edge. When they all fit, slide the
+// row so it sits in the middle of the screen; when they don't, it scrolls as before.
+- (void)exfilCenterHostRow {
+    CGFloat minX = CGFLOAT_MAX, maxX = 0;
+    for (UIView* v in hostScrollView.subviews) {
+        if (![v isKindOfClass:[UIComputerView class]]) continue;
+        minX = MIN(minX, CGRectGetMinX(v.frame));
+        maxX = MAX(maxX, CGRectGetMaxX(v.frame));
+    }
+    if (minX == CGFLOAT_MAX) return;
+    CGFloat width = hostScrollView.bounds.size.width;
+    CGFloat shift = (width - (maxX - minX)) / 2 - minX;
+    if (maxX - minX > width) return;
+    for (UIView* v in hostScrollView.subviews) {
+        if (![v isKindOfClass:[UIComputerView class]]) continue;
+        v.center = CGPointMake(v.center.x + shift, v.center.y);
+    }
+    hostScrollView.contentSize = CGSizeMake(width, hostScrollView.frame.size.height);
 }
 
 - (float) getCompViewX:(UIComputerView*)comp addComp:(UIComputerView*)addComp prevEdge:(float)prevEdge {
@@ -1950,6 +2027,13 @@ static NSMutableSet* hostList;
     CGFloat screenWidth = self.view.window ? self.view.window.bounds.size.width : self.view.bounds.size.width;
     if (reveal != nil && screenWidth > 0) {
         reveal.rearViewRevealWidth = MIN(510, screenWidth - 64);
+    }
+    // Keep the PC row as wide as the screen (folding, unfolding, rotating) and centred
+    if (hostScrollView != nil && hostScrollView.frame.size.width != self.view.bounds.size.width) {
+        CGRect f = hostScrollView.frame;
+        f.size.width = self.view.bounds.size.width;
+        hostScrollView.frame = f;
+        [self exfilCenterHostRow];
     }
 }
 #endif

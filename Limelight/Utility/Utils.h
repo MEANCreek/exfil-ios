@@ -97,6 +97,7 @@ extern NSString* const ExfilSkinChangedNotification;
 + (CGFloat) exfilCorner;                                   // panels and cards
 + (CGFloat) exfilSmallCorner;                              // buttons and chips
 + (UIColor*) exfilHairline;                                // resting button outline
++ (UIColor*) exfilShade:(CGFloat)k;                    // the surface colour, lighter (>1) or darker (<1)
 + (UIColor*) exfilPanelColor;                              // flat dark panel fill
 + (UIColor*) exfilLineColor;                               // thin panel border
 + (void) styleExfilPanel:(UIView*)view;                    // fill, border, corners and brackets
@@ -173,9 +174,49 @@ extern NSString* const ExfilSkinChangedNotification;
 + (void) setExfilLookSensitivity:(double)value;
 + (void) exfilImpact:(UIImpactFeedbackStyle)style;
 + (void) exfilSelectionTick;
+
+// Exfil "Make it yours": how the stream controls look. A change posts
+// ExfilLookChangedNotification; controls already on screen restyle themselves.
++ (UIColor*) exfilCustomAccent;                     // nil = the skin's own colour
++ (void) setExfilCustomAccent:(UIColor*)color;      // nil to go back to the skin's
++ (double) exfilPadOpacity;          // on-screen controller, 0.25 ... 1, default 1
++ (void) setExfilPadOpacity:(double)value;
++ (double) exfilPadScale;            // on-screen controller size, 0.7 ... 1.4, default 1
++ (void) setExfilPadScale:(double)value;
++ (NSInteger) exfilPadStyle;         // 0 glass, 1 solid, 2 outline
++ (void) setExfilPadStyle:(NSInteger)style;
++ (double) exfilDockOpacity;         // control bar, 0.35 ... 1, default 1
++ (void) setExfilDockOpacity:(double)value;
++ (NSInteger) exfilDockSize;         // 0 compact, 1 regular, 2 large
++ (void) setExfilDockSize:(NSInteger)size;
++ (NSInteger) exfilHudTextSize;      // connection monitor text: 0 small, 1 regular, 2 large
++ (void) setExfilHudTextSize:(NSInteger)size;
++ (double) exfilHudOpacity;          // connection monitor, 0.35 ... 1, default 1
++ (void) setExfilHudOpacity:(double)value;
++ (NSInteger) exfilHudCorner;        // where it starts: 0 top left, 1 top middle, 2 top right
++ (void) setExfilHudCorner:(NSInteger)corner;  // also forgets where it was dragged to
++ (NSInteger) exfilStripSide;        // scroll strip: 0 right, 1 left
++ (void) setExfilStripSide:(NSInteger)side;
++ (NSInteger) exfilStripLength;      // scroll strip: 0 short, 1 regular, 2 tall
++ (void) setExfilStripLength:(NSInteger)length;
++ (NSInteger) exfilMacroStyle;       // portrait keybind buttons: 0 subtle, 1 filled, 2 outline
++ (void) setExfilMacroStyle:(NSInteger)style;
++ (NSInteger) exfilMacroTextSize;    // 0 small, 1 regular, 2 large
++ (void) setExfilMacroTextSize:(NSInteger)size;
++ (UIImage*) exfilTrackpadImage;     // nil when none was chosen
++ (void) setExfilTrackpadImage:(UIImage*)image;     // nil removes it
++ (double) exfilTrackpadDim;         // darkening over the picture, 0 ... 0.85, default 0.45
++ (void) setExfilTrackpadDim:(double)value;
++ (BOOL) exfilTrackpadLabels;        // "TRACKPAD" and the gesture hint on the pad
++ (void) setExfilTrackpadLabels:(BOOL)on;
++ (void) resetExfilLook;
 #endif
 
 @end
+
+#if !TARGET_OS_TV
+extern NSString* const ExfilLookChangedNotification;
+#endif
 
 @interface NSString (NSStringWithTrim)
 

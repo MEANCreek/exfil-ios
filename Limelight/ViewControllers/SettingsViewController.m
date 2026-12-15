@@ -16,6 +16,20 @@
 
 #import <VideoToolbox/VideoToolbox.h>
 #import <AVFoundation/AVFoundation.h>
+#import <PhotosUI/PhotosUI.h>
+
+#if !TARGET_OS_TV
+/// A slider with its "NAME   VALUE" label, for the Make it yours rows
+@interface ExfilValueSlider : UISlider
+@property (nonatomic, copy) NSString* name;
+@property (nonatomic, weak) UILabel* label;
+@property (nonatomic, copy) NSString* (^format)(double value);
+@property (nonatomic, copy) void (^onChange)(double value);
+@property (nonatomic) double step;
+@end
+@implementation ExfilValueSlider
+@end
+#endif
 
 static const NSInteger kExfilPageTitleTag = 7700;   // "SETTINGS"
 static const NSInteger kExfilSectionTag = 7701;     // a card's title
@@ -241,6 +255,9 @@ static const NSInteger kExfilSectionTag = 7701;     // a card's title
 }
 @end
 
+@interface SettingsViewController () <UIColorPickerViewControllerDelegate, PHPickerViewControllerDelegate>
+@end
+
 @implementation SettingsViewController {
     NSInteger _bitrate;
     NSInteger _lastSelectedResolutionIndex;
@@ -436,6 +453,14 @@ CGSize resolutionTable[RESOLUTION_TABLE_SIZE];
     // Add a bit of padding so the view doesn't end right at the button of the display
     self.scrollView.contentSize = CGSizeMake(self.scrollView.contentSize.width,
                                              highestViewY + 20);
+#if !TARGET_OS_TV
+    NSNumber* restoreY = [[NSUserDefaults standardUserDefaults] objectForKey:@"ExfilSettingsRestoreY"];
+    if (restoreY != nil && highestViewY > 0) {
+        [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"ExfilSettingsRestoreY"];
+        CGFloat maxY = MAX(0, self.scrollView.contentSize.height - self.scrollView.bounds.size.height);
+        self.scrollView.contentOffset = CGPointMake(0, MIN(restoreY.doubleValue, maxY));
+    }
+#endif
 }
 
 // Adjust the subviews for the safe area on the iPhone X.
@@ -1152,16 +1177,56 @@ BOOL isCustomResolution(CGSize res) {
     [skins addTarget:self action:@selector(exfilSkinChanged:) forControlEvents:UIControlEventValueChanged];
     [self.scrollView addSubview:skins];
 
-    return @[
+    NSArray* rows = @[
         section,
         [self exfilSection:@"SKIN"],
         skins,
         [self exfilHeading:@"MATCH THE GAME YOU OPEN"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilSkinMatchGames] ? 1 : 0 action:@selector(exfilMatchGamesChanged:)],
+        [self exfilSection:@"MAKE IT YOURS"],
+        [self exfilHeading:@"ACCENT COLOUR"],
+        [self exfilCardButton:@"PICK A COLOUR" symbol:@"paintpalette" action:@selector(exfilPickAccentTapped)],
+        [Utils exfilCustomAccent] != nil ? [self exfilCardButton:@"BACK TO THE SKIN'S COLOUR" symbol:@"arrow.uturn.backward" action:@selector(exfilClearAccentTapped)] : (id)[NSNull null],
+        [self exfilCardButton:@"RESET THE LOOK" symbol:@"arrow.counterclockwise" action:@selector(exfilResetLookTapped)],
+        [self exfilSection:@"ON-SCREEN CONTROLLER"],
+        [self exfilHeading:@"BUTTON STYLE"],
+        [self exfilSegments:@[@"Glass", @"Solid", @"Outline"] selected:[Utils exfilPadStyle] action:@selector(exfilPadStyleChanged:)],
+        [self exfilValueSliderNamed:@"SIZE" min:0.7 max:1.4 value:[Utils exfilPadScale] step:0.05
+                             format:^NSString*(double v) { return [NSString stringWithFormat:@"%d%%", (int)round(v * 100)]; }
+                           onChange:^(double v) { [Utils setExfilPadScale:v]; }],
+        [self exfilValueSliderNamed:@"OPACITY" min:0.25 max:1.0 value:[Utils exfilPadOpacity] step:0.05
+                             format:^NSString*(double v) { return [NSString stringWithFormat:@"%d%%", (int)round(v * 100)]; }
+                           onChange:^(double v) { [Utils setExfilPadOpacity:v]; }],
+        [self exfilSection:@"CONTROL BAR"],
+        [self exfilHeading:@"SIZE"],
+        [self exfilSegments:@[@"Compact", @"Regular", @"Large"] selected:[Utils exfilDockSize] action:@selector(exfilDockSizeChanged:)],
+        [self exfilValueSliderNamed:@"OPACITY" min:0.35 max:1.0 value:[Utils exfilDockOpacity] step:0.05
+                             format:^NSString*(double v) { return [NSString stringWithFormat:@"%d%%", (int)round(v * 100)]; }
+                           onChange:^(double v) { [Utils setExfilDockOpacity:v]; }],
+        [self exfilSection:@"STATUS BAR"],
+        [self exfilHeading:@"STARTS AT"],
+        [self exfilSegments:@[@"Top left", @"Top middle", @"Top right"] selected:[Utils exfilHudCorner] action:@selector(exfilHudCornerChanged:)],
+        [self exfilHeading:@"TEXT SIZE"],
+        [self exfilSegments:@[@"Small", @"Regular", @"Large"] selected:[Utils exfilHudTextSize] action:@selector(exfilHudTextChanged:)],
+        [self exfilValueSliderNamed:@"OPACITY" min:0.35 max:1.0 value:[Utils exfilHudOpacity] step:0.05
+                             format:^NSString*(double v) { return [NSString stringWithFormat:@"%d%%", (int)round(v * 100)]; }
+                           onChange:^(double v) { [Utils setExfilHudOpacity:v]; }],
         [self exfilSection:@"TRACKPAD"],
         _exfilPointerLabel, pointer,
         [self exfilHeading:@"POINTER ACCELERATION"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPointerAcceleration] ? 1 : 0 action:@selector(exfilAccelerationChanged:)],
+        [self exfilHeading:@"TRACKPAD PICTURE"],
+        [self exfilCardButton:[Utils exfilTrackpadImage] != nil ? @"CHANGE PICTURE" : @"CHOOSE A PICTURE" symbol:@"photo" action:@selector(exfilPickTrackpadImageTapped)],
+        [Utils exfilTrackpadImage] != nil ? [self exfilCardButton:@"REMOVE PICTURE" symbol:@"xmark.circle" action:@selector(exfilRemoveTrackpadImageTapped)] : (id)[NSNull null],
+        [self exfilValueSliderNamed:@"PICTURE DIMMING" min:0 max:0.85 value:[Utils exfilTrackpadDim] step:0.05
+                             format:^NSString*(double v) { return [NSString stringWithFormat:@"%d%%", (int)round(v * 100)]; }
+                           onChange:^(double v) { [Utils setExfilTrackpadDim:v]; }],
+        [self exfilHeading:@"WORDS ON THE TRACKPAD"],
+        [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilTrackpadLabels] ? 1 : 0 action:@selector(exfilTrackpadLabelsChanged:)],
+        [self exfilHeading:@"SCROLL STRIP SIDE (SIDEWAYS)"],
+        [self exfilSegments:@[@"Right", @"Left"] selected:[Utils exfilStripSide] action:@selector(exfilStripSideChanged:)],
+        [self exfilHeading:@"SCROLL STRIP LENGTH (SIDEWAYS)"],
+        [self exfilSegments:@[@"Short", @"Regular", @"Tall"] selected:[Utils exfilStripLength] action:@selector(exfilStripLengthChanged:)],
         [self exfilHeading:@"SCROLL STRIP SPEED"],
         [self exfilSegments:@[@"½×", @"1×", @"2×", @"3×"] selected:[Utils exfilScrollSpeedIndex] action:@selector(exfilScrollSpeedChanged:)],
         [self exfilSection:@"MOUSE & KEYBOARD"],
@@ -1179,6 +1244,10 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSegments:@[@"Fit in rows", @"One row, swipe sideways"] selected:[Utils exfilPortraitButtonsScroll] ? 1 : 0 action:@selector(exfilPortraitScrollChanged:)],
         [self exfilHeading:@"PINCH TO ZOOM THE PICTURE (UPRIGHT)"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPortraitZoom] ? 1 : 0 action:@selector(exfilPortraitZoomChanged:)],
+        [self exfilHeading:@"KEYBIND BUTTON STYLE"],
+        [self exfilSegments:@[@"Subtle", @"Filled", @"Outline"] selected:[Utils exfilMacroStyle] action:@selector(exfilMacroStyleChanged:)],
+        [self exfilHeading:@"KEYBIND TEXT SIZE"],
+        [self exfilSegments:@[@"Small", @"Regular", @"Large"] selected:[Utils exfilMacroTextSize] action:@selector(exfilMacroTextChanged:)],
         [self exfilCardButton:@"RESET PORTRAIT BUTTONS" symbol:@"arrow.counterclockwise" action:@selector(exfilResetPortraitTapped)],
         [self exfilSection:@"BLUETOOTH CONTROLLER"],
         [self exfilHeading:@"CONTROLLER PLAYS AS"],
@@ -1219,6 +1288,8 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilCardButton:@"TERMS OF USE" symbol:@"doc.text" action:@selector(exfilTermsTapped)],
         [self exfilSection:@"STREAM"],
     ];
+    // Rows that only make sense in some states are NSNull placeholders
+    return [rows filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(id r, NSDictionary* b) { return r != [NSNull null]; }]];
 }
 
 - (UIButton*) exfilCardButton:(NSString*)title symbol:(NSString*)symbol action:(SEL)action {
@@ -1336,6 +1407,130 @@ BOOL isCustomResolution(CGSize res) {
     ExfilCombatEditorViewController* editor = [[ExfilCombatEditorViewController alloc] init];
     editor.modalPresentationStyle = UIModalPresentationFullScreen;
     [self presentViewController:editor animated:YES completion:nil];
+}
+
+#pragma mark Make it yours
+
+/// "NAME   VALUE" label and its slider, added together; returns the label (the
+/// slider is the row after it, so callers list the return value and the slider)
+- (UIView*) exfilValueSliderNamed:(NSString*)name min:(double)min max:(double)max value:(double)value step:(double)step
+                           format:(NSString* (^)(double))format onChange:(void (^)(double))onChange {
+    UILabel* label = [self exfilHeading:@""];
+    ExfilValueSlider* slider = [[ExfilValueSlider alloc] initWithFrame:CGRectMake(0, 0, 200, 34)];
+    slider.minimumValue = min;
+    slider.maximumValue = max;
+    slider.value = value;
+    slider.name = name;
+    slider.label = label;
+    slider.format = format;
+    slider.onChange = onChange;
+    slider.step = step;
+    [slider addTarget:self action:@selector(exfilValueSliderChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:slider];
+    label.attributedText = [self exfilName:name value:format(value)];
+    // A label and slider in one row view, so they lay out as one item
+    UIView* row = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 200, 64)];
+    [self.scrollView addSubview:row];
+    [label removeFromSuperview];
+    [slider removeFromSuperview];
+    label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    slider.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    label.frame = CGRectMake(0, 0, 200, 26);
+    slider.frame = CGRectMake(0, 28, 200, 34);
+    [row addSubview:label];
+    [row addSubview:slider];
+    return row;
+}
+
+- (void) exfilValueSliderChanged:(ExfilValueSlider*)slider {
+    double v = slider.step > 0 ? round(slider.value / slider.step) * slider.step : slider.value;
+    NSString* text = slider.format(v);
+    if (![slider.label.attributedText.string hasSuffix:text]) [Utils exfilSelectionTick];
+    slider.label.attributedText = [self exfilName:slider.name value:text];
+    slider.onChange(v);
+}
+
+- (void) exfilPickAccentTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    UIColorPickerViewController* picker = [[UIColorPickerViewController alloc] init];
+    picker.selectedColor = [Utils exfilKhaki];
+    picker.supportsAlpha = NO;
+    picker.title = @"Accent colour";
+    picker.delegate = self;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void) colorPickerViewControllerDidFinish:(UIColorPickerViewController*)picker {
+    UIColor* color = picker.selectedColor;
+    [self exfilRebuildForLook:^{ [Utils setExfilCustomAccent:color]; }];
+}
+
+- (void) exfilClearAccentTapped {
+    if ([Utils exfilCustomAccent] == nil) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [self exfilRebuildForLook:^{ [Utils setExfilCustomAccent:nil]; }];
+}
+
+- (void) exfilResetLookTapped {
+    UIAlertController* ask = [UIAlertController alertControllerWithTitle:@"Reset the look?"
+                                                                 message:@"Colour, controller, control bar, status bar, scroll strip, keybind buttons and trackpad picture go back to how Exfil came."
+                                                          preferredStyle:UIAlertControllerStyleAlert];
+    [ask addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [ask addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* a) {
+        [self exfilRebuildForLook:^{ [Utils resetExfilLook]; }];
+    }]];
+    [self presentViewController:ask animated:YES completion:nil];
+}
+
+/// The accent colours everything, so like a skin change the screens are rebuilt
+- (void) exfilRebuildForLook:(void (^)(void))change {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self saveSettings];
+        // Come back to the same spot in the rebuilt Settings
+        [[NSUserDefaults standardUserDefaults] setDouble:self.scrollView.contentOffset.y forKey:@"ExfilSettingsRestoreY"];
+        change();
+        [[NSNotificationCenter defaultCenter] postNotificationName:ExfilSkinChangedNotification object:nil];
+    });
+}
+
+- (void) exfilPadStyleChanged:(UIControl*)c { [Utils exfilSelectionTick]; [Utils setExfilPadStyle:[(id)c selectedSegmentIndex]]; }
+- (void) exfilDockSizeChanged:(UIControl*)c { [Utils exfilSelectionTick]; [Utils setExfilDockSize:[(id)c selectedSegmentIndex]]; }
+- (void) exfilHudCornerChanged:(UIControl*)c { [Utils exfilSelectionTick]; [Utils setExfilHudCorner:[(id)c selectedSegmentIndex]]; }
+- (void) exfilHudTextChanged:(UIControl*)c { [Utils exfilSelectionTick]; [Utils setExfilHudTextSize:[(id)c selectedSegmentIndex]]; }
+- (void) exfilStripSideChanged:(UIControl*)c { [Utils exfilSelectionTick]; [Utils setExfilStripSide:[(id)c selectedSegmentIndex]]; }
+- (void) exfilStripLengthChanged:(UIControl*)c { [Utils exfilSelectionTick]; [Utils setExfilStripLength:[(id)c selectedSegmentIndex]]; }
+- (void) exfilMacroStyleChanged:(UIControl*)c { [Utils exfilSelectionTick]; [Utils setExfilMacroStyle:[(id)c selectedSegmentIndex]]; }
+- (void) exfilMacroTextChanged:(UIControl*)c { [Utils exfilSelectionTick]; [Utils setExfilMacroTextSize:[(id)c selectedSegmentIndex]]; }
+- (void) exfilTrackpadLabelsChanged:(UIControl*)c { [Utils exfilSelectionTick]; [Utils setExfilTrackpadLabels:[(id)c selectedSegmentIndex] == 1]; }
+
+- (void) exfilPickTrackpadImageTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    PHPickerConfiguration* config = [[PHPickerConfiguration alloc] init];
+    config.filter = [PHPickerFilter imagesFilter];
+    config.selectionLimit = 1;
+    PHPickerViewController* picker = [[PHPickerViewController alloc] initWithConfiguration:config];
+    picker.delegate = self;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void) picker:(PHPickerViewController*)picker didFinishPicking:(NSArray<PHPickerResult*>*)results {
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    NSItemProvider* item = results.firstObject.itemProvider;
+    if (item == nil || ![item canLoadObjectOfClass:[UIImage class]]) return;
+    [item loadObjectOfClass:[UIImage class] completionHandler:^(id<NSItemProviderReading> object, NSError* error) {
+        if (![(NSObject*)object isKindOfClass:[UIImage class]]) return;
+        UIImage* image = (UIImage*)object;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [Utils setExfilTrackpadImage:image];
+            [self exfilRebuildForLook:^{}];   // the buttons' titles change
+        });
+    }];
+}
+
+- (void) exfilRemoveTrackpadImageTapped {
+    if ([Utils exfilTrackpadImage] == nil) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [self exfilRebuildForLook:^{ [Utils setExfilTrackpadImage:nil]; }];
 }
 
 - (void) updateExfilPointerLabel {

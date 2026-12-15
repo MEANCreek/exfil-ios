@@ -16,10 +16,13 @@
 
 #include "Limelight.h"
 #include <arpa/inet.h>
+#include <pthread.h>
+#import <UIKit/UIKit.h>
 #include "opus_multistream.h"
 #import <QuartzCore/QuartzCore.h>
 
 static void ExfilAudioResetBuffer(void);
+static void ExfilAudioWatchSession(void);
 
 @implementation Connection {
     SERVER_INFORMATION _serverInfo;
@@ -31,6 +34,27 @@ static void ExfilAudioResetBuffer(void);
     char _appVersionString[32];
     char _gfeVersionString[32];
     char _rtspSessionUrl[128];
+    // Exfil: the renderer and callbacks this connection hands to the C callbacks
+    // once it actually starts (they're process-wide, see main)
+    VideoDecoderRenderer* _myRenderer;
+    id<ConnectionCallbacks> _myCallbacks;
+    BOOL _started;
+    BOOL _stopped;
+}
+
+// Exfil: starts and stops run here, one at a time, in the order they were asked
+// for. Before, a restart's new connection could start before the old one had
+// stopped, and the old one's stop then shut down the new stream's video or sound
+// (frozen picture, no audio, or a crash). A stop queued for a connection that
+// hasn't started yet makes it skip starting.
+static dispatch_queue_t ExfilConnectionQueue(void)
+{
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("dev.exfil.connection", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
 }
 
 static NSLock* initLock;
@@ -43,6 +67,12 @@ static video_stats_t lastVideoStats;
 static NSLock* videoStatsLock;
 
 static SDL_AudioDeviceID audioDevice;
+static SDL_AudioSpec exfilAudioWant;
+// Exfil: the audio device is used by the audio thread (every 5 ms) and, rarely,
+// rebuilt from the main thread after iOS resets or interrupts the audio session
+static pthread_mutex_t exfilAudioLock = PTHREAD_MUTEX_INITIALIZER;
+static volatile CFTimeInterval exfilLastAudioSample = 0;
+static volatile CFTimeInterval exfilAudioOpenedAt = 0;
 static OPUS_MULTISTREAM_CONFIGURATION audioConfig;
 static void* audioBuffer;
 static int audioFrameSize;
@@ -284,7 +314,10 @@ int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, v
     want.channels = opusConfig->channelCount;
     want.samples = opusConfig->samplesPerFrame;
 
+    exfilAudioWant = want;
+    pthread_mutex_lock(&exfilAudioLock);
     audioDevice = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    pthread_mutex_unlock(&exfilAudioLock);
     if (audioDevice == 0) {
         Log(LOG_E, @"Failed to open audio device: %s\n", SDL_GetError());
         ArCleanup();
@@ -320,8 +353,105 @@ int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, v
     // Exfil: ask iOS for a 10 ms output buffer instead of its default (about 20 ms), so
     // footsteps and shots reach the ears sooner. 5 ms crackled when the phone was busy.
     [[AVAudioSession sharedInstance] setPreferredIOBufferDuration:0.010 error:nil];
+    // Changing the category can leave the session inactive on some routes: make sure
+    NSError* activeError = nil;
+    if (![[AVAudioSession sharedInstance] setActive:YES error:&activeError]) {
+        Log(LOG_W, @"Audio session didn't activate at stream start: %@", activeError);
+    }
+    ExfilAudioWatchSession();
+    exfilLastAudioSample = 0;
+    exfilAudioOpenedAt = CACurrentMediaTime();
+    Log(LOG_I, @"Audio open: %d Hz, %d channels, route %@", have.freq, have.channels,
+        [[AVAudioSession sharedInstance].currentRoute.outputs valueForKey:@"portType"]);
     
     return 0;
+}
+
+// Exfil: sound that stops for good after a phone call, Siri, an alarm, AirPods
+// connecting, or iOS restarting its audio service, was one way a stream ended up
+// silent. These bring it back without restarting the stream.
+static void ExfilAudioKick(NSString* why)
+{
+    pthread_mutex_lock(&exfilAudioLock);
+    if (audioDevice != 0) {
+        NSError* error = nil;
+        [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+        if (![[AVAudioSession sharedInstance] setActive:YES error:&error]) {
+            Log(LOG_W, @"Audio session didn't reactivate (%@): %@", why, error);
+        }
+        SDL_ClearQueuedAudio(audioDevice);
+        SDL_PauseAudioDevice(audioDevice, 0);
+        ExfilAudioResetBuffer();
+        Log(LOG_I, @"Audio resumed (%@)", why);
+    }
+    pthread_mutex_unlock(&exfilAudioLock);
+}
+
+// iOS threw its audio service away: the old device is dead, so open a new one
+static void ExfilAudioReopen(NSString* why)
+{
+    pthread_mutex_lock(&exfilAudioLock);
+    if (audioDevice != 0) {
+        SDL_CloseAudioDevice(audioDevice);
+        SDL_AudioSpec have;
+        audioDevice = SDL_OpenAudioDevice(NULL, 0, &exfilAudioWant, &have, 0);
+        if (audioDevice != 0) {
+            SDL_PauseAudioDevice(audioDevice, 0);
+            [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+            [[AVAudioSession sharedInstance] setActive:YES error:nil];
+            ExfilAudioResetBuffer();
+            Log(LOG_I, @"Audio device reopened (%@)", why);
+        }
+        else {
+            Log(LOG_E, @"Audio device didn't reopen (%@): %s", why, SDL_GetError());
+        }
+    }
+    pthread_mutex_unlock(&exfilAudioLock);
+}
+
+static void ExfilAudioWatchSession(void)
+{
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+        [nc addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification* note) {
+            NSUInteger type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+            if (type == AVAudioSessionInterruptionTypeEnded) {
+                ExfilAudioKick(@"interruption ended");
+            }
+            else {
+                Log(LOG_I, @"Audio interrupted");
+            }
+        }];
+        [nc addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification* note) {
+            ExfilAudioReopen(@"media services reset");
+        }];
+        [nc addObserverForName:AVAudioSessionRouteChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification* note) {
+            NSUInteger reason = [note.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
+            if (reason == AVAudioSessionRouteChangeReasonNewDeviceAvailable ||
+                reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable ||
+                reason == AVAudioSessionRouteChangeReasonOverride) {
+                ExfilAudioKick(@"route changed");
+            }
+        }];
+        [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification* note) {
+            ExfilAudioKick(@"app active");
+        }];
+    });
+}
+
+// Seconds since the last sound packet arrived from the PC, or -1 if none has
+// this stream. Read by the stream screen to spot a PC that isn't sending sound.
+double ExfilAudioSecondsSinceLastPacket(void)
+{
+    CFTimeInterval last = exfilLastAudioSample;
+    return last > 0 ? CACurrentMediaTime() - last : -1;
+}
+
+double ExfilAudioSecondsSinceOpen(void)
+{
+    CFTimeInterval opened = exfilAudioOpenedAt;
+    return opened > 0 ? CACurrentMediaTime() - opened : -1;
 }
 
 void ArCleanup(void)
@@ -331,10 +461,13 @@ void ArCleanup(void)
         opusDecoder = NULL;
     }
     
+    pthread_mutex_lock(&exfilAudioLock);
     if (audioDevice != 0) {
         SDL_CloseAudioDevice(audioDevice);
         audioDevice = 0;
     }
+    pthread_mutex_unlock(&exfilAudioLock);
+    exfilAudioOpenedAt = 0;
     
     if (audioBuffer != NULL) {
         SDL_free(audioBuffer);
@@ -382,6 +515,8 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
 {
     int decodeLen;
     
+    exfilLastAudioSample = CACurrentMediaTime();
+
     // Exfil: sound set to play on the PC only
     if (ExfilPhoneAudioMuted) {
         return;
@@ -395,6 +530,14 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
     decodeLen = opus_multistream_decode(opusDecoder, (unsigned char *)sampleData, sampleLength,
                                         (short*)audioBuffer, audioConfig.samplesPerFrame, 0);
     if (decodeLen > 0) {
+        // try: never make the network thread wait on a device being rebuilt
+        if (pthread_mutex_trylock(&exfilAudioLock) != 0) {
+            return;
+        }
+        if (audioDevice == 0) {
+            pthread_mutex_unlock(&exfilAudioLock);
+            return;
+        }
         CFTimeInterval now = CACurrentMediaTime();
         double queued = ExfilAudioQueuedMs();
         if (queued <= 0.5) {
@@ -413,6 +556,7 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
 
         // Too much waiting (a burst arrived): drop this frame to catch up
         if (queued > exfilAudioTargetMs + 40) {
+            pthread_mutex_unlock(&exfilAudioLock);
             return;
         }
         
@@ -421,6 +565,7 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
                            sizeof(short) * decodeLen * audioConfig.channelCount) < 0) {
             Log(LOG_E, @"Failed to queue audio sample: %s\n", SDL_GetError());
         }
+        pthread_mutex_unlock(&exfilAudioLock);
     }
 }
 
@@ -499,9 +644,12 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
     // We dispatch this async to get out because this can be invoked
     // on a thread inside common and we don't want to deadlock. It also avoids
     // blocking on the caller's thread waiting to acquire initLock.
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+    dispatch_async(ExfilConnectionQueue(), ^{
         [initLock lock];
-        LiStopConnection();
+        self->_stopped = YES;
+        if (self->_started) {
+            LiStopConnection();
+        }
         [initLock unlock];
     });
 }
@@ -549,8 +697,10 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
     }
     _serverInfo.serverCodecModeSupport = config.serverCodecModeSupport;
 
-    renderer = myRenderer;
-    _callbacks = callbacks;
+    // Exfil: handed to the C callbacks in main, not here, so a connection that's
+    // still stopping keeps talking to its own renderer
+    _myRenderer = myRenderer;
+    _myCallbacks = callbacks;
 
     LiInitializeStreamConfiguration(&_streamConfig);
     _streamConfig.width = config.width;
@@ -617,15 +767,25 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
 
 -(void) main
 {
-    [initLock lock];
-    LiStartConnection(&_serverInfo,
-                      &_streamConfig,
-                      &_clCallbacks,
-                      &_drCallbacks,
-                      &_arCallbacks,
-                      NULL, 0,
-                      NULL, 0);
-    [initLock unlock];
+    dispatch_sync(ExfilConnectionQueue(), ^{
+        [initLock lock];
+        if (self->_stopped) {
+            // Stopped before it got to start: nothing to do
+            [initLock unlock];
+            return;
+        }
+        renderer = self->_myRenderer;
+        _callbacks = self->_myCallbacks;
+        self->_started = YES;
+        LiStartConnection(&self->_serverInfo,
+                          &self->_streamConfig,
+                          &self->_clCallbacks,
+                          &self->_drCallbacks,
+                          &self->_arCallbacks,
+                          NULL, 0,
+                          NULL, 0);
+        [initLock unlock];
+    });
 }
 
 @end

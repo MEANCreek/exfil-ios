@@ -561,3 +561,7 @@ func sysInstalledApps() []InstalledApp {
 		{Name: "Google Chrome"},
 	}
 }
+
+func sysAudioOutputs() ([]string, error) {
+	return []string{"Speakers (Realtek(R) Audio)"}, nil
+}

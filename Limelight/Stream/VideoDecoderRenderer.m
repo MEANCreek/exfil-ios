@@ -134,7 +134,13 @@ static volatile int64_t exfilVideoThreadGeneration;
         // work; it only asks for the frame rate.
         _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(exfilHoldRefreshRate:)];
         if (@available(iOS 15.0, tvOS 15.0, *)) {
-            _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(self->frameRate, self->frameRate, self->frameRate);
+            // Frames are shown at the next screen refresh after they're decoded. At a
+            // refresh equal to the stream's rate, a frame that lands just after a
+            // refresh waits a whole frame while the next one may not, so motion
+            // judders whenever arrival times wobble. Running a ProMotion screen at
+            // its top rate halves that wait and the judder with it.
+            float top = (float)MAX(self->frameRate, (int)UIScreen.mainScreen.maximumFramesPerSecond);
+            _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(self->frameRate, top, top);
         }
         else {
             _displayLink.preferredFramesPerSecond = self->frameRate;
@@ -600,6 +606,18 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
         return DR_NEED_IDR;
     }
     
+    // Exfil: after the app was in the background (or iOS reclaimed the decoder),
+    // the layer stops showing new frames until it's flushed. The picture froze
+    // while sound and input kept going. Flush and start again from a keyframe.
+    if (@available(iOS 14.0, tvOS 14.0, *)) {
+        if (displayLayer.requiresFlushToResumeDecoding) {
+            Log(LOG_W, @"Display layer needs a flush to resume decoding");
+            [displayLayer flush];
+            free(data);
+            return DR_NEED_IDR;
+        }
+    }
+
     // Check for previous decoder errors before doing anything
     if (displayLayer.status == AVQueuedSampleBufferRenderingStatusFailed) {
         Log(LOG_E, @"Display layer rendering failed: %@", displayLayer.error);

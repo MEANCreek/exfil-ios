@@ -36,3 +36,7 @@ typedef struct {
 -(NSString*) getActiveCodecName;
 
 @end
+
+// Exfil: sound health, for spotting a PC that isn't sending any
+double ExfilAudioSecondsSinceLastPacket(void);
+double ExfilAudioSecondsSinceOpen(void);
