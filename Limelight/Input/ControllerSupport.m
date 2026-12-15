@@ -28,6 +28,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     id _mouseDisconnectObserver;
     id _keyboardConnectObserver;
     id _keyboardDisconnectObserver;
+    id _pointerLockObserver;
     
     NSLock *_controllerStreamLock;
     NSMutableDictionary *_controllers;
@@ -57,9 +58,38 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 #define MAX_MAGNITUDE(x, y) (abs(x) > abs(y) ? (x) : (y))
 
+// Controller input arrives on a background queue (see ExfilInputQueue), so lookups and
+// changes to the controller table are locked
+-(Controller*) controllerForNumber:(NSInteger)number
+{
+    @synchronized(_controllers) {
+        return [_controllers objectForKey:[NSNumber numberWithInteger:number]];
+    }
+}
+
+-(NSArray<Controller*>*) allControllers
+{
+    @synchronized(_controllers) {
+        return [_controllers allValues];
+    }
+}
+
+// One serial, high-priority queue for gamepad and mouse callbacks, so a busy main thread
+// (layout, the HUD, a sheet opening) can't hold up or batch controller input
+static dispatch_queue_t ExfilInputQueue(void)
+{
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = dispatch_queue_create("exfil.controller-input",
+                                  dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    });
+    return q;
+}
+
 -(void) rumble:(unsigned short)controllerNumber lowFreqMotor:(unsigned short)lowFreqMotor highFreqMotor:(unsigned short)highFreqMotor
 {
-    Controller* controller = [_controllers objectForKey:[NSNumber numberWithInteger:controllerNumber]];
+    Controller* controller = [self controllerForNumber:controllerNumber];
     if (controller == nil && controllerNumber == 0 && _oscEnabled) {
         // TODO: Rumble emulation for OSC
     }
@@ -74,7 +104,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 -(void) rumbleTriggers:(uint16_t)controllerNumber leftTrigger:(uint16_t)leftTrigger rightTrigger:(uint16_t)rightTrigger
 {
-    Controller* controller = [_controllers objectForKey:[NSNumber numberWithInteger:controllerNumber]];
+    Controller* controller = [self controllerForNumber:controllerNumber];
     if (controller == nil && controllerNumber == 0 && _oscEnabled) {
         // TODO: Trigger rumble emulation for OSC
     }
@@ -90,7 +120,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 - (void) setMotionEventState:(uint16_t)controllerNumber motionType:(uint8_t)motionType reportRateHz:(uint16_t)reportRateHz
 {
     if (@available(iOS 14.0, tvOS 14.0, *)) {
-        Controller* controller = [_controllers objectForKey:[NSNumber numberWithInteger:controllerNumber]];
+        Controller* controller = [self controllerForNumber:controllerNumber];
         if (controller == nil) {
             // No connected controller for this player
             return;
@@ -177,7 +207,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 -(void) setControllerLed:(uint16_t)controllerNumber r:(uint8_t)r g:(uint8_t)g b:(uint8_t)b {
     if (@available(iOS 14.0, tvOS 14.0, *)) {
-        Controller* controller = [_controllers objectForKey:[NSNumber numberWithInteger:controllerNumber]];
+        Controller* controller = [self controllerForNumber:controllerNumber];
         if (controller == nil) {
             // No connected controller for this player
             return;
@@ -388,23 +418,32 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 // which it does only for a full-screen window. In a window (Stage Manager,
 // iPadOS windowing) the mouse arrives as ordinary pointer events instead, so
 // StreamView handles it and GCMouse stays quiet to avoid double input.
+static _Atomic BOOL sExfilMouseOwns = NO;
+
 +(BOOL) gcMouseOwnsInput {
 #if TARGET_OS_TV
     return YES;
 #else
+    // UIKit can only be asked on the main thread; mouse callbacks run on the input queue
+    // and read the answer the main thread last worked out
+    if (![NSThread isMainThread]) {
+        return sExfilMouseOwns;
+    }
+    BOOL owns = NO;
     if (@available(iOS 14.0, *)) {
-        if ([GCMouse current] == nil) {
-            return NO;
-        }
-        for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
-            if ([scene isKindOfClass:[UIWindowScene class]] &&
-                scene.session.role == UIWindowSceneSessionRoleApplication &&
-                ((UIWindowScene*)scene).pointerLockState.isLocked) {
-                return YES;
+        if ([GCMouse current] != nil) {
+            for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+                if ([scene isKindOfClass:[UIWindowScene class]] &&
+                    scene.session.role == UIWindowSceneSessionRoleApplication &&
+                    ((UIWindowScene*)scene).pointerLockState.isLocked) {
+                    owns = YES;
+                    break;
+                }
             }
         }
     }
-    return NO;
+    sExfilMouseOwns = owns;
+    return owns;
 #endif
 }
 
@@ -733,7 +772,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
         
         if (useLegacyPausedHandler) {
             controller.controllerPausedHandler = ^(GCController *controller) {
-                Controller* limeController = [self->_controllers objectForKey:[NSNumber numberWithInteger:controller.playerIndex]];
+                Controller* limeController = [self controllerForNumber:controller.playerIndex];
                 
                 // Get off the main thread
                 dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
@@ -758,8 +797,11 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
                 }
             }
             
+            if (@available(iOS 13.0, tvOS 13.0, *)) {
+                controller.handlerQueue = ExfilInputQueue();
+            }
             controller.extendedGamepad.valueChangedHandler = ^(GCExtendedGamepad *gamepad, GCControllerElement *element) {
-                Controller* limeController = [self->_controllers objectForKey:[NSNumber numberWithInteger:gamepad.controller.playerIndex]];
+                Controller* limeController = [self controllerForNumber:gamepad.controller.playerIndex];
                 short leftStickX, leftStickY;
                 short rightStickX, rightStickY;
                 unsigned char leftTrigger, rightTrigger;
@@ -885,6 +927,9 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 }
 
 -(void) registerMouseCallbacks:(GCMouse*) mouse API_AVAILABLE(ios(14.0)) {
+    mouse.handlerQueue = ExfilInputQueue();
+    // Work out pointer ownership now, on the main thread, for the input queue to read
+    dispatch_async(dispatch_get_main_queue(), ^{ (void)[ControllerSupport gcMouseOwnsInput]; });
     mouse.mouseInput.mouseMovedHandler = ^(GCMouseInput * _Nonnull mouse, float deltaX, float deltaY) {
         if (![ControllerSupport gcMouseOwnsInput]) {
             return;
@@ -1051,7 +1096,9 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
             // Prepare controller haptics for use
             [self initializeControllerHaptics:limeController];
 
-            [_controllers setObject:limeController forKey:[NSNumber numberWithInteger:controller.playerIndex]];
+            @synchronized(_controllers) {
+                [_controllers setObject:limeController forKey:[NSNumber numberWithInteger:controller.playerIndex]];
+            }
             
             Log(LOG_I, @"Assigning controller index: %d", i);
             return limeController;
@@ -1116,7 +1163,9 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 -(NSUInteger) getConnectedGamepadCount
 {
-    return _controllers.count;
+    @synchronized(_controllers) {
+        return _controllers.count;
+    }
 }
 
 -(id) initWithConfig:(StreamConfiguration*)streamConfig delegate:(id<ControllerSupportDelegate>)delegate
@@ -1203,7 +1252,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
         self->_controllerNumbers &= ~(1 << controller.playerIndex);
         Log(LOG_I, @"Unassigning controller index: %ld", (long)controller.playerIndex);
         
-        Controller* limeController = [self->_controllers objectForKey:[NSNumber numberWithInteger:controller.playerIndex]];
+        Controller* limeController = [self controllerForNumber:controller.playerIndex];
         if (limeController) {
             // Stop haptics on this controller
             [self cleanupControllerHaptics:limeController];
@@ -1222,7 +1271,9 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
             
             // Inform the server of the updated active gamepads before removing this controller
             [self updateFinished:limeController];
-            [self->_controllers removeObjectForKey:[NSNumber numberWithInteger:controller.playerIndex]];
+            @synchronized(self->_controllers) {
+                [self->_controllers removeObjectForKey:[NSNumber numberWithInteger:controller.playerIndex]];
+            }
             
             // Re-evaluate the on-screen control mode
             [self updateAutoOnScreenControlMode];
@@ -1254,6 +1305,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
             
             // Unregister for mouse events
             [self unregisterMouseCallbacks: mouse];
+            (void)[ControllerSupport gcMouseOwnsInput];
 
             // Re-evaluate the on-screen control mode
             [self updateAutoOnScreenControlMode];
@@ -1273,6 +1325,14 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
             // Re-evaluate the on-screen control mode
             [self updateAutoOnScreenControlMode];
         }];
+#if !TARGET_OS_TV
+        // Mouse callbacks read a cached answer to "is the pointer locked to us", so refresh it
+        // whenever the lock changes
+        _pointerLockObserver = [[NSNotificationCenter defaultCenter] addObserverForName:UIPointerLockStateDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
+            (void)[ControllerSupport gcMouseOwnsInput];
+        }];
+        (void)[ControllerSupport gcMouseOwnsInput];
+#endif
     }
     
     return self;
@@ -1280,7 +1340,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 -(void) connectionEstablished
 {
-    for (Controller* controller in [_controllers allValues]) {
+    for (Controller* controller in [self allControllers]) {
         // Report the controller arrival to the host if we haven't done so yet
         [self reportControllerArrival:controller];
     }
@@ -1295,6 +1355,10 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     [[NSNotificationCenter defaultCenter] removeObserver:_mouseDisconnectObserver];
     [[NSNotificationCenter defaultCenter] removeObserver:_keyboardConnectObserver];
     [[NSNotificationCenter defaultCenter] removeObserver:_keyboardDisconnectObserver];
+    if (_pointerLockObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:_pointerLockObserver];
+        _pointerLockObserver = nil;
+    }
     
     _controllerConnectObserver = nil;
     _controllerDisconnectObserver = nil;
@@ -1305,12 +1369,14 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     
     _controllerNumbers = 0;
     
-    for (Controller* controller in [_controllers allValues]) {
+    for (Controller* controller in [self allControllers]) {
         [self cleanupControllerHaptics:controller];
         [self cleanupControllerMotion:controller];
         [self cleanupControllerBattery:controller];
     }
-    [_controllers removeAllObjects];
+    @synchronized(_controllers) {
+        [_controllers removeAllObjects];
+    }
     
     for (GCController* controller in [GCController controllers]) {
         if ([ControllerSupport isSupportedGamepad:controller]) {

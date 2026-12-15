@@ -425,7 +425,7 @@ static UIColor* ExfilKeyFill(void) { return [UIColor colorWithWhite:1 alpha:0.09
     key.layer.cornerRadius = 9;
     key.layer.cornerCurve = kCACornerCurveContinuous;
     key.layer.borderWidth = 0.5;
-    key.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.25].CGColor;
+    key.layer.borderColor = [Utils exfilHairline].CGColor;
     key.contentEdgeInsets = UIEdgeInsetsMake(0, 12, 0, 12);
     key.translatesAutoresizingMaskIntoConstraints = NO;
     [key.heightAnchor constraintEqualToConstant:38].active = YES;
@@ -503,7 +503,7 @@ static UIColor* ExfilKeyFill(void) { return [UIColor colorWithWhite:1 alpha:0.09
 }
 
 - (void) exfilStyleKey:(UIButton*)key on:(BOOL)on {
-    UIColor* ink = on ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] : [Utils exfilBone];
+    UIColor* ink = on ? [Utils exfilInk] : [Utils exfilBone];
     key.backgroundColor = on ? [Utils exfilKhaki] : ExfilKeyFill();
     [key setTitleColor:ink forState:UIControlStateNormal];
     key.tintColor = ink;
@@ -746,6 +746,24 @@ static UIColor* ExfilKeyFill(void) { return [UIColor colorWithWhite:1 alpha:0.09
     }
 }
 
+// iOS cancels held keys when the app loses focus or a system shortcut fires; send the key-up
+// so nothing stays held on the PC
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    BOOL handled = NO;
+    
+    if (@available(iOS 13.4, tvOS 13.4, *)) {
+        for (UIPress* press in presses) {
+            if ([KeyboardSupport sendKeyEventForPress:press down:NO]) {
+                handled = YES;
+            }
+        }
+    }
+    
+    if (!handled) {
+        [super pressesCancelled:presses withEvent:event];
+    }
+}
+
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
     if ([self handleMouseButtonEvent:BUTTON_ACTION_RELEASE
                           forTouches:touches
@@ -776,6 +794,9 @@ static UIColor* ExfilKeyFill(void) { return [UIColor colorWithWhite:1 alpha:0.09
 }
 
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
+    // A cancelled touch (Control Center, a system gesture, an alert) must let go of any
+    // on-screen gamepad button it was holding, or that button stays down on the PC
+    [onScreenControls handleTouchUpEvent:touches];
     [touchHandler touchesCancelled:touches withEvent:event];
     [self handleMouseButtonEvent:BUTTON_ACTION_RELEASE
                       forTouches:touches

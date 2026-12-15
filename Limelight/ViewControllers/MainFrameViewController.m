@@ -37,7 +37,314 @@
 
 #include <Limelight.h>
 
+
+#import "AppAssetManager.h"
+
+#if !TARGET_OS_TV
+/// One choice in the app sheet
+@interface ExfilSheetAction : NSObject
+@property (nonatomic, copy) NSString* title;
+@property (nonatomic, copy) NSString* detail;
+@property (nonatomic, copy) NSString* symbol;
+@property (nonatomic) NSInteger style; // 0 primary, 1 normal, 2 destructive
+@property (nonatomic, copy) void (^handler)(void);
+@end
+@implementation ExfilSheetAction
++ (instancetype) title:(NSString*)title detail:(NSString*)detail symbol:(NSString*)symbol style:(NSInteger)style handler:(void (^)(void))handler {
+    ExfilSheetAction* a = [ExfilSheetAction new];
+    a.title = title; a.detail = detail; a.symbol = symbol; a.style = style; a.handler = handler;
+    return a;
+}
+@end
+
+/// The card that slides up when you tap a game or the desktop: art, status and
+/// one big clear choice, in place of the stock iOS action list
+@interface ExfilAppSheet : UIViewController
+@property (nonatomic, strong) TemporaryApp* app;
+@property (nonatomic, copy) NSString* status;
+@property (nonatomic) BOOL running;
+@property (nonatomic, strong) NSArray<ExfilSheetAction*>* actions;
+@end
+@implementation ExfilAppSheet {
+    UIStackView* _stack;
+    UIButton* _lookRow;
+}
+
+- (void) viewDidLoad {
+    [super viewDidLoad];
+    [Utils applyExfilBackgroundToView:self.view];
+    self.view.backgroundColor = [Utils exfilSurface];
+
+    // Header: box art (or a desktop symbol) beside the name and a live status
+    UIImageView* art = [[UIImageView alloc] init];
+    UIImage* box = [UIImage imageWithContentsOfFile:[AppAssetManager boxArtPathForApp:self.app]];
+    BOOL realArt = box != nil && !(box.size.width == 130.f && box.size.height == 180.f) && !(box.size.width == 628.f && box.size.height == 888.f);
+    if (realArt) {
+        art.image = box;
+        art.contentMode = UIViewContentModeScaleAspectFill;
+    } else {
+        art.image = [UIImage systemImageNamed:@"display" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:26 weight:UIImageSymbolWeightMedium]];
+        art.tintColor = [Utils exfilKhaki];
+        art.contentMode = UIViewContentModeCenter;
+        art.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
+    }
+    art.layer.cornerRadius = 14;
+    art.layer.cornerCurve = kCACornerCurveContinuous;
+    art.layer.borderWidth = 0.75;
+    art.layer.borderColor = [Utils exfilHairline].CGColor;
+    art.clipsToBounds = YES;
+    art.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [art.widthAnchor constraintEqualToConstant:realArt ? 58 : 64],
+        [art.heightAnchor constraintEqualToConstant:realArt ? 80 : 64],
+    ]];
+
+    UILabel* name = [[UILabel alloc] init];
+    name.text = self.app.name.uppercaseString;
+    name.font = [Utils exfilFontOfSize:26];
+    name.textColor = [Utils exfilBone];
+    name.adjustsFontSizeToFitWidth = YES;
+    name.minimumScaleFactor = 0.6;
+
+    UIView* dot = [[UIView alloc] init];
+    dot.backgroundColor = self.running ? [Utils exfilFlare] : [UIColor colorWithWhite:1 alpha:0.3];
+    dot.layer.cornerRadius = 3.5;
+    dot.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[[dot.widthAnchor constraintEqualToConstant:7], [dot.heightAnchor constraintEqualToConstant:7]]];
+    if (self.running) {
+        dot.layer.shadowColor = [Utils exfilFlare].CGColor;
+        dot.layer.shadowOpacity = 0.8;
+        dot.layer.shadowRadius = 4;
+        dot.layer.shadowOffset = CGSizeZero;
+    }
+    UILabel* status = [[UILabel alloc] init];
+    status.attributedText = [[NSAttributedString alloc] initWithString:self.status.uppercaseString attributes:@{
+        NSKernAttributeName: @1.2, NSFontAttributeName: [Utils exfilFontOfSize:14],
+        NSForegroundColorAttributeName: self.running ? [Utils exfilFlare] : [UIColor colorWithWhite:1 alpha:0.5] }];
+    UIStackView* statusRow = [[UIStackView alloc] initWithArrangedSubviews:@[dot, status]];
+    statusRow.spacing = 7;
+    statusRow.alignment = UIStackViewAlignmentCenter;
+
+    UIStackView* titles = [[UIStackView alloc] initWithArrangedSubviews:@[name, statusRow]];
+    titles.axis = UILayoutConstraintAxisVertical;
+    titles.spacing = 4;
+    titles.alignment = UIStackViewAlignmentLeading;
+    UIStackView* header = [[UIStackView alloc] initWithArrangedSubviews:@[art, titles]];
+    header.spacing = 16;
+    header.alignment = UIStackViewAlignmentCenter;
+
+    _stack = [[UIStackView alloc] initWithArrangedSubviews:@[header]];
+    _stack.axis = UILayoutConstraintAxisVertical;
+    _stack.spacing = 10;
+    [_stack setCustomSpacing:24 afterView:header];
+    for (NSUInteger i = 0; i < self.actions.count; i++) {
+        UIControl* row = [self rowForAction:self.actions[i] index:i];
+        [_stack addArrangedSubview:row];
+        if (self.actions[i].style == 0) [_stack setCustomSpacing:14 afterView:row];
+    }
+    _lookRow = [self lookRow];
+    [_stack addArrangedSubview:_lookRow];
+    [self updateLookRow];
+    _stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_stack];
+    UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [_stack.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:34],
+        [_stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:22],
+        [_stack.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-22],
+        [_stack.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [_stack.widthAnchor constraintLessThanOrEqualToConstant:520],
+    ]];
+    // As wide as the sheet allows, up to a comfortable reading width
+    NSLayoutConstraint* fill = [_stack.widthAnchor constraintEqualToAnchor:safe.widthAnchor constant:-44];
+    fill.priority = UILayoutPriorityRequired - 1;   // beats the labels' own widths, loses only to the 520 cap
+    fill.active = YES;
+}
+
+- (void) viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [Utils layoutExfilBackgroundInView:self.view];
+}
+
+// "Look": the skin this game streams in. Automatic follows the name; any pick sticks to this tile.
+- (UIButton*) lookRow {
+    UIButton* row = [UIButton buttonWithType:UIButtonTypeCustom];
+    row.backgroundColor = UIColor.clearColor;
+    row.layer.cornerRadius = 16;
+    row.layer.cornerCurve = kCACornerCurveContinuous;
+    row.layer.borderWidth = 0.75;
+    row.layer.borderColor = [Utils exfilHairline].CGColor;
+    row.showsMenuAsPrimaryAction = YES;
+    [row.heightAnchor constraintGreaterThanOrEqualToConstant:50].active = YES;
+    return row;
+}
+
+- (void) updateLookRow {
+    NSString* appName = self.app.name;
+    NSInteger chosen = [Utils exfilChosenSkinForApp:appName];
+    NSInteger guess = [Utils exfilGuessedSkinForApp:appName];
+    ExfilSkin skin = [Utils exfilSkinForApp:appName];
+    NSString* why = chosen >= 0 ? @"Picked for this game"
+                  : ([Utils exfilSkinMatchGames] && guess >= 0) ? @"Matched to this game"
+                  : @"Your usual look";
+
+    for (UIView* v in _lookRow.subviews.copy) if (v.tag == 7801) [v removeFromSuperview];
+    UIColor* accent = [Utils exfilAccentForSkin:skin];
+    UIView* swatch = [[UIView alloc] init];
+    swatch.backgroundColor = [Utils exfilSurfaceForSkin:skin];
+    swatch.layer.cornerRadius = 9;
+    swatch.layer.borderWidth = 4;
+    swatch.layer.borderColor = accent.CGColor;
+    swatch.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[[swatch.widthAnchor constraintEqualToConstant:18], [swatch.heightAnchor constraintEqualToConstant:18]]];
+    UIView* swatchBox = [[UIView alloc] init];
+    [swatchBox addSubview:swatch];
+    swatchBox.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[[swatchBox.widthAnchor constraintEqualToConstant:26], [swatch.centerXAnchor constraintEqualToAnchor:swatchBox.centerXAnchor],
+                                              [swatch.centerYAnchor constraintEqualToAnchor:swatchBox.centerYAnchor], [swatchBox.heightAnchor constraintEqualToConstant:18]]];
+
+    UILabel* title = [[UILabel alloc] init];
+    NSMutableAttributedString* t = [[NSMutableAttributedString alloc] initWithString:@"LOOK  " attributes:@{
+        NSKernAttributeName: @1.0, NSFontAttributeName: [Utils exfilFontOfSize:16], NSForegroundColorAttributeName: [[Utils exfilBone] colorWithAlphaComponent:0.6] }];
+    [t appendAttributedString:[[NSAttributedString alloc] initWithString:[Utils exfilSkinName:skin].uppercaseString attributes:@{
+        NSKernAttributeName: @1.0, NSFontAttributeName: [Utils exfilFontOfSize:16 skin:skin], NSForegroundColorAttributeName: accent }]];
+    title.attributedText = t;
+    UILabel* detail = [[UILabel alloc] init];
+    detail.text = why;
+    detail.font = [Utils exfilBodyFontOfSize:13];
+    detail.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.5];
+    UIStackView* text = [[UIStackView alloc] initWithArrangedSubviews:@[title, detail]];
+    text.axis = UILayoutConstraintAxisVertical;
+    text.spacing = 1;
+    UIImageView* chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.up.chevron.down" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold]]];
+    chevron.tintColor = [[Utils exfilBone] colorWithAlphaComponent:0.45];
+    [chevron setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    UIStackView* line = [[UIStackView alloc] initWithArrangedSubviews:@[swatchBox, text, chevron]];
+    line.spacing = 14;
+    line.alignment = UIStackViewAlignmentCenter;
+    line.userInteractionEnabled = NO;
+    line.tag = 7801;
+    line.translatesAutoresizingMaskIntoConstraints = NO;
+    [_lookRow addSubview:line];
+    [NSLayoutConstraint activateConstraints:@[
+        [line.leadingAnchor constraintEqualToAnchor:_lookRow.leadingAnchor constant:18],
+        [line.trailingAnchor constraintEqualToAnchor:_lookRow.trailingAnchor constant:-18],
+        [line.topAnchor constraintEqualToAnchor:_lookRow.topAnchor constant:10],
+        [line.bottomAnchor constraintEqualToAnchor:_lookRow.bottomAnchor constant:-10],
+    ]];
+    _lookRow.accessibilityLabel = [NSString stringWithFormat:@"Look: %@. %@", [Utils exfilSkinName:skin], why];
+
+    __weak ExfilAppSheet* weakSelf = self;
+    void (^pick)(NSInteger) = ^(NSInteger value) {
+        [Utils setExfilChosenSkin:value forApp:appName];
+        [Utils exfilSelectionTick];
+        [weakSelf updateLookRow];
+    };
+    ExfilSkin automatic = ([Utils exfilSkinMatchGames] && guess >= 0) ? (ExfilSkin)guess : [Utils exfilHomeSkin];
+    UIAction* autoAction = [UIAction actionWithTitle:@"Automatic" image:[UIImage systemImageNamed:@"wand.and.stars"] identifier:nil handler:^(UIAction* a) { pick(-1); }];
+    autoAction.subtitle = [NSString stringWithFormat:@"%@ for now", [Utils exfilSkinName:automatic]];
+    autoAction.state = chosen < 0 ? UIMenuElementStateOn : UIMenuElementStateOff;
+    NSMutableArray* skins = [NSMutableArray array];
+    for (NSInteger i = 0; i < [Utils exfilSkinCount]; i++) {
+        UIAction* a = [UIAction actionWithTitle:[Utils exfilSkinName:(ExfilSkin)i] image:nil identifier:nil handler:^(UIAction* x) { pick(i); }];
+        a.subtitle = [Utils exfilSkinDetail:(ExfilSkin)i];
+        a.state = chosen == i ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [skins addObject:a];
+    }
+    _lookRow.menu = [UIMenu menuWithTitle:[NSString stringWithFormat:@"How %@ looks while you play", appName] children:@[
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[autoAction]],
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:skins],
+    ]];
+}
+
+- (CGFloat) fittingHeight {
+    [self loadViewIfNeeded];
+    CGFloat width = MIN(self.view.bounds.size.width > 0 ? self.view.bounds.size.width : 390, 564) - 44;
+    CGSize s = [_stack systemLayoutSizeFittingSize:CGSizeMake(width, 0) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    return 34 + s.height + 26;
+}
+
+- (UIControl*) rowForAction:(ExfilSheetAction*)action index:(NSUInteger)index {
+    UIButton* row = [UIButton buttonWithType:UIButtonTypeCustom];
+    row.tag = index;
+    BOOL primary = action.style == 0, danger = action.style == 2;
+    UIColor* ink = [Utils exfilInk];
+    UIColor* fg = primary ? ink : (danger ? [UIColor colorWithRed:0.96 green:0.52 blue:0.44 alpha:1] : [Utils exfilBone]);
+    row.backgroundColor = primary ? [Utils exfilKhaki] : [UIColor colorWithWhite:1 alpha:0.06];
+    row.layer.cornerRadius = 16;
+    row.layer.cornerCurve = kCACornerCurveContinuous;
+    if (!primary) {
+        row.layer.borderWidth = 0.75;
+        row.layer.borderColor = [Utils exfilHairline].CGColor;
+    } else {
+        row.layer.shadowColor = [Utils exfilKhaki].CGColor;
+        row.layer.shadowOpacity = 0.25;
+        row.layer.shadowRadius = 14;
+        row.layer.shadowOffset = CGSizeMake(0, 4);
+    }
+
+    UIImageView* icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:action.symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:primary ? 19 : 17 weight:UIImageSymbolWeightSemibold]]];
+    icon.tintColor = fg;
+    icon.contentMode = UIViewContentModeCenter;
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+    [icon.widthAnchor constraintEqualToConstant:26].active = YES;
+
+    UILabel* title = [[UILabel alloc] init];
+    title.attributedText = [[NSAttributedString alloc] initWithString:action.title.uppercaseString attributes:@{
+        NSKernAttributeName: @1.0, NSFontAttributeName: [Utils exfilFontOfSize:primary ? 21 : 18], NSForegroundColorAttributeName: fg }];
+    UIStackView* text = [[UIStackView alloc] initWithArrangedSubviews:@[title]];
+    text.axis = UILayoutConstraintAxisVertical;
+    text.spacing = 1;
+    if (action.detail.length > 0) {
+        UILabel* detail = [[UILabel alloc] init];
+        detail.text = action.detail;
+        detail.font = [Utils exfilBodyFontOfSize:14];
+        detail.textColor = [fg colorWithAlphaComponent:primary ? 0.7 : 0.55];
+        detail.numberOfLines = 0;
+        [text addArrangedSubview:detail];
+    }
+    UIStackView* line = [[UIStackView alloc] initWithArrangedSubviews:@[icon, text]];
+    line.spacing = 14;
+    line.alignment = UIStackViewAlignmentCenter;
+    line.userInteractionEnabled = NO;
+    line.translatesAutoresizingMaskIntoConstraints = NO;
+    [row addSubview:line];
+    [NSLayoutConstraint activateConstraints:@[
+        [line.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:18],
+        [line.trailingAnchor constraintLessThanOrEqualToAnchor:row.trailingAnchor constant:-18],
+        [line.topAnchor constraintEqualToAnchor:row.topAnchor constant:primary ? 16 : 13],
+        [line.bottomAnchor constraintEqualToAnchor:row.bottomAnchor constant:primary ? -16 : -13],
+        [row.heightAnchor constraintGreaterThanOrEqualToConstant:primary ? 64 : 54],
+    ]];
+    row.accessibilityLabel = action.title;
+    [row addTarget:self action:@selector(rowDown:) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+    [row addTarget:self action:@selector(rowUp:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
+    [row addTarget:self action:@selector(rowTapped:) forControlEvents:UIControlEventTouchUpInside];
+    return row;
+}
+
+- (void) rowDown:(UIButton*)row {
+    [UIView animateWithDuration:0.12 animations:^{ row.transform = CGAffineTransformMakeScale(0.97, 0.97); row.alpha = 0.85; }];
+}
+- (void) rowUp:(UIButton*)row {
+    [UIView animateWithDuration:0.2 animations:^{ row.transform = CGAffineTransformIdentity; row.alpha = 1; }];
+}
+- (void) rowTapped:(UIButton*)row {
+    [self rowUp:row];
+    ExfilSheetAction* action = self.actions[row.tag];
+    [Utils exfilImpact:action.style == 2 ? UIImpactFeedbackStyleMedium : UIImpactFeedbackStyleLight];
+    [self.presentingViewController dismissViewControllerAnimated:YES completion:^{
+        if (action.handler) action.handler();
+    }];
+}
+@end
+#endif
+
+static BOOL exfilWearingGameSkin = NO;
+
 @implementation MainFrameViewController {
+    UILabel* _exfilTitleLabel;     // the bar's title, held in the middle (see setTitle:)
+    BOOL _exfilOnScreen;           // between viewWillAppear and viewWillDisappear
     NSOperationQueue* _opQueue;
     TemporaryHost* _selectedHost;
     BOOL _showHiddenApps;
@@ -120,6 +427,7 @@ static NSMutableSet* hostList;
 #if !TARGET_OS_TV
     [self->_upButton setTitle:nil];
     self->_upButton.hidden = YES; // Exfil: no empty pill in the top bar
+    [self exfilSyncTitle];
 #endif
 }
 
@@ -127,6 +435,50 @@ static NSMutableSet* hostList;
 #if !TARGET_OS_TV
     [self->_upButton setTitle:@"Select New Host"];
     self->_upButton.hidden = NO;
+    [self exfilSyncTitle];
+#endif
+}
+
+// Exfil: on wide screens (the Duo opened, iPad) iOS 26 sets the bar's title
+// next to the left button instead of in the middle. Draw it ourselves, centred
+// on the bar, and keep the system one empty.
+- (void)setTitle:(NSString*)title {
+    [super setTitle:title];
+    [self exfilSyncTitle];
+}
+
+- (void)exfilSyncTitle {
+#if !TARGET_OS_TV
+    UINavigationBar* bar = self.navigationController.navigationBar;
+    if (bar == nil) return;
+    if (_exfilTitleLabel == nil || _exfilTitleLabel.superview != bar) {
+        [_exfilTitleLabel removeFromSuperview];
+        _exfilTitleLabel = [[UILabel alloc] init];
+        _exfilTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _exfilTitleLabel.textAlignment = NSTextAlignmentCenter;
+        _exfilTitleLabel.adjustsFontSizeToFitWidth = YES;
+        _exfilTitleLabel.minimumScaleFactor = 0.6;
+        _exfilTitleLabel.accessibilityTraits = UIAccessibilityTraitHeader;
+        [bar addSubview:_exfilTitleLabel];
+        [NSLayoutConstraint activateConstraints:@[
+            [_exfilTitleLabel.centerXAnchor constraintEqualToAnchor:bar.centerXAnchor],
+            [_exfilTitleLabel.centerYAnchor constraintEqualToAnchor:bar.centerYAnchor constant:-5],
+            // clear of the Settings button on the left and the host button on the right
+            [_exfilTitleLabel.widthAnchor constraintLessThanOrEqualToAnchor:bar.widthAnchor constant:-2 * 150],
+        ]];
+    }
+    NSDictionary* attrs = bar.standardAppearance.titleTextAttributes ?: @{};
+    _exfilTitleLabel.attributedText = [[NSAttributedString alloc] initWithString:self.title ?: @"" attributes:attrs];
+    // With a host's button on the right ("Select New Host") there isn't room to
+    // centre it without overlapping: let iOS place the title then
+    BOOL useOwn = _upButton == nil || _upButton.hidden;
+    _exfilTitleLabel.hidden = !useOwn || !_exfilOnScreen;
+    if (useOwn && self.navigationItem.titleView == nil) {
+        self.navigationItem.titleView = [[UIView alloc] initWithFrame:CGRectZero];
+    }
+    else if (!useOwn && self.navigationItem.titleView != nil) {
+        self.navigationItem.titleView = nil;
+    }
 #endif
 }
 
@@ -587,6 +939,26 @@ static NSMutableSet* hostList;
     [self addHostClicked];
 }
 
+- (void) exfilFirstLaunchSteps {
+    UIViewController* top = [self activeViewController];
+    if (top.presentedViewController != nil || self.view.window == nil) return;
+    if ([ExfilTermsLauncher needsAgreement]) {
+        [self hideLoadingFrame:^{
+            [[self activeViewController] presentViewController:[ExfilTermsLauncher makeAgreementViewControllerOnAgree:^{
+                [self exfilFirstLaunchSteps];
+            }] animated:YES completion:nil];
+        }];
+        return;
+    }
+    BOOL empty = YES;   // no paired PC yet (one found on the Wi-Fi still needs setting up)
+    @synchronized(hostList) {
+        for (TemporaryHost* h in hostList) if (h.pairState == PairStatePaired) empty = NO;
+    }
+    if (empty && [RemotePlayGuideLauncher shouldShowOnFirstLaunch]) {
+        [self exfilShowRemotePlayGuide];
+    }
+}
+
 - (void) exfilShowRemotePlayGuide {
     [[self activeViewController] presentViewController:[RemotePlayGuideLauncher makeViewController] animated:YES completion:nil];
 }
@@ -720,6 +1092,10 @@ static NSMutableSet* hostList;
         Log(LOG_I, @"Lighter stream (%@, mode %ld): %dx%d at %d FPS, %d kbps", [Utils exfilOnCellular] ? @"cellular" : @"away",
             (long)[Utils exfilLightMode], _streamConfig.width, _streamConfig.height, _streamConfig.frameRate, _streamConfig.bitRate);
     }
+    if ([Utils exfilSpeedCapKbps] > 0 && [Utils exfilSpeedCapKbps] < _streamConfig.bitRate) {
+        _streamConfig.bitRate = [Utils exfilSpeedCapKbps];
+        Log(LOG_I, @"Using the speed test's cap: %d kbps", _streamConfig.bitRate);
+    }
 #endif
 #if !TARGET_OS_TV
     // Exfil: "sops" is what makes Apollo build a phone-shaped virtual screen and
@@ -818,28 +1194,9 @@ static NSMutableSet* hostList;
 #endif
 
     TemporaryApp* currentApp = [self findRunningApp:app.host];
-    
-    NSString* message;
-    
-    if (currentApp == nil || [app.id isEqualToString:currentApp.id]) {
-        if (app.hidden) {
-            message = @"Hidden";
-        }
-        else {
-            message = @"";
-        }
-    }
-    else {
-        message = [NSString stringWithFormat:@"%@ is currently running", currentApp.name];
-    }
-    
-    UIAlertController* alertController = [UIAlertController
-                                          alertControllerWithTitle: app.name
-                                          message:message
-                                          preferredStyle:UIAlertControllerStyleActionSheet];
-    
-    [alertController addAction:[UIAlertAction
-                                actionWithTitle:currentApp == nil ? @"Launch App" : ([app.id isEqualToString:currentApp.id] ? @"Resume App" : @"Resume Running App") style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
+
+    BOOL same = currentApp != nil && [app.id isEqualToString:currentApp.id];
+    void (^launch)(void) = ^{
         if (currentApp != nil) {
             Log(LOG_I, @"Resuming application: %@", currentApp.name);
             [self prepareToStreamApp:currentApp];
@@ -850,11 +1207,8 @@ static NSMutableSet* hostList;
         }
 
         [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
-    }]];
-    
-    if (currentApp != nil) {
-        [alertController addAction:[UIAlertAction actionWithTitle:
-                                    [app.id isEqualToString:currentApp.id] ? @"Quit App" : @"Quit Running App and Start" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action){
+    };
+    void (^quit)(void) = ^{
                                         Log(LOG_I, @"Quitting application: %@", currentApp.name);
                                         [self showLoadingFrame: ^{
                                             dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
@@ -915,28 +1269,72 @@ static NSMutableSet* hostList;
                                             });
                                         }];
                                         
-                                    }]];
-    }
-
-    if (currentApp == nil || ![app.id isEqualToString:currentApp.id] || app.hidden) {
-        [alertController addAction:[UIAlertAction actionWithTitle:app.hidden ? @"Show App" : @"Hide App"
-                                                            style:app.hidden ? UIAlertActionStyleDefault : UIAlertActionStyleDestructive
-                                                          handler:^(UIAlertAction* action) {
+    };
+    void (^toggleHidden)(void) = ^{
             app.hidden = !app.hidden;
             [self updateAppEntry:app forHost:app.host];
             
             // Don't call updateAppsForHost because that will nuke this
             // app immediately if we're not showing hidden apps.
-        }]];
-    }
-    
-    [alertController addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    };
 
-    // these two lines are required for iPad support of UIAlertSheet
-    alertController.popoverPresentationController.sourceView = view;
-    
-    alertController.popoverPresentationController.sourceRect = CGRectMake(view.bounds.size.width / 2.0, view.bounds.size.height / 2.0, 1.0, 1.0); // center of the view
+#if !TARGET_OS_TV
+    NSMutableArray<ExfilSheetAction*>* actions = [NSMutableArray array];
+    NSString* status;
+    if (currentApp == nil) {
+        status = app.hidden ? @"Hidden · ready to start" : [NSString stringWithFormat:@"Ready on %@", app.host.name];
+        [actions addObject:[ExfilSheetAction title:@"Start" detail:nil symbol:@"play.fill" style:0 handler:launch]];
+    } else if (same) {
+        status = [NSString stringWithFormat:@"Running on %@", app.host.name];
+        [actions addObject:[ExfilSheetAction title:@"Resume" detail:@"Pick up right where you left off" symbol:@"play.fill" style:0 handler:launch]];
+        [actions addObject:[ExfilSheetAction title:[NSString stringWithFormat:@"Quit %@", app.name] detail:@"Closes it on the PC" symbol:@"xmark" style:2 handler:quit]];
+    } else {
+        status = [NSString stringWithFormat:@"%@ is running", currentApp.name];
+        [actions addObject:[ExfilSheetAction title:[NSString stringWithFormat:@"Back to %@", currentApp.name] detail:@"Keep playing what's already open" symbol:@"play.fill" style:0 handler:launch]];
+        [actions addObject:[ExfilSheetAction title:[NSString stringWithFormat:@"Switch to %@", app.name] detail:[NSString stringWithFormat:@"Quits %@ first", currentApp.name] symbol:@"arrow.left.arrow.right" style:1 handler:quit]];
+    }
+    if (currentApp == nil || !same || app.hidden) {
+        [actions addObject:[ExfilSheetAction title:app.hidden ? @"Show in list" : @"Hide from list" detail:nil symbol:app.hidden ? @"eye" : @"eye.slash" style:1 handler:toggleHidden]];
+    }
+
+    ExfilAppSheet* sheet = [[ExfilAppSheet alloc] init];
+    sheet.app = app;
+    sheet.status = status;
+    sheet.running = same;
+    sheet.actions = actions;
+    sheet.modalPresentationStyle = UIModalPresentationPageSheet;
+    UISheetPresentationController* presenter = sheet.sheetPresentationController;
+    if (presenter != nil) {
+        if (@available(iOS 16.0, *)) {
+            __weak ExfilAppSheet* weakSheet = sheet;
+            presenter.detents = @[[UISheetPresentationControllerDetent customDetentWithIdentifier:@"fit" resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+                return MIN(context.maximumDetentValue, [weakSheet fittingHeight]);
+            }]];
+        } else {
+            presenter.detents = @[[UISheetPresentationControllerDetent mediumDetent]];
+        }
+        presenter.prefersGrabberVisible = YES;
+        presenter.preferredCornerRadius = 28;
+        presenter.prefersEdgeAttachedInCompactHeight = YES;
+        presenter.widthFollowsPreferredContentSizeWhenEdgeAttached = YES;
+    }
+    sheet.preferredContentSize = CGSizeMake(480, 0);
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [[self activeViewController] presentViewController:sheet animated:YES completion:nil];
+#else
+    UIAlertController* alertController = [UIAlertController alertControllerWithTitle:app.name
+        message:currentApp == nil ? (app.hidden ? @"Hidden" : @"") : (same ? @"" : [NSString stringWithFormat:@"%@ is currently running", currentApp.name])
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    [alertController addAction:[UIAlertAction actionWithTitle:currentApp == nil ? @"Launch App" : (same ? @"Resume App" : @"Resume Running App") style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { launch(); }]];
+    if (currentApp != nil) {
+        [alertController addAction:[UIAlertAction actionWithTitle:same ? @"Quit App" : @"Quit Running App and Start" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* a) { quit(); }]];
+    }
+    if (currentApp == nil || !same || app.hidden) {
+        [alertController addAction:[UIAlertAction actionWithTitle:app.hidden ? @"Show App" : @"Hide App" style:app.hidden ? UIAlertActionStyleDefault : UIAlertActionStyleDestructive handler:^(UIAlertAction* a) { toggleHidden(); }]];
+    }
+    [alertController addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [[self activeViewController] presentViewController:alertController animated:YES completion:nil];
+#endif
 }
 
 - (void) appClicked:(TemporaryApp *)app view:(UIView *)view {
@@ -992,6 +1390,15 @@ static NSMutableSet* hostList;
     if ([segue.destinationViewController isKindOfClass:[StreamFrameViewController class]]) {
         StreamFrameViewController* streamFrame = segue.destinationViewController;
         streamFrame.streamConfig = _streamConfig;
+#if !TARGET_OS_TV
+        // The stream wears the game's look; the list keeps the usual one
+        ExfilSkin gameSkin = [Utils exfilSkinForApp:_streamConfig.appName];
+        if (gameSkin != [Utils exfilHomeSkin]) {
+            [Utils setExfilSessionSkin:gameSkin];
+            [Utils applyExfilThemeToWindow:self.view.window];
+            exfilWearingGameSkin = YES;
+        }
+#endif
     }
 }
 
@@ -1219,6 +1626,13 @@ static NSMutableSet* hostList;
 - (void)viewDidAppear:(BOOL)animated
 {
     [super viewDidAppear:animated];
+#if !TARGET_OS_TV
+    if (exfilWearingGameSkin) {   // back from a stream in a game's look
+        exfilWearingGameSkin = NO;
+        [Utils setExfilSessionSkin:-1];
+        [Utils applyExfilThemeToWindow:self.view.window];
+    }
+#endif
     
 #if !TARGET_OS_TV
     [[self revealViewController] setPrimaryViewController:self];
@@ -1238,19 +1652,13 @@ static NSMutableSet* hostList;
     [self handlePendingShortcutAction];
 
 #if !TARGET_OS_TV
-    // Exfil: first launch with no PCs saved walks through the whole setup
+    // Exfil: the terms of use first (first launch, or when they change), then
+    // a first launch with no PCs saved walks through the whole setup
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        BOOL empty = YES;   // no paired PC yet (one found on the Wi-Fi still needs setting up)
-        @synchronized(hostList) {
-            for (TemporaryHost* h in hostList) if (h.pairState == PairStatePaired) empty = NO;
-        }
-        UIViewController* top = [self activeViewController];
-        if (empty && top.presentedViewController == nil && self.view.window != nil
-            && [RemotePlayGuideLauncher shouldShowOnFirstLaunch]) {
-            [self exfilShowRemotePlayGuide];
-        }
+        [self exfilFirstLaunchSteps];
     });
 #endif
+   // no paired PC yet (one found on the Wi-Fi still needs setting up)
     
     [[NSNotificationCenter defaultCenter] addObserver: self
                                              selector: @selector(handleReturnToForeground)
@@ -1266,6 +1674,8 @@ static NSMutableSet* hostList;
 - (void)viewWillAppear:(BOOL)animated
 {
     [super viewWillAppear:animated];
+    _exfilOnScreen = YES;
+    [self exfilSyncTitle];
     
     // We can get here on home press while streaming
     // since the stream view segues to us just before
@@ -1279,6 +1689,13 @@ static NSMutableSet* hostList;
     // view, so we won't get a return to active notification
     // for that which would normally fire beginForegroundRefresh.
     [self beginForegroundRefresh];
+}
+
+- (void)viewWillDisappear:(BOOL)animated
+{
+    [super viewWillDisappear:animated];
+    _exfilOnScreen = NO;
+    _exfilTitleLabel.hidden = YES;   // the stream screen shares this bar
 }
 
 - (void)viewDidDisappear:(BOOL)animated
@@ -1397,6 +1814,27 @@ static NSMutableSet* hostList;
     
     [hostScrollView addSubview:addComp];
     [hostScrollView setContentSize:CGSizeMake(prevEdge + addComp.frame.size.width, hostScrollView.frame.size.height)];
+    [self exfilCenterHostRow];
+}
+
+// Exfil: the PCs are laid out from the left edge. When they all fit, slide the
+// row so it sits in the middle of the screen; when they don't, it scrolls as before.
+- (void)exfilCenterHostRow {
+    CGFloat minX = CGFLOAT_MAX, maxX = 0;
+    for (UIView* v in hostScrollView.subviews) {
+        if (![v isKindOfClass:[UIComputerView class]]) continue;
+        minX = MIN(minX, CGRectGetMinX(v.frame));
+        maxX = MAX(maxX, CGRectGetMaxX(v.frame));
+    }
+    if (minX == CGFLOAT_MAX) return;
+    CGFloat width = hostScrollView.bounds.size.width;
+    CGFloat shift = (width - (maxX - minX)) / 2 - minX;
+    if (maxX - minX > width) return;
+    for (UIView* v in hostScrollView.subviews) {
+        if (![v isKindOfClass:[UIComputerView class]]) continue;
+        v.center = CGPointMake(v.center.x + shift, v.center.y);
+    }
+    hostScrollView.contentSize = CGSizeMake(width, hostScrollView.frame.size.height);
 }
 
 - (float) getCompViewX:(UIComputerView*)comp addComp:(UIComputerView*)addComp prevEdge:(float)prevEdge {
@@ -1589,6 +2027,13 @@ static NSMutableSet* hostList;
     CGFloat screenWidth = self.view.window ? self.view.window.bounds.size.width : self.view.bounds.size.width;
     if (reveal != nil && screenWidth > 0) {
         reveal.rearViewRevealWidth = MIN(510, screenWidth - 64);
+    }
+    // Keep the PC row as wide as the screen (folding, unfolding, rotating) and centred
+    if (hostScrollView != nil && hostScrollView.frame.size.width != self.view.bounds.size.width) {
+        CGRect f = hostScrollView.frame;
+        f.size.width = self.view.bounds.size.width;
+        hostScrollView.frame = f;
+        [self exfilCenterHostRow];
     }
 }
 #endif

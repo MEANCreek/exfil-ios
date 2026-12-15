@@ -202,7 +202,8 @@ struct ControllerMapView: View {
                 if i < titles.count - 1 { Rectangle().fill(GS.line).frame(width: 1, height: 38) }
             }
         }
-        .overlay(Rectangle().stroke(GS.line, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: GS.smallCorner, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: GS.smallCorner, style: .continuous).stroke(GS.line, lineWidth: 1))
     }
 
     private var modeNote: String {
@@ -323,12 +324,12 @@ struct ControllerMapView: View {
                     .font(GS.din(13)).kerning(1)
                     .foregroundStyle(GS.khaki)
                     .padding(.horizontal, 8).padding(.vertical, 4)
-                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(GS.khaki.opacity(0.4), lineWidth: 0.75))
+                    .overlay(RoundedRectangle(cornerRadius: GS.smallCorner, style: .continuous).stroke(GS.khaki.opacity(0.4), lineWidth: 0.75))
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: GS.corner).fill(highlighted ? GS.flare.opacity(0.08) : GS.card))
-        .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke(highlighted ? GS.flare.opacity(0.5) : GS.line, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: GS.corner, style: .continuous).fill(highlighted ? GS.flare.opacity(0.08) : GS.card))
+        .overlay(RoundedRectangle(cornerRadius: GS.corner, style: .continuous).stroke(highlighted ? GS.flare.opacity(0.5) : GS.line, lineWidth: 1))
         .contentShape(Rectangle())
     }
 
@@ -417,8 +418,8 @@ struct ControllerMapView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(GS.bone)
                         .frame(width: 40, height: 40)
-                        .background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.black.opacity(0.45)))
-                        .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke(GS.khaki.opacity(0.28), lineWidth: 1))
+                        .background(RoundedRectangle(cornerRadius: GS.corner, style: .continuous).fill(Color.black.opacity(0.45)))
+                        .overlay(RoundedRectangle(cornerRadius: GS.corner, style: .continuous).stroke(GS.line, lineWidth: 1))
                 }
                 .accessibilityLabel("Close")
             }

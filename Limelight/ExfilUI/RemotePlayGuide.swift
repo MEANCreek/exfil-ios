@@ -143,8 +143,8 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(GS.bone)
                         .frame(width: 40, height: 40)
-                        .background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.black.opacity(0.45)))
-                        .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke(GS.khaki.opacity(0.28), lineWidth: 1))
+                        .background(RoundedRectangle(cornerRadius: GS.corner, style: .continuous).fill(Color.black.opacity(0.45)))
+                        .overlay(RoundedRectangle(cornerRadius: GS.corner, style: .continuous).stroke(GS.line, lineWidth: 1))
                 }
                 .accessibilityLabel("Close")
             }
@@ -171,8 +171,8 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
                         .foregroundStyle(GS.khaki)
                         .frame(height: 50)
                         .padding(.horizontal, 18)
-                        .background(RoundedRectangle(cornerRadius: 2).fill(GS.khaki.opacity(0.10)))
-                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(GS.khaki.opacity(0.45), lineWidth: 0.75))
+                        .background(RoundedRectangle(cornerRadius: GS.smallCorner, style: .continuous).fill(GS.khaki.opacity(0.10)))
+                        .overlay(RoundedRectangle(cornerRadius: GS.smallCorner, style: .continuous).stroke(GS.khaki.opacity(0.45), lineWidth: 0.75))
                 }
                 .buttonStyle(.plain)
             }
@@ -183,7 +183,7 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
                         .foregroundStyle(GS.ink)
                         .frame(maxWidth: .infinity)
                         .frame(height: 50)
-                        .background(RoundedRectangle(cornerRadius: 2).fill(GS.khaki))
+                        .background(RoundedRectangle(cornerRadius: GS.smallCorner, style: .continuous).fill(GS.khaki))
                 }
                 .buttonStyle(.plain)
             } else {
@@ -193,7 +193,7 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
                         .foregroundStyle(GS.ink)
                         .frame(maxWidth: .infinity)
                         .frame(height: 50)
-                        .background(RoundedRectangle(cornerRadius: 2).fill(GS.khaki))
+                        .background(RoundedRectangle(cornerRadius: GS.smallCorner, style: .continuous).fill(GS.khaki))
                 }
                 .buttonStyle(.plain)
             }
@@ -314,8 +314,8 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
                         .textSelection(.enabled)
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 2).fill(Color.black.opacity(0.5)))
-                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(GS.line, lineWidth: 1))
+                        .background(RoundedRectangle(cornerRadius: GS.smallCorner, style: .continuous).fill(Color.black.opacity(0.5)))
+                        .overlay(RoundedRectangle(cornerRadius: GS.smallCorner, style: .continuous).stroke(GS.line, lineWidth: 1))
                     Text("Then click Download for Windows.")
                         .font(GS.body(15))
                         .foregroundStyle(GS.bone.opacity(0.65))
@@ -391,8 +391,8 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
             .textSelection(.enabled)
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 2).fill(Color.black.opacity(0.5)))
-            .overlay(RoundedRectangle(cornerRadius: 2).stroke(GS.line, lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: GS.smallCorner, style: .continuous).fill(Color.black.opacity(0.5)))
+            .overlay(RoundedRectangle(cornerRadius: GS.smallCorner, style: .continuous).stroke(GS.line, lineWidth: 1))
     }
 
     private var phonePage: some View {
@@ -431,8 +431,8 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
             if tailscaleUp { Image(systemName: "checkmark").foregroundStyle(GS.flare) }
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.black.opacity(0.42)))
-        .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke((tailscaleUp ? GS.flare : GS.line).opacity(0.6), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: GS.corner, style: .continuous).fill(Color.black.opacity(0.42)))
+        .overlay(RoundedRectangle(cornerRadius: GS.corner, style: .continuous).stroke((tailscaleUp ? GS.flare : GS.line).opacity(0.6), lineWidth: 1))
     }
 
     private var addPage: some View {
@@ -454,6 +454,16 @@ struct SetupWalkthrough: View, ExfilGuideBlocks {
                          "Exfil shows a 4-digit PIN. On the PC, type it into the PAIR A PHONE box in Exfil PC and click PAIR. You only do this once.")
                 }
                 step(4, "Play", "Your PC appears in the list. Tap it, pick the game, and you're in.")
+            }
+            part("YOUR GAMES", symbol: "gamecontroller") {
+                tip("Desktop streams the whole PC. Steam Big Picture, if you see it, opens Steam's full-screen library so you can start any Steam game with a controller.")
+                tip(manual ? "Want a game to start straight from Exfil? Add it as an app in Apollo's settings page, or install Exfil PC and tick it under GAMES."
+                           : "Want a game to start straight from Exfil? In Exfil PC, tick it under GAMES and click Save. It gets its own tile with its cover, and tapping it starts the game like pressing Play.")
+                tip("Tarkov's tile opens the BSG Launcher. Press Play there yourself; Exfil doesn't touch games with anti-cheat.")
+            }
+            part("COMING FROM STEAM LINK?", symbol: "arrow.triangle.swap") {
+                tip("Exfil does the same job, for everything on the PC, not just Steam: Epic games, the BSG Launcher, or the plain desktop. It also fits the picture to your \(device) exactly and works away from home through Tailscale.")
+                tip("Disconnect Steam Link before you stream with Exfil. Two streams at once fight over the PC's screen and controls.")
             }
             part("IF IT DOESN'T CONNECT", symbol: "wrench.adjustable") {
                 tip(manual ? "Check the PC is on and awake, and Apollo is running (its icon is in the taskbar)."
@@ -489,11 +499,10 @@ extension ExfilGuideBlocks {
             VStack(alignment: .leading, spacing: 18) { content() }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: GS.corner)
+                .background(RoundedRectangle(cornerRadius: GS.corner, style: .continuous)
                     .fill(Color.black.opacity(0.42)))
-                .overlay(RoundedRectangle(cornerRadius: GS.corner)
+                .overlay(RoundedRectangle(cornerRadius: GS.corner, style: .continuous)
                     .stroke(GS.line, lineWidth: 1))
-                .overlay(GSBrackets().stroke(GS.khaki.opacity(0.7), lineWidth: 1.5))
         }
     }
 
@@ -508,7 +517,7 @@ extension ExfilGuideBlocks {
                 .font(GS.din(17))
                 .foregroundStyle(GS.ink)
                 .frame(width: 28, height: 28)
-                .background(RoundedRectangle(cornerRadius: 2).fill(GS.khaki))
+                .background(RoundedRectangle(cornerRadius: GS.smallCorner, style: .continuous).fill(GS.khaki))
             VStack(alignment: .leading, spacing: 6) {
                 Text(title.uppercased())
                     .font(GS.din(18))
@@ -540,8 +549,8 @@ extension ExfilGuideBlocks {
                 .foregroundStyle(filled ? GS.ink : GS.khaki)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 2).fill(filled ? GS.khaki : GS.khaki.opacity(0.10)))
-                .overlay(RoundedRectangle(cornerRadius: 2).stroke(GS.khaki.opacity(filled ? 0 : 0.45), lineWidth: 0.75))
+                .background(RoundedRectangle(cornerRadius: GS.smallCorner, style: .continuous).fill(filled ? GS.khaki : GS.khaki.opacity(0.10)))
+                .overlay(RoundedRectangle(cornerRadius: GS.smallCorner, style: .continuous).stroke(GS.khaki.opacity(filled ? 0 : 0.45), lineWidth: 0.75))
         }
         .buttonStyle(.plain)
         .padding(.top, 4)
@@ -607,8 +616,8 @@ struct MouseKeyboardGuide: View, ExfilGuideBlocks {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(GS.bone)
                             .frame(width: 40, height: 40)
-                            .background(RoundedRectangle(cornerRadius: GS.corner).fill(Color.black.opacity(0.45)))
-                            .overlay(RoundedRectangle(cornerRadius: GS.corner).stroke(GS.khaki.opacity(0.28), lineWidth: 1))
+                            .background(RoundedRectangle(cornerRadius: GS.corner, style: .continuous).fill(Color.black.opacity(0.45)))
+                            .overlay(RoundedRectangle(cornerRadius: GS.corner, style: .continuous).stroke(GS.line, lineWidth: 1))
                     }
                     .accessibilityLabel("Close")
                 }

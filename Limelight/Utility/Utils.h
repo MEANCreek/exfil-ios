@@ -6,6 +6,8 @@
 //  Copyright (c) 2014 Moonlight Stream. All rights reserved.
 //
 
+#import <UIKit/UIKit.h>
+
 // Set while the sound plays on the PC only: the phone drops the audio it receives
 extern volatile BOOL ExfilPhoneAudioMuted;
 
@@ -51,7 +53,37 @@ FOUNDATION_EXPORT NSString *const deviceName;
 
 #if !TARGET_OS_TV
 // Exfil's look: dark olive-black, worn khaki, a green flare accent.
-+ (UIColor*) exfilKhaki;
+// Skins: the whole look (accent, text, surfaces, lettering) follows the chosen one
+typedef NS_ENUM(NSInteger, ExfilSkin) {
+    ExfilSkinTactical = 0,   // olive and khaki, stencil lettering: Tarkov, shooters, survival
+    ExfilSkinClean,          // graphite and blue, SF lettering: remote work, everyday PC use
+    ExfilSkinNeon,           // indigo and cyan, wide lettering: racing, arcade, competitive
+    ExfilSkinEmber,          // warm umber and amber, serif lettering: RPGs, fantasy, adventure
+};
+extern NSString* const ExfilSkinChangedNotification;
++ (ExfilSkin) exfilSkin;                     // the look in effect: the game's while streaming, else the usual one
++ (ExfilSkin) exfilHomeSkin;                 // the usual look, chosen in Settings
++ (void) setExfilSkin:(ExfilSkin)skin;       // sets the usual look and rebuilds the app in it
+// Skins per game: a tile can have its own look, picked by hand or matched from its name
++ (BOOL) exfilSkinMatchGames;                // default YES
++ (void) setExfilSkinMatchGames:(BOOL)on;
++ (NSInteger) exfilChosenSkinForApp:(NSString*)appName;           // -1 = automatic
++ (void) setExfilChosenSkin:(NSInteger)skin forApp:(NSString*)appName;
++ (NSInteger) exfilGuessedSkinForApp:(NSString*)appName;          // -1 = no idea
++ (ExfilSkin) exfilSkinForApp:(NSString*)appName;                 // what a stream of this app will look like
++ (void) setExfilSessionSkin:(NSInteger)skin;                     // -1 clears; doesn't rebuild the app
++ (NSInteger) exfilSkinCount;
++ (NSString*) exfilSkinName:(ExfilSkin)skin;
++ (NSString*) exfilSkinDetail:(ExfilSkin)skin;
++ (UIColor*) exfilAccentForSkin:(ExfilSkin)skin;
++ (UIColor*) exfilTextForSkin:(ExfilSkin)skin;
++ (UIColor*) exfilSurfaceForSkin:(ExfilSkin)skin;
++ (UIFont*) exfilFontOfSize:(CGFloat)size skin:(ExfilSkin)skin;
++ (UIColor*) exfilInk;                                     // text and icons on the accent colour
++ (UIColor*) exfilBarColor;                                // darkest bars and backdrops
++ (UIColor*) exfilSurface;                                 // base of trays, sheets and panels
++ (UIColor*) exfilSurfaceWithAlpha:(CGFloat)alpha;
++ (UIColor*) exfilKhaki;                                   // the skin's accent
 + (UIColor*) exfilBone;
 + (UIColor*) exfilFlare;
 + (UIFont*) exfilFontOfSize:(CGFloat)size;      // Rajdhani Bold
@@ -62,7 +94,10 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (void) layoutExfilBackgroundInView:(UIView*)view;
 + (UIImage*) exfilTintedImage:(UIImage*)image;
 // Tarkov-style panels: near-square corners, thin hard borders, corner brackets
-+ (CGFloat) exfilCorner;                                   // 3pt
++ (CGFloat) exfilCorner;                                   // panels and cards
++ (CGFloat) exfilSmallCorner;                              // buttons and chips
++ (UIColor*) exfilHairline;                                // resting button outline
++ (UIColor*) exfilShade:(CGFloat)k;                    // the surface colour, lighter (>1) or darker (<1)
 + (UIColor*) exfilPanelColor;                              // flat dark panel fill
 + (UIColor*) exfilLineColor;                               // thin panel border
 + (void) styleExfilPanel:(UIView*)view;                    // fill, border, corners and brackets
@@ -125,6 +160,8 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (void) setExfilSessionMode:(NSInteger)mode;
 + (BOOL) exfilLightModeActive;            // a lighter mode is in effect
 + (int) exfilLightBitrateKbps;            // cap for that mode (0 = no cap)
++ (int) exfilSpeedCapKbps;                // cap picked from a speed test for this kind of network (0 = none)
++ (void) setExfilSpeedCapKbps:(int)kbps;
 + (BOOL) exfilAutoFadeControls;          // default YES
 + (void) setExfilAutoFadeControls:(BOOL)on;
 + (BOOL) exfilIsTailscaleAddress:(NSString*)address;   // 100.64/10 or fd7a:115c:a1e0::/48, port optional
@@ -137,9 +174,49 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (void) setExfilLookSensitivity:(double)value;
 + (void) exfilImpact:(UIImpactFeedbackStyle)style;
 + (void) exfilSelectionTick;
+
+// Exfil "Make it yours": how the stream controls look. A change posts
+// ExfilLookChangedNotification; controls already on screen restyle themselves.
++ (UIColor*) exfilCustomAccent;                     // nil = the skin's own colour
++ (void) setExfilCustomAccent:(UIColor*)color;      // nil to go back to the skin's
++ (double) exfilPadOpacity;          // on-screen controller, 0.25 ... 1, default 1
++ (void) setExfilPadOpacity:(double)value;
++ (double) exfilPadScale;            // on-screen controller size, 0.7 ... 1.4, default 1
++ (void) setExfilPadScale:(double)value;
++ (NSInteger) exfilPadStyle;         // 0 glass, 1 solid, 2 outline
++ (void) setExfilPadStyle:(NSInteger)style;
++ (double) exfilDockOpacity;         // control bar, 0.35 ... 1, default 1
++ (void) setExfilDockOpacity:(double)value;
++ (NSInteger) exfilDockSize;         // 0 compact, 1 regular, 2 large
++ (void) setExfilDockSize:(NSInteger)size;
++ (NSInteger) exfilHudTextSize;      // connection monitor text: 0 small, 1 regular, 2 large
++ (void) setExfilHudTextSize:(NSInteger)size;
++ (double) exfilHudOpacity;          // connection monitor, 0.35 ... 1, default 1
++ (void) setExfilHudOpacity:(double)value;
++ (NSInteger) exfilHudCorner;        // where it starts: 0 top left, 1 top middle, 2 top right
++ (void) setExfilHudCorner:(NSInteger)corner;  // also forgets where it was dragged to
++ (NSInteger) exfilStripSide;        // scroll strip: 0 right, 1 left
++ (void) setExfilStripSide:(NSInteger)side;
++ (NSInteger) exfilStripLength;      // scroll strip: 0 short, 1 regular, 2 tall
++ (void) setExfilStripLength:(NSInteger)length;
++ (NSInteger) exfilMacroStyle;       // portrait keybind buttons: 0 subtle, 1 filled, 2 outline
++ (void) setExfilMacroStyle:(NSInteger)style;
++ (NSInteger) exfilMacroTextSize;    // 0 small, 1 regular, 2 large
++ (void) setExfilMacroTextSize:(NSInteger)size;
++ (UIImage*) exfilTrackpadImage;     // nil when none was chosen
++ (void) setExfilTrackpadImage:(UIImage*)image;     // nil removes it
++ (double) exfilTrackpadDim;         // darkening over the picture, 0 ... 0.85, default 0.45
++ (void) setExfilTrackpadDim:(double)value;
++ (BOOL) exfilTrackpadLabels;        // "TRACKPAD" and the gesture hint on the pad
++ (void) setExfilTrackpadLabels:(BOOL)on;
++ (void) resetExfilLook;
 #endif
 
 @end
+
+#if !TARGET_OS_TV
+extern NSString* const ExfilLookChangedNotification;
+#endif
 
 @interface NSString (NSStringWithTrim)
 

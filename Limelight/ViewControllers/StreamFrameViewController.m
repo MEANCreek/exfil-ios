@@ -15,6 +15,7 @@
 #import "ExfilGamepad.h"
 #import "DataManager.h"
 #import "Utils.h"
+#import "Connection.h"
 
 #if !TARGET_OS_TV
 #include <Limelight.h>
@@ -123,7 +124,7 @@ static UIImageSymbolConfiguration* ExfilSymbolConfig(CGFloat size) {
 }
 @end
 
-/// Flat, near-square dark panel with corner brackets (dock, scroll strip, monitor)
+/// Rounded, frosted dark panel (dock, scroll strip, monitor)
 @interface ExfilPanelEffectView : UIVisualEffectView
 @end
 @implementation ExfilPanelEffectView
@@ -135,10 +136,10 @@ static UIImageSymbolConfiguration* ExfilSymbolConfig(CGFloat size) {
 
 static UIVisualEffectView* ExfilPanelView(void) {
     ExfilPanelEffectView* view = [[ExfilPanelEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
-    view.contentView.backgroundColor = [UIColor colorWithRed:0.06 green:0.06 blue:0.052 alpha:0.72];
+    view.contentView.backgroundColor = [Utils exfilSurfaceWithAlpha:0.55];
     view.layer.cornerRadius = [Utils exfilCorner];
-    view.layer.cornerCurve = kCACornerCurveCircular;
-    view.layer.borderWidth = 1;
+    view.layer.cornerCurve = kCACornerCurveContinuous;
+    view.layer.borderWidth = 0.75;
     view.layer.borderColor = [Utils exfilLineColor].CGColor;
     view.clipsToBounds = YES;
     view.translatesAutoresizingMaskIntoConstraints = NO;
@@ -150,7 +151,7 @@ static UIVisualEffectView* ExfilGlassView(CGFloat cornerRadius) {
     UIVisualEffect* effect;
     if (@available(iOS 26.0, *)) {
         UIGlassEffect* glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
-        glass.tintColor = [UIColor colorWithRed:0.10 green:0.11 blue:0.08 alpha:0.55];
+        glass.tintColor = [Utils exfilSurfaceWithAlpha:0.55];
         glass.interactive = YES;
         effect = glass;
     } else {
@@ -160,7 +161,7 @@ static UIVisualEffectView* ExfilGlassView(CGFloat cornerRadius) {
     view.layer.cornerRadius = cornerRadius;
     view.layer.cornerCurve = kCACornerCurveContinuous;
     view.layer.borderWidth = 0.75;
-    view.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.28].CGColor;
+    view.layer.borderColor = [Utils exfilHairline].CGColor;
     view.clipsToBounds = YES;
     view.translatesAutoresizingMaskIntoConstraints = NO;
     [view.contentView addSubview:[[ExfilSheenView alloc] initWithFrame:view.contentView.bounds]];
@@ -393,7 +394,7 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
     // Lock badge shown while ADS is locked on
     UIView* ads = _buttons[@(ExfilRoleAds)];
     _adsLock = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"lock.fill" withConfiguration:ExfilSymbolConfig(11)]];
-    _adsLock.tintColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1];
+    _adsLock.tintColor = [Utils exfilInk];
     _adsLock.backgroundColor = [Utils exfilFlare];
     _adsLock.contentMode = UIViewContentModeCenter;
     _adsLock.frame = CGRectMake(0, 0, 22, 22);
@@ -407,7 +408,70 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
         if (ExfilRoleIsBindable(role.integerValue) && role.integerValue < kExfilCustomRoleBase) [self addKeyLabelForRole:role.integerValue];
     }
     [self reloadBindingLabels];
+    [self applyExfilLook];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(exfilLookChanged) name:ExfilLookChangedNotification object:nil];
     return self;
+}
+
+- (void) dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void) exfilLookChanged {
+    [self applyExfilLook];
+    [self setNeedsLayout];
+}
+
+/// Glass (the default), solid, or outline buttons, in the chosen accent
+- (void) applyExfilLook {
+    NSInteger style = [Utils exfilPadStyle];
+    NSMutableArray<UIVisualEffectView*>* views = [NSMutableArray array];
+    for (UIView* b in _buttons.allValues) if ([b isKindOfClass:[UIVisualEffectView class]]) [views addObject:(UIVisualEffectView*)b];
+    if ([_stickBase isKindOfClass:[UIVisualEffectView class]]) [views addObject:(UIVisualEffectView*)_stickBase];
+    for (UIVisualEffectView* v in views) {
+        UIView* sheen = nil;
+        for (UIView* sub in v.contentView.subviews) if ([sub isKindOfClass:[ExfilSheenView class]]) sheen = sub;
+        switch (style) {
+            case 1:   // solid
+                v.effect = nil;
+                v.backgroundColor = [Utils exfilShade:1.6];
+                v.layer.borderWidth = 1;
+                v.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35].CGColor;
+                sheen.hidden = YES;
+                break;
+            case 2:   // outline
+                v.effect = nil;
+                v.backgroundColor = [UIColor colorWithWhite:0 alpha:0.12];
+                v.layer.borderWidth = 2;
+                v.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.85].CGColor;
+                sheen.hidden = YES;
+                break;
+            default: {  // glass
+                UIVisualEffect* effect;
+                if (@available(iOS 26.0, *)) {
+                    UIGlassEffect* glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
+                    glass.tintColor = [Utils exfilSurfaceWithAlpha:0.55];
+                    glass.interactive = YES;
+                    effect = glass;
+                } else {
+                    effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
+                }
+                if (v.effect == nil) v.effect = effect;
+                v.backgroundColor = UIColor.clearColor;
+                v.layer.borderWidth = 0.75;
+                v.layer.borderColor = [Utils exfilHairline].CGColor;
+                sheen.hidden = NO;
+                break;
+            }
+        }
+        if (_editing && v != (UIVisualEffectView*)_stickBase) {
+            v.layer.borderWidth = MAX(v.layer.borderWidth, 1);
+            v.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.8].CGColor;
+        }
+        UIView* fill = [v viewWithTag:1];
+        fill.backgroundColor = [Utils exfilKhaki];
+    }
+    _stickKnob.backgroundColor = [Utils exfilKhaki];
 }
 
 - (void) addKeyLabelForRole:(NSInteger)role {
@@ -450,6 +514,7 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
     }
     if (_editBar) [self bringSubviewToFront:_editBar];
     [self reloadBindingLabels];
+    if (_stickKnob != nil) [self applyExfilLook];
 }
 
 - (UIView*) buttonWithTitle:(NSString*)title symbol:(NSString*)symbol radius:(CGFloat)r {
@@ -541,8 +606,10 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
     }
     _stickBase.center = _stickCenter;
     _stickKnob.center = _stickCenter;
-    _stickBase.alpha = _editing ? 1 : 0.55;
-    _stickKnob.alpha = _editing ? 1 : 0.72;
+    CGFloat look = _editing ? 1 : [Utils exfilPadOpacity];
+    _stickBase.alpha = _editing ? 1 : 0.55 * look;
+    _stickKnob.alpha = _editing ? 1 : 0.72 * look;
+    for (UIView* b in _buttons.allValues) b.alpha = look;
 }
 
 - (ExfilCombatRole) roleForPoint:(CGPoint)p {
@@ -574,7 +641,7 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
     UIView* b = _buttons[@(role)];
     UIView* fill = [b viewWithTag:1];
     UIView* ink = [b viewWithTag:2];
-    UIColor* color = pressed ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] : [Utils exfilBone];
+    UIColor* color = pressed ? [Utils exfilInk] : [Utils exfilBone];
     [UIView animateWithDuration:0.08 animations:^{
         fill.alpha = pressed ? 1 : 0;
         b.transform = pressed ? CGAffineTransformMakeScale(0.93, 0.93) : CGAffineTransformIdentity;
@@ -625,7 +692,7 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
         _sprinting = sprint;
         [self key:kVK_SHIFT down:sprint];
         [Utils exfilImpact:UIImpactFeedbackStyleMedium];
-        _stickBase.layer.borderColor = (sprint ? [Utils exfilFlare] : [[Utils exfilKhaki] colorWithAlphaComponent:0.35]).CGColor;
+        _stickBase.layer.borderColor = (sprint ? [Utils exfilFlare] : [Utils exfilHairline]).CGColor;
         _stickBase.layer.borderWidth = sprint ? 2 : 0.5;
     }
 }
@@ -635,8 +702,7 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
         [self key:k.shortValue down:NO];
     }
     _sprinting = NO;
-    _stickBase.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35].CGColor;
-    _stickBase.layer.borderWidth = 0.5;
+    [self applyExfilLook];   // back to the chosen style's border
     [UIView animateWithDuration:0.2 animations:^{ [self restStick]; }];
 }
 
@@ -834,7 +900,8 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
 
 - (CGFloat) scaleForRole:(NSInteger)role {
     NSNumber* scale = _layout[ExfilLayoutName(role)][@"s"];
-    return scale ? MIN(MAX(scale.doubleValue, 0.6), 1.8) : 1.0;
+    // Your size for this control, times the size picked for the whole controller
+    return (scale ? MIN(MAX(scale.doubleValue, 0.6), 1.8) : 1.0) * [Utils exfilPadScale];
 }
 
 - (UIView*) viewForRole:(NSInteger)role {
@@ -899,9 +966,9 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
         UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
         [button setTitle:title forState:UIControlStateNormal];
         button.titleLabel.font = [Utils exfilFontOfSize:18];
-        [button setTitleColor:primary ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] : [Utils exfilBone] forState:UIControlStateNormal];
+        [button setTitleColor:primary ? [Utils exfilInk] : [Utils exfilBone] forState:UIControlStateNormal];
         button.backgroundColor = primary ? [Utils exfilKhaki] : [UIColor colorWithWhite:1 alpha:0.08];
-        button.layer.cornerRadius = 2;
+        button.layer.cornerRadius = [Utils exfilSmallCorner];
         button.contentEdgeInsets = UIEdgeInsetsMake(6, 14, 6, 14);
         [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
         return button;
@@ -950,12 +1017,11 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
     _editing = editing;
     _editBar.hidden = !editing;
     [self selectRole:ExfilRoleNone];
-    for (NSNumber* role in _buttons) {
-        _buttons[role].layer.borderWidth = editing ? 1 : 0.5;
-        _buttons[role].layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:editing ? 0.8 : 0.35].CGColor;
+    [self applyExfilLook];   // the chosen style, with an accent outline while editing
+    if (editing) {
+        _stickBase.layer.borderWidth = MAX(_stickBase.layer.borderWidth, 1);
+        _stickBase.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.8].CGColor;
     }
-    _stickBase.layer.borderWidth = editing ? 1 : 0.5;
-    _stickBase.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:editing ? 0.8 : 0.35].CGColor;
     [self restStick];
     [self setNeedsLayout];
     [self layoutIfNeeded];
@@ -1324,7 +1390,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
     UIButtonConfiguration* closeConfig = [UIButtonConfiguration filledButtonConfiguration];
     closeConfig.baseBackgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.14];
     closeConfig.baseForegroundColor = [Utils exfilKhaki];
-    closeConfig.background.strokeColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35];
+    closeConfig.background.strokeColor = [Utils exfilHairline];
     closeConfig.background.strokeWidth = 0.75;
     closeConfig.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
     closeConfig.contentInsets = NSDirectionalEdgeInsetsMake(10, 22, 10, 22);
@@ -1407,17 +1473,17 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 
     _track = [[UIView alloc] init];
     _track.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.12];
-    _track.layer.cornerRadius = 3;
+    _track.layer.cornerRadius = [Utils exfilSmallCorner];
     _track.userInteractionEnabled = NO;
     [_glass.contentView addSubview:_track];
 
     _thumb = [[UIView alloc] init];
     _thumb.backgroundColor = [Utils exfilKhaki];
-    _thumb.layer.cornerRadius = 3;
+    _thumb.layer.cornerRadius = [Utils exfilSmallCorner] - 2;
     _thumb.layer.cornerCurve = kCACornerCurveContinuous;
     _thumb.userInteractionEnabled = NO;
     UIImageView* grip = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.up.chevron.down" withConfiguration:ExfilSymbolConfig(13)]];
-    grip.tintColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:0.9];
+    grip.tintColor = [[Utils exfilInk] colorWithAlphaComponent:0.9];
     grip.tag = 1;
     [_thumb addSubview:grip];
     [_glass.contentView addSubview:_thumb];
@@ -1556,6 +1622,9 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
     NSTimer* _dragTimer;
     UILabel* _label;
     UILabel* _hint;
+    UIImageView* _picture;   // the background you chose, if any
+    UIView* _dim;            // darkens it so the pad still reads as a pad
+    UIView* _press;          // tint while dragging
 }
 
 - (instancetype) initWithFrame:(CGRect)frame {
@@ -1563,6 +1632,19 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
         self.multipleTouchEnabled = YES;
         [Utils styleExfilPanel:self];
         self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035];
+        _picture = [[UIImageView alloc] init];
+        _picture.contentMode = UIViewContentModeScaleAspectFill;
+        _picture.clipsToBounds = YES;
+        _picture.userInteractionEnabled = NO;
+        [self addSubview:_picture];
+        _dim = [[UIView alloc] init];
+        _dim.backgroundColor = UIColor.blackColor;
+        _dim.userInteractionEnabled = NO;
+        [self addSubview:_dim];
+        _press = [[UIView alloc] init];
+        _press.alpha = 0;
+        _press.userInteractionEnabled = NO;
+        [self addSubview:_press];
         _label = [[UILabel alloc] init];
         _label.attributedText = [[NSAttributedString alloc] initWithString:@"TRACKPAD" attributes:@{
             NSFontAttributeName: [Utils exfilFontOfSize:15], NSKernAttributeName: @3,
@@ -1580,16 +1662,45 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
         _hint.userInteractionEnabled = NO;
         [self addSubview:_hint];
         self.accessibilityLabel = @"Trackpad";
+        [self applyExfilLook];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(applyExfilLook) name:ExfilLookChangedNotification object:nil];
     }
     return self;
+}
+
+- (void) dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void) applyExfilLook {
+    UIImage* image = [Utils exfilTrackpadImage];
+    _picture.image = image;
+    _picture.hidden = image == nil;
+    _dim.hidden = image == nil;
+    _dim.alpha = [Utils exfilTrackpadDim];
+    _press.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.14];
+    BOOL labels = [Utils exfilTrackpadLabels];
+    _label.hidden = !labels;
+    // On a picture the words need to be brighter to read
+    _label.attributedText = [[NSAttributedString alloc] initWithString:@"TRACKPAD" attributes:@{
+        NSFontAttributeName: [Utils exfilFontOfSize:15], NSKernAttributeName: @3,
+        NSForegroundColorAttributeName: [[Utils exfilKhaki] colorWithAlphaComponent:image != nil ? 0.75 : 0.35] }];
+    _hint.textColor = [[Utils exfilBone] colorWithAlphaComponent:image != nil ? 0.6 : 0.3];
+    [self setNeedsLayout];
 }
 
 - (void) layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    for (UIView* v in @[_picture, _dim, _press]) {
+        v.frame = self.bounds;
+        v.layer.cornerRadius = self.layer.cornerRadius;
+        v.layer.cornerCurve = self.layer.cornerCurve;
+        v.clipsToBounds = YES;
+    }
     _label.frame = CGRectMake(0, h / 2 - 12, w, 20);
     _hint.frame = CGRectMake(10, h - 20, w - 20, 14);
-    _hint.hidden = h < 90;
+    _hint.hidden = h < 90 || ![Utils exfilTrackpadLabels];
     [Utils layoutExfilBrackets:self];
 }
 
@@ -1629,7 +1740,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
         _dragging = YES;
         LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
         [Utils exfilImpact:UIImpactFeedbackStyleMedium];
-        self.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.12];
+        _press.alpha = 1;
     }
 }
 
@@ -1683,7 +1794,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
             LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
         });
     }
-    self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035];
+    _press.alpha = 0;
     _peak = 0;
 }
 
@@ -1694,7 +1805,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
     [_dragTimer invalidate];
     _dragTimer = nil;
     if (_dragging) { _dragging = NO; LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT); }
-    self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035];
+    _press.alpha = 0;
 }
 @end
 
@@ -1707,6 +1818,34 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 // the tray (and with it the stream above).
 
 static NSString* const kExfilPortraitKey = @"ExfilPortraitButtons";
+
+// Make it yours: the keybind buttons' resting look (subtle, filled, outline)
+static UIColor* ExfilMacroRestColor(void) {
+    switch ([Utils exfilMacroStyle]) {
+        case 1:  return [[Utils exfilKhaki] colorWithAlphaComponent:0.2];
+        case 2:  return UIColor.clearColor;
+        default: return [UIColor colorWithWhite:1 alpha:0.06];
+    }
+}
+static void ExfilStyleMacroBorder(UIButton* b, BOOL editing) {
+    switch ([Utils exfilMacroStyle]) {
+        case 1:
+            b.layer.borderWidth = 1;
+            b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:editing ? 0.9 : 0.45].CGColor;
+            break;
+        case 2:
+            b.layer.borderWidth = 1.5;
+            b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:editing ? 1 : 0.75].CGColor;
+            break;
+        default:
+            b.layer.borderWidth = 0.75;
+            b.layer.borderColor = (editing ? [[Utils exfilKhaki] colorWithAlphaComponent:0.7] : [Utils exfilHairline]).CGColor;
+            break;
+    }
+}
+static CGFloat ExfilMacroTextScale(void) {
+    return ((NSNumber*)@[@0.82, @1.0, @1.22][[Utils exfilMacroTextSize]]).doubleValue;
+}
 
 static NSDictionary* ExfilKeyBinding(int vk) { return @{ @"type": @"key", @"vk": @(vk), @"mods": @0 }; }
 
@@ -1751,13 +1890,13 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
 
 - (instancetype) initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
-        self.backgroundColor = [UIColor colorWithRed:0.07 green:0.075 blue:0.06 alpha:0.97];
+        self.backgroundColor = [Utils exfilSurfaceWithAlpha:0.97];
         _held = [NSMutableDictionary dictionary];
         _locked = [NSMutableSet set];
         _buttons = [NSMutableArray array];
 
         UIView* line = [[UIView alloc] init];
-        line.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.28];
+        line.backgroundColor = [Utils exfilHairline];
         line.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         line.frame = CGRectMake(0, 0, frame.size.width, 0.75);
         line.tag = 2;
@@ -1768,7 +1907,7 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
         handle.tag = 1;
         [self addSubview:handle];
         _grip = [[UIView alloc] init];
-        _grip.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.55];
+        _grip.backgroundColor = [UIColor colorWithWhite:1 alpha:0.32];
         _grip.layer.cornerRadius = 2.5;
         _grip.userInteractionEnabled = NO;
         [handle addSubview:_grip];
@@ -1790,10 +1929,10 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
         _addButton = [UIButton buttonWithType:UIButtonTypeCustom];
         [_addButton setImage:[UIImage systemImageNamed:@"plus" withConfiguration:ExfilSymbolConfig(17)] forState:UIControlStateNormal];
         _addButton.tintColor = [Utils exfilKhaki];
-        _addButton.layer.cornerRadius = [Utils exfilCorner];
+        _addButton.layer.cornerRadius = [Utils exfilSmallCorner];
         _addButton.layer.cornerCurve = kCACornerCurveContinuous;
         _addButton.layer.borderWidth = 1;
-        _addButton.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.45].CGColor;
+        _addButton.layer.borderColor = [Utils exfilHairline].CGColor;
         _addButton.accessibilityLabel = @"Add a button";
         [_addButton addTarget:self action:@selector(addTapped) forControlEvents:UIControlEventTouchUpInside];
         [_scroll addSubview:_addButton];
@@ -1803,6 +1942,7 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
         self.multipleTouchEnabled = YES;
 
         [self reloadButtons];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(reloadButtons) name:ExfilLookChangedNotification object:nil];
     }
     return self;
 }
@@ -1838,12 +1978,13 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
     b.tag = index;
     NSString* label = item[@"label"] ?: @"BTN";
     NSString* bound = ExfilBindingLabel(item[@"binding"]);
+    CGFloat k = ExfilMacroTextScale();
     NSMutableAttributedString* title = [[NSMutableAttributedString alloc] initWithString:label attributes:@{
-        NSFontAttributeName: [Utils exfilFontOfSize:16], NSKernAttributeName: @1.0,
+        NSFontAttributeName: [Utils exfilFontOfSize:16 * k], NSKernAttributeName: @1.0,
         NSForegroundColorAttributeName: [Utils exfilBone] }];
     if (_editing || ![bound isEqualToString:label]) {
         [title appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n" stringByAppendingString:bound] attributes:@{
-            NSFontAttributeName: [Utils exfilBodyFontOfSize:10],
+            NSFontAttributeName: [Utils exfilBodyFontOfSize:10 * MIN(k, 1.1)],
             NSForegroundColorAttributeName: [[Utils exfilKhaki] colorWithAlphaComponent:0.8] }]];
     }
     b.titleLabel.numberOfLines = 2;
@@ -1851,11 +1992,10 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
     b.titleLabel.adjustsFontSizeToFitWidth = YES;
     b.titleLabel.minimumScaleFactor = 0.5;
     [b setAttributedTitle:title forState:UIControlStateNormal];
-    b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
-    b.layer.cornerRadius = [Utils exfilCorner];
+    b.backgroundColor = ExfilMacroRestColor();
+    b.layer.cornerRadius = [Utils exfilSmallCorner];
     b.layer.cornerCurve = kCACornerCurveContinuous;
-    b.layer.borderWidth = 0.75;
-    b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:_editing ? 0.7 : 0.3].CGColor;
+    ExfilStyleMacroBorder(b, _editing);
     b.accessibilityLabel = [NSString stringWithFormat:@"%@, presses %@", label, bound];
     if (ExfilTrayItemLocks(item)) {
         // A lock button: tap to keep it held, tap again to let go
@@ -1906,7 +2046,7 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
     BOOL padOn = [Utils exfilPortraitTrackpadEnabled] && !self.padMode;
     handle.hidden = self.padMode;
     [self viewWithTag:2].hidden = self.padMode;
-    self.backgroundColor = self.padMode ? UIColor.clearColor : [UIColor colorWithRed:0.07 green:0.075 blue:0.06 alpha:0.97];
+    self.backgroundColor = self.padMode ? UIColor.clearColor : [Utils exfilSurfaceWithAlpha:0.97];
 
     // Buttons fill the row and shrink as you add more; only past the
     // narrowest size do they wrap to a new row (or scroll, if chosen)
@@ -2037,9 +2177,9 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
 
 - (void) pressUp:(UIButton*)b {
     if ([_locked containsObject:@(b.tag)]) return; // lifting your finger keeps a lock button held
-    b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
+    b.backgroundColor = ExfilMacroRestColor();
     b.layer.borderWidth = 0.75;
-    b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.3].CGColor;
+    b.layer.borderColor = [Utils exfilHairline].CGColor;
     NSDictionary* binding = _held[@(b.tag)];
     if (binding == nil) return;
     [_held removeObjectForKey:@(b.tag)];
@@ -2052,9 +2192,9 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
         [self releaseBinding:_held[i]];
         if (i.integerValue < (NSInteger)_buttons.count) {
             UIButton* b = _buttons[i.integerValue];
-            b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
+            b.backgroundColor = ExfilMacroRestColor();
             b.layer.borderWidth = 0.75;
-            b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.3].CGColor;
+            b.layer.borderColor = [Utils exfilHairline].CGColor;
         }
     }
     [_held removeAllObjects];
@@ -2073,7 +2213,7 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
     if (pan.state == UIGestureRecognizerStateChanged) {
         if (self.onDragHeight) self.onDragHeight(h);
     } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
-        _grip.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.55];
+        _grip.backgroundColor = [UIColor colorWithWhite:1 alpha:0.32];
         if (self.onDragEnded) self.onDragEnded(h);
     }
 }
@@ -2242,7 +2382,7 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
 
 - (instancetype) initWithHost:(UIViewController*)host toast:(void (^)(NSString* text))toast {
     if ((self = [super initWithFrame:CGRectZero])) {
-        self.backgroundColor = [UIColor colorWithRed:0.05 green:0.055 blue:0.045 alpha:1];
+        self.backgroundColor = [Utils exfilBarColor];
         self.multipleTouchEnabled = YES;
 
         _title = [[UILabel alloc] init];
@@ -2268,7 +2408,7 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
                 NSFontAttributeName: [Utils exfilFontOfSize:12], NSKernAttributeName: @0.5 }];
             UIButton* b = [UIButton buttonWithConfiguration:c primaryAction:nil];
             b.tag = i;
-            b.layer.cornerRadius = 2;
+            b.layer.cornerRadius = [Utils exfilSmallCorner];
             b.titleLabel.adjustsFontSizeToFitWidth = YES;
             [b addTarget:self action:@selector(modeTapped:) forControlEvents:UIControlEventTouchUpInside];
             [_bar addSubview:b];
@@ -2320,7 +2460,7 @@ static BOOL ExfilTrayItemLocks(NSDictionary* item) {
     for (UIButton* b in _modeButtons) {
         BOOL on = b.tag == _mode;
         b.backgroundColor = on ? [Utils exfilKhaki] : UIColor.clearColor;
-        b.tintColor = on ? [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] : [Utils exfilBone];
+        b.tintColor = on ? [Utils exfilInk] : [Utils exfilBone];
     }
     _trackpad.hidden = _mode != 0;
     _keybindPad.hidden = _mode != 1;
@@ -2415,7 +2555,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
 
 - (instancetype) initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
-        self.backgroundColor = [UIColor colorWithRed:0.035 green:0.04 blue:0.032 alpha:1];
+        self.backgroundColor = [Utils exfilBarColor];
         self.userInteractionEnabled = NO;
         self.accessibilityViewIsModal = NO;
 
@@ -2437,7 +2577,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
         for (NSInteger i = 0; i < kExfilLinkSteps; i++) {
             UIView* s = [[UIView alloc] init];
             s.layer.borderWidth = 1;
-            s.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35].CGColor;
+            s.layer.borderColor = [Utils exfilHairline].CGColor;
             s.clipsToBounds = YES;
             [self addSubview:s];
             [segs addObject:s];
@@ -2617,6 +2757,8 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     BOOL _restarting;
     BOOL _exfilAwaitingPicture;    // a resize restart hasn't shown a picture yet
     NSInteger _exfilRestartRetries; // quiet retries used for the current restart
+    NSInteger _exfilDropReconnects; // reconnects after a mid-stream drop, in the current window
+    NSDate* _exfilDropWindowStart;
 #if !TARGET_OS_TV
     // Exfil controls: a dock (keyboard, pointer mode, hide, disconnect),
     // a scroll strip on the right edge, and a grabber to bring them back
@@ -2650,6 +2792,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     NSLayoutConstraint *_exfilStreamGuideBottom;
     NSLayoutConstraint *_exfilDockOnStream;    // dock's bottom against the stream area
     NSLayoutConstraint *_exfilStripTrailing;
+    NSLayoutConstraint *_exfilStripLeading;      // used instead when the strip is set to the left
     NSLayoutConstraint *_exfilStripHeight;
     NSLayoutConstraint *_exfilHudLeft;         // the monitor can be dragged anywhere
     NSLayoutConstraint *_exfilHudTop;
@@ -2663,6 +2806,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     CGFloat _exfilTrayLiveHeight;
     NSLayoutConstraint *_exfilGrabberCenterX;  // the show button moves into the tray's top bar upright
     BOOL _exfilTraySnapped;                    // the bar being dragged sits at the fitted height
+    BOOL _exfilTrayOnlyChange;                 // the pending resize check comes from the tray's bar alone
     NSString* _exfilRestartText;
     BOOL _exfilResumeOnRestart;
     UIButton* _exfilOutputButton;
@@ -2671,8 +2815,14 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     UIButton* _exfilScreensButton;             // pick which PC monitor the stream shows
     NSInteger _exfilShownScreen;               // 1-based monitor picked this session, 0 = Apollo's default
     UIView* _exfilWeakBanner;                  // "Weak connection" with lighter-stream choices
+    UIView* _exfilSoundBanner;                 // "No sound from your PC" with a retry
+    CFTimeInterval _exfilPictureSince;         // when this stream's first picture showed, 0 before
+    BOOL _exfilSoundWarned;                    // shown once per stream
+    NSInteger _exfilSoundRetries;              // retries this visit, to change the advice
     NSDate* _exfilWeakShownAt;
-    BOOL _exfilWeakDismissed;                  // closed with ✕: don't ask again this stream
+    BOOL _exfilWeakDismissed;                  // closed with ✕: don't ask again for 5 minutes
+    NSDate* _exfilWeakDismissedAt;
+    NSInteger _exfilJitterySeconds;            // seconds in a row the round trip has been unsteady
 #endif
     NSTimer *_resizeTimer;
 
@@ -3021,6 +3171,9 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     // Never leave a key or mouse button held while the app isn't in front
     [_exfilCombat releaseAll];
     [_exfilTray releaseAll];
+    // The controller mapper keeps steering from the last stick values it saw, and an inactive app
+    // gets no new controller events, so let go of everything now
+    [[ExfilGamepad shared] releaseAll];
 #endif
     if (_inactivityTimer != nil) {
         [_inactivityTimer invalidate];
@@ -3260,6 +3413,9 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 /// picks; nothing changes on its own. A pick lasts until they leave the stream.
 - (void) exfilMaybeShowWeakBanner {
     NSInteger current = [Utils exfilLightMode];
+    if (_exfilWeakDismissed && _exfilWeakDismissedAt != nil && [[NSDate date] timeIntervalSinceDate:_exfilWeakDismissedAt] > 300) {
+        _exfilWeakDismissed = NO;   // closing it quiets it for 5 minutes, not the whole stream
+    }
     if (_exfilWeakDismissed || _restarting || _streamMan == nil || _exfilWeakBanner != nil || current >= 2) return;
     if (_exfilWeakShownAt != nil && [[NSDate date] timeIntervalSinceDate:_exfilWeakShownAt] < 60) return;
     _exfilWeakShownAt = [NSDate date];
@@ -3282,9 +3438,9 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
         [b setAttributedTitle:[[NSAttributedString alloc] initWithString:names[m] attributes:@{
             NSKernAttributeName: @1.2, NSFontAttributeName: [Utils exfilFontOfSize:15],
-            NSForegroundColorAttributeName: [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] }] forState:UIControlStateNormal];
+            NSForegroundColorAttributeName: [Utils exfilInk] }] forState:UIControlStateNormal];
         b.backgroundColor = [Utils exfilKhaki];
-        b.layer.cornerRadius = 2;
+        b.layer.cornerRadius = [Utils exfilSmallCorner];
         b.tag = m;
         b.accessibilityLabel = [NSString stringWithFormat:@"Switch to %@ stream", [names[m] lowercaseString]];
         [b addTarget:self action:@selector(exfilWeakModeTapped:) forControlEvents:UIControlEventTouchUpInside];
@@ -3343,6 +3499,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
 - (void) exfilWeakCloseTapped {
     _exfilWeakDismissed = YES;
+    _exfilWeakDismissedAt = [NSDate date];
     [self hideExfilWeakBanner];
 }
 
@@ -3353,6 +3510,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [Utils exfilImpact:UIImpactFeedbackStyleMedium];
     [Utils setExfilSessionMode:mode];
     self.streamConfig.bitRate = MIN(self.streamConfig.bitRate, [Utils exfilLightBitrateKbps]);
+    if ([Utils exfilSpeedCapKbps] > 0) self.streamConfig.bitRate = MIN(self.streamConfig.bitRate, [Utils exfilSpeedCapKbps]);
     self.streamConfig.frameRate = MIN(self.streamConfig.frameRate, 60);
     self.streamConfig.useFramePacing = NO;
     UIWindow* window = self.view.window;
@@ -3362,6 +3520,114 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
     _exfilRestartText = mode == 2 ? @"Switching to a light stream..." : @"Switching to a balanced stream...";
     [self restartStreamWithSize:size];
+}
+
+#pragma mark Sound check
+
+/// The picture is up but the PC has sent no sound for a while. Almost always
+/// the PC's side: nothing to capture from (no speaker, headset or monitor audio
+/// switched on, or the default device just changed). Say so, and offer a retry,
+/// which makes Apollo set its sound capture up again.
+- (void) exfilCheckSound {
+    if (_restarting || _streamMan == nil || _exfilPictureSince == 0 || _exfilSoundWarned) return;
+    if ([Utils exfilAudioOutput] == 1) return;   // sound set to the PC only: nothing to hear here
+    CFTimeInterval now = CACurrentMediaTime();
+    double sinceOpen = ExfilAudioSecondsSinceOpen();
+    double sincePacket = ExfilAudioSecondsSinceLastPacket();
+    BOOL neverCame = sinceOpen > 8 && sincePacket < 0 && now - _exfilPictureSince > 6;
+    BOOL stopped = sincePacket > 6;
+    if (!neverCame && !stopped) return;
+    _exfilSoundWarned = YES;
+    Log(LOG_W, @"No sound from the PC (%@): %.0f s since open, last packet %.1f s ago",
+        neverCame ? @"never arrived" : @"stopped", sinceOpen, sincePacket);
+    [self showExfilSoundBanner];
+}
+
+- (void) showExfilSoundBanner {
+    if (_exfilSoundBanner != nil) return;
+    UIVisualEffectView* panel = ExfilPanelView();
+    UILabel* title = [[UILabel alloc] init];
+    title.attributedText = [[NSAttributedString alloc] initWithString:@"NO SOUND FROM YOUR PC" attributes:@{
+        NSKernAttributeName: @1.5, NSFontAttributeName: [Utils exfilFontOfSize:16], NSForegroundColorAttributeName: [Utils exfilBone] }];
+    UILabel* sub = [[UILabel alloc] init];
+    sub.text = _exfilSoundRetries == 0
+        ? @"Retry sets the PC's sound up again"
+        : @"Make sure the PC has a speaker or headset on";
+    sub.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    sub.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.6];
+    sub.numberOfLines = 2;
+    UIStackView* text = [[UIStackView alloc] initWithArrangedSubviews:@[title, sub]];
+    text.axis = UILayoutConstraintAxisVertical;
+    text.spacing = 1;
+
+    UIButton* retry = [UIButton buttonWithType:UIButtonTypeSystem];
+    [retry setAttributedTitle:[[NSAttributedString alloc] initWithString:@"RETRY" attributes:@{
+        NSKernAttributeName: @1.2, NSFontAttributeName: [Utils exfilFontOfSize:15],
+        NSForegroundColorAttributeName: [Utils exfilInk] }] forState:UIControlStateNormal];
+    retry.backgroundColor = [Utils exfilKhaki];
+    retry.layer.cornerRadius = [Utils exfilSmallCorner];
+    retry.accessibilityLabel = @"Retry sound";
+    [retry addTarget:self action:@selector(exfilSoundRetryTapped) forControlEvents:UIControlEventTouchUpInside];
+    [retry.widthAnchor constraintGreaterThanOrEqualToConstant:84].active = YES;
+    [retry.heightAnchor constraintEqualToConstant:34].active = YES;
+
+    UIButton* close = [UIButton buttonWithType:UIButtonTypeSystem];
+    [close setImage:[UIImage systemImageNamed:@"xmark" withConfiguration:ExfilSymbolConfig(14)] forState:UIControlStateNormal];
+    close.tintColor = [[Utils exfilBone] colorWithAlphaComponent:0.7];
+    close.accessibilityLabel = @"Dismiss";
+    [close addTarget:self action:@selector(hideExfilSoundBanner) forControlEvents:UIControlEventTouchUpInside];
+    [close.widthAnchor constraintEqualToConstant:34].active = YES;
+
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[text, retry, close]];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 8;
+    [row setCustomSpacing:14 afterView:text];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [panel.contentView addSubview:row];
+    [self.view addSubview:panel];
+    UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
+    // Under the weak-connection banner if both are up
+    CGFloat top = _exfilWeakBanner != nil ? 70 : 10;
+    [NSLayoutConstraint activateConstraints:@[
+        [row.topAnchor constraintEqualToAnchor:panel.contentView.topAnchor constant:8],
+        [row.bottomAnchor constraintEqualToAnchor:panel.contentView.bottomAnchor constant:-8],
+        [row.leadingAnchor constraintEqualToAnchor:panel.contentView.leadingAnchor constant:14],
+        [row.trailingAnchor constraintEqualToAnchor:panel.contentView.trailingAnchor constant:-6],
+        [panel.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:top],
+        [panel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-20],
+    ]];
+    _exfilSoundBanner = panel;
+    panel.alpha = 0;
+    panel.transform = CGAffineTransformMakeTranslation(0, -16);
+    [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.5 options:0 animations:^{
+        panel.alpha = 1;
+        panel.transform = CGAffineTransformIdentity;
+    } completion:nil];
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        typeof(self) me = weakSelf;
+        if (me != nil && me->_exfilSoundBanner == panel) [me hideExfilSoundBanner];
+    });
+}
+
+- (void) hideExfilSoundBanner {
+    UIView* banner = _exfilSoundBanner;
+    _exfilSoundBanner = nil;
+    [UIView animateWithDuration:0.25 animations:^{ banner.alpha = 0; } completion:^(BOOL f) { [banner removeFromSuperview]; }];
+}
+
+- (void) exfilSoundRetryTapped {
+    [self hideExfilSoundBanner];
+    if (![self exfilCanRestartNow]) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    _exfilSoundRetries++;
+    _exfilRestartText = @"Getting the sound back...";
+    _exfilResumeOnRestart = YES;
+    [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
 }
 
 #pragma mark Clipboard
@@ -3487,7 +3753,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     exit.tintColor = red;
     UIView* disc = [[UIView alloc] init];
     disc.backgroundColor = [red colorWithAlphaComponent:0.16];
-    disc.layer.cornerRadius = 2;
+    disc.layer.cornerRadius = [Utils exfilSmallCorner];
     disc.layer.borderWidth = 0.75;
     disc.layer.borderColor = [red colorWithAlphaComponent:0.35].CGColor;
     disc.userInteractionEnabled = NO;
@@ -3568,11 +3834,11 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [me layoutExfilTray];
         // Only a change to the picture's own shape needs the PC to resize;
         // otherwise the picture just moves or scales into its new space
-        CGSize want = [me exfilWantedStreamSize];
-        if ((int)want.width != me.streamConfig.width || (int)want.height != me.streamConfig.height) {
+        if ([me exfilTrayCoversPicture]) {
             [me showExfilToast:@"RESIZING STREAM"];
         }
         [me scheduleResizeCheck];
+        me->_exfilTrayOnlyChange = YES;
     };
     [self.view addSubview:_exfilTray];
 
@@ -3585,7 +3851,8 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     modes.spacing = 0;
     _exfilModeHighlight = [[UIView alloc] init];
     _exfilModeHighlight.backgroundColor = [Utils exfilKhaki];
-    _exfilModeHighlight.layer.cornerRadius = 2;
+    _exfilModeHighlight.layer.cornerRadius = [Utils exfilSmallCorner];
+    _exfilModeHighlight.layer.cornerCurve = kCACornerCurveContinuous;
     _exfilModeHighlight.layer.cornerCurve = kCACornerCurveContinuous;
     _exfilModeHighlight.layer.shadowColor = [Utils exfilKhaki].CGColor;
     _exfilModeHighlight.layer.shadowOpacity = 0.35;
@@ -3595,7 +3862,8 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [modes insertSubview:_exfilModeHighlight atIndex:0];
 
     _exfilCombatButton = [self exfilButtonWithSymbol:@"scope" label:@"Combat controls" action:@selector(exfilCombatTapped)];
-    _exfilCombatButton.layer.cornerRadius = 2;
+    _exfilCombatButton.layer.cornerRadius = [Utils exfilSmallCorner];
+    _exfilCombatButton.layer.cornerCurve = kCACornerCurveContinuous;
     UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[
         [self exfilButtonWithSymbol:@"keyboard" label:@"Keyboard" action:@selector(exfilKeyboardTapped)],
         (_exfilMonitorButton = [self exfilButtonWithSymbol:@"gauge.with.dots.needle.67percent" label:@"Connection monitor" action:@selector(exfilMonitorTapped)]),
@@ -3648,6 +3916,8 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [_exfilScrollStrip.widthAnchor constraintEqualToConstant:40],
         (_exfilStripHeight = [_exfilScrollStrip.heightAnchor constraintEqualToConstant:210]),
     ]];
+    _exfilStripLeading = [_exfilScrollStrip.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:10];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(exfilApplyLook) name:ExfilLookChangedNotification object:nil];
 
     // Small grabber that brings everything back when hidden
     UIVisualEffectView* grabber = ExfilPanelView();
@@ -3684,12 +3954,12 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     _exfilToast = [[ExfilPaddedLabel alloc] init];
     _exfilToast.font = [Utils exfilFontOfSize:18];
     _exfilToast.textColor = [Utils exfilBone];
-    _exfilToast.backgroundColor = [UIColor colorWithRed:0.06 green:0.065 blue:0.05 alpha:0.88];
+    _exfilToast.backgroundColor = [Utils exfilSurfaceWithAlpha:0.88];
     _exfilToast.textAlignment = NSTextAlignmentCenter;
     _exfilToast.layer.cornerRadius = [Utils exfilCorner];
     _exfilToast.layer.cornerCurve = kCACornerCurveContinuous;
     _exfilToast.layer.borderWidth = 0.75;
-    _exfilToast.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.35].CGColor;
+    _exfilToast.layer.borderColor = [Utils exfilHairline].CGColor;
     _exfilToast.clipsToBounds = YES;
     _exfilToast.alpha = 0;
     _exfilToast.userInteractionEnabled = NO;
@@ -3739,6 +4009,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
     // Tuck the dock and scroll strip away while the keyboard is up
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(exfilKeyboardWillShow:) name:UIKeyboardWillShowNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(exfilNetworkChanged:) name:@"ExfilNetworkChanged" object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(exfilKeyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
 
     [self applyExfilTouchMode:[_streamView isAbsoluteTouchMode] animated:NO];
@@ -3769,6 +4040,32 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     }
 }
 
+#pragma mark - Exfil make it yours
+
+/// The control bar's size (compact / regular / large), scaled from its
+/// bottom edge so it stays where it was
+- (CGAffineTransform) exfilDockRestTransform {
+    CGFloat k = ((NSNumber*)@[@0.86, @1.0, @1.16][[Utils exfilDockSize]]).doubleValue;
+    if (k == 1.0 || _exfilDock == nil) return CGAffineTransformIdentity;
+    CGFloat h = _exfilDock.bounds.size.height;
+    return CGAffineTransformConcat(CGAffineTransformMakeScale(k, k), CGAffineTransformMakeTranslation(0, h * (1 - k) / 2));
+}
+
+/// Settings changed how the controls look: restyle what's on screen
+- (void) exfilApplyLook {
+    if (_exfilDock == nil) return;
+    if (!_exfilHidden) {
+        _exfilDock.transform = [self exfilDockRestTransform];
+        if (_exfilDock.alpha > 0.5 * [Utils exfilDockOpacity] || _exfilDock.alpha >= 0.99) _exfilDock.alpha = [Utils exfilDockOpacity];
+    }
+    if (!_exfilHud.hidden && _exfilHud.alpha > 0) _exfilHud.alpha = [Utils exfilHudOpacity];
+    _exfilModeHighlight.backgroundColor = [Utils exfilKhaki];
+    _exfilHudLabel.attributedText = nil;   // rebuilt at the new size on the next tick
+    [self updateExfilHud];
+    [self layoutExfilHud];
+    [self.view setNeedsLayout];
+}
+
 #pragma mark - Exfil connection monitor
 
 - (void) startExfilHudTimer {
@@ -3777,8 +4074,9 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 }
 
 - (NSAttributedString*) exfilHudText {
-    UIFont* big = [Utils exfilFontOfSize:12];
-    UIFont* small = [UIFont monospacedDigitSystemFontOfSize:9 weight:UIFontWeightMedium];
+    CGFloat k = ((NSNumber*)@[@0.85, @1.0, @1.3][[Utils exfilHudTextSize]]).doubleValue;
+    UIFont* big = [Utils exfilFontOfSize:12 * k];
+    UIFont* small = [UIFont monospacedDigitSystemFontOfSize:9 * k weight:UIFontWeightMedium];
     NSDictionary* bone = @{ NSFontAttributeName: big, NSForegroundColorAttributeName: [Utils exfilBone] };
     NSDictionary* dim = @{ NSFontAttributeName: big, NSForegroundColorAttributeName: [[Utils exfilBone] colorWithAlphaComponent:0.55] };
     NSMutableAttributedString* text = [[NSMutableAttributedString alloc] init];
@@ -3849,12 +4147,49 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     return text;
 }
 
+// Frame loss alone (CONN_STATUS_POOR) misses the lag that hurts most on cellular: a round trip
+// that swings or spikes without packets being lost. If it stays unsteady for 3 seconds, offer
+// a lighter stream (the banner has its own once-a-minute limit)
+- (void) exfilCheckLinkSteadiness {
+    if (_restarting || _streamMan == nil || _exfilAwaitingPicture) {
+        _exfilJitterySeconds = 0;
+        return;
+    }
+    uint32_t rtt = 0, variance = 0;
+    if (!LiGetEstimatedRttInfo(&rtt, &variance)) return;
+    BOOL away = [Utils exfilOnCellular] || [Utils exfilAway];
+    BOOL unsteady = variance >= 40 || (away && rtt >= 160);
+    _exfilJitterySeconds = unsteady ? _exfilJitterySeconds + 1 : 0;
+    if (_exfilJitterySeconds >= 3) {
+        Log(LOG_W, @"Unsteady link: rtt %u ms, variance %u ms", rtt, variance);
+        _exfilJitterySeconds = 0;
+        [self exfilMaybeShowWeakBanner];
+    }
+}
+
+// Moved onto cellular mid-stream: the stream is still sized for the old network, so offer a
+// lighter one now instead of waiting for it to start dropping frames
+- (void) exfilNetworkChanged:(NSNotification*)note {
+    if (![Utils exfilOnCellular] || _streamMan == nil || _restarting) return;
+    int cap = [Utils exfilLightBitrateKbps];
+    if (cap > 0 && self.streamConfig.bitRate <= cap) return;   // already light enough
+    Log(LOG_W, @"Switched to cellular mid-stream at %d kbps", self.streamConfig.bitRate);
+    _exfilWeakShownAt = nil;      // this is news: skip the once-a-minute limit
+    _exfilWeakDismissed = NO;
+    [self exfilMaybeShowWeakBanner];
+}
+
 - (void) updateExfilHud {
+    [self exfilCheckLinkSteadiness];
+    [self exfilCheckSound];
     NSInteger mode = [Utils exfilConnectionMonitor];
     _exfilHud.hidden = (mode == 0);
     _exfilMonitorButton.tintColor = (mode == 0) ? [[Utils exfilBone] colorWithAlphaComponent:0.45] : [Utils exfilKhaki];
     if (mode != 0) {
-        _exfilHudLabel.attributedText = [self exfilHudText];
+        NSAttributedString* text = [self exfilHudText];
+        if (![text isEqualToAttributedString:_exfilHudLabel.attributedText]) {
+            _exfilHudLabel.attributedText = text;
+        }
     }
 }
 
@@ -3968,7 +4303,32 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     if (r.jitterMs > 8) {
         [lines addObject:@"Jitter is high: other devices or a busy Wi-Fi can cause hitches. 5 GHz Wi-Fi or a cable to the PC helps."];
     }
-    [self exfilPresentSpeedAlert:[NSString stringWithFormat:@"CONNECTION: %@", verdict] message:[lines componentsJoinedByString:@"\n"]];
+    NSString* title = [NSString stringWithFormat:@"CONNECTION: %@", verdict];
+    NSString* message = [lines componentsJoinedByString:@"\n"];
+    int suggested = capacity >= 0 ? MAX((int)floor(capacity * 0.6), 2) : 0;
+    // Away from home, offer to stream at what this link carries smoothly, now and for the next
+    // 12 hours on this kind of network
+    if (suggested > 0 && ([Utils exfilOnCellular] || [Utils exfilAway]) && suggested * 1000 < self.streamConfig.bitRate) {
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"Use %d Mbps", suggested] style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+            [weakSelf exfilUseSpeedCapKbps:suggested * 1000];
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Not now" style:UIAlertActionStyleCancel handler:nil]];
+        alert.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    [self exfilPresentSpeedAlert:title message:message];
+}
+
+- (void) exfilUseSpeedCapKbps:(int)kbps {
+    [Utils setExfilSpeedCapKbps:kbps];
+    if (![self exfilCanRestartNow]) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    self.streamConfig.bitRate = MIN(self.streamConfig.bitRate, kbps);
+    _exfilRestartText = [NSString stringWithFormat:@"Switching to %d Mbps...", kbps / 1000];
+    [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
 }
 
 - (void) exfilPresentSpeedAlert:(NSString*)title message:(NSString*)message {
@@ -4001,7 +4361,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         return;
     }
     [UIView animateWithDuration:0.2 animations:^{
-        self->_exfilDock.alpha = 1.0;
+        self->_exfilDock.alpha = [Utils exfilDockOpacity];
         self->_exfilScrollStrip.alpha = 1.0;
     }];
     [_exfilFadeTimer invalidate];
@@ -4013,7 +4373,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
             return;
         }
         [UIView animateWithDuration:0.6 animations:^{
-            self->_exfilDock.alpha = 0.45;
+            self->_exfilDock.alpha = 0.45 * [Utils exfilDockOpacity];
             self->_exfilScrollStrip.alpha = 0.45;
         }];
     }];
@@ -4051,7 +4411,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [_exfilModeHighlight.superview layoutIfNeeded];
     void (^move)(void) = ^{
         self->_exfilModeHighlight.frame = CGRectInset(selected.frame, 3, 4);
-        selected.tintColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1];
+        selected.tintColor = [Utils exfilInk];
         other.tintColor = [Utils exfilBone];
     };
     if (animated) {
@@ -4107,12 +4467,26 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     return window.safeAreaInsets.bottom;
 }
 
-/// Where the stream picture goes: the whole screen, or the part above the tray
+/// Where the stream picture goes: the whole screen, or, upright with the tray,
+/// the picture itself sitting right on top of the tray's resize bar so the two
+/// slide up and down together (it follows the bar live while it's dragged)
 - (CGRect) exfilStreamRect {
     CGSize size = self.view.bounds.size;
     if (_exfilOnExternal) return (CGRect){CGPointZero, size};
-    CGSize area = [Utils exfilStreamAreaForWindowSize:size safeBottom:[self exfilSafeBottom]];
-    return CGRectMake(0, 0, area.width, area.height);
+    CGFloat safeBottom = [self exfilSafeBottom];
+    if (![self exfilTrayShownForSize:size]) {
+        CGSize area = [Utils exfilStreamAreaForWindowSize:size safeBottom:safeBottom];
+        return CGRectMake(0, 0, area.width, area.height);
+    }
+    CGFloat tray = _exfilTrayLiveHeight > 0 ? _exfilTrayLiveHeight
+        : [Utils exfilPortraitTrayHeightForWindowSize:size safeBottom:safeBottom];
+    CGFloat areaH = MAX(1, size.height - tray - safeBottom);
+    CGFloat aspect = (self.streamConfig.width > 0 && self.streamConfig.height > 0)
+        ? (CGFloat)self.streamConfig.width / self.streamConfig.height : 16.0 / 9.0;
+    CGSize pic = size.width > areaH * aspect
+        ? CGSizeMake(round(areaH * aspect), areaH)
+        : CGSizeMake(size.width, round(size.width / aspect));
+    return CGRectMake(round((size.width - pic.width) / 2), areaH - pic.height, pic.width, pic.height);
 }
 
 - (void) layoutExfilTray {
@@ -4128,6 +4502,13 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     _exfilTray.frame = CGRectMake(0, size.height - h - safeBottom, size.width, h + safeBottom);
     _exfilStreamGuideBottom.constant = shown ? -(h + safeBottom) : 0;
 
+    // Controls hidden: the strip shows upright (in the tray) and hides sideways
+    if (_exfilHidden && _exfilCombat == nil && !_exfilInventory && _exfilScrollStrip != nil && _exfilScrollStrip.hidden == shown) {
+        _exfilScrollStrip.hidden = !shown;
+        _exfilScrollStrip.alpha = 1;
+        _exfilScrollStrip.transform = CGAffineTransformIdentity;
+    }
+
     // Upright: the scroll strip sits in the tray beside the trackpad, off the picture
     // (the trackpad takes the room back while the strip is hidden)
     _exfilTray.scrollSlotWidth = (_exfilScrollStrip == nil || _exfilScrollStrip.hidden) ? 0 : 40;
@@ -4135,12 +4516,22 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [self exfilRefitPicture];
     CGRect slot = shown ? [self.view convertRect:_exfilTray.scrollSlot fromView:_exfilTray] : CGRectZero;
     if (_exfilStripTrailing != nil && !_exfilInventory) {
-        CGFloat trailing = -10, height = 210, centerY = -30;
+        CGFloat trailing = -10, height = ((NSNumber*)@[@150, @210, @290][[Utils exfilStripLength]]).doubleValue, centerY = -30;
+        // Not taller than the room between the top and the control bar
+        height = MIN(height, MAX(120, size.height - 150));
+        BOOL left = [Utils exfilStripSide] == 1;
         if (!CGRectIsEmpty(slot)) {
             trailing = CGRectGetMaxX(slot) - size.width;
             height = slot.size.height;
             centerY = CGRectGetMidY(slot) - (size.height - (h + safeBottom)) / 2;
+            left = NO;   // upright it lives in the tray, beside the trackpad
         }
+        if (_exfilStripLeading != nil && _exfilStripLeading.active != left) {
+            _exfilStripTrailing.active = !left;
+            _exfilStripLeading.active = left;
+        }
+        CGFloat leading = MAX(10, self.view.safeAreaInsets.left + 4);
+        if (_exfilStripLeading.constant != leading) _exfilStripLeading.constant = leading;
         if (_exfilStripTrailing.constant != trailing) _exfilStripTrailing.constant = trailing;
         if (_exfilStripHeight.constant != height) _exfilStripHeight.constant = height;
         if (_exfilStripCenterY.constant != centerY) _exfilStripCenterY.constant = centerY;
@@ -4167,6 +4558,11 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     if (hud.width <= 0) hud = [_exfilHud systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
     UIEdgeInsets safe = self.view.safeAreaInsets;
     CGFloat x = 12, y = safe.top + 8;
+    switch ([Utils exfilHudCorner]) {
+        case 1: x = (size.width - hud.width) / 2; break;                       // top middle
+        case 2: x = size.width - MAX(12, safe.right + 6) - hud.width; break;   // top right
+        default: x = MAX(12, safe.left + 6); break;                            // top left
+    }
     NSArray* saved = [[NSUserDefaults standardUserDefaults] arrayForKey:[self exfilHudPositionKey]];
     if (saved.count == 2) {
         x = [saved[0] doubleValue] * size.width;
@@ -4312,7 +4708,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         back.frame = tab.bounds;
         [back setTitle:@"TAB" forState:UIControlStateNormal];
         back.titleLabel.font = [Utils exfilFontOfSize:19];
-        [back setTitleColor:[UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1] forState:UIControlStateNormal];
+        [back setTitleColor:[Utils exfilInk] forState:UIControlStateNormal];
         back.accessibilityLabel = @"Close inventory";
         [back addTarget:self action:@selector(exfilBackToCombatTapped) forControlEvents:UIControlEventTouchUpInside];
         [tab.contentView addSubview:back];
@@ -4442,7 +4838,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     b.tintColor = [Utils exfilBone];
     b.layer.cornerRadius = [Utils exfilCorner];
     b.layer.borderWidth = 0.75;
-    b.layer.borderColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.4].CGColor;
+    b.layer.borderColor = [Utils exfilHairline].CGColor;
     b.accessibilityLabel = label;
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return b;
@@ -4494,7 +4890,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 - (void) exfilLayoutEditingEnded {
     _exfilDock.hidden = _exfilHidden;
     [self exfilBringControlsToFront];
-    [UIView animateWithDuration:0.2 animations:^{ self->_exfilHud.alpha = 1; }];
+    [UIView animateWithDuration:0.2 animations:^{ self->_exfilHud.alpha = [Utils exfilHudOpacity]; }];
     [self wakeExfilControls];
     [self showExfilToast:@"LAYOUT SAVED"];
 }
@@ -4526,20 +4922,20 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         _exfilScrollStrip.hidden = YES;
         _exitSwipeRecognizer.enabled = NO; // the joystick sits near the left edge
         _exfilCombatButton.backgroundColor = [Utils exfilKhaki];
-        _exfilCombatButton.tintColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.06 alpha:1];
+        _exfilCombatButton.tintColor = [Utils exfilInk];
         [self showExfilToast:@"COMBAT CONTROLS ON"];
         [self updateExfilCombatAvailability];
     }
     else if (!on && _exfilCombat != nil) {
         [_exfilCombat setEditingLayout:NO];
         _exfilDock.hidden = _exfilHidden;
-        _exfilHud.alpha = 1;
+        _exfilHud.alpha = [Utils exfilHudOpacity];
         [self setExfilInventory:NO sendTab:NO];
         [_exfilCombat releaseAll];
         ExfilCombatOverlay* overlay = _exfilCombat;
         _exfilCombat = nil;
         [UIView animateWithDuration:0.2 animations:^{ overlay.alpha = 0; } completion:^(BOOL finished) { [overlay removeFromSuperview]; }];
-        _exfilScrollStrip.hidden = _exfilHidden;
+        _exfilScrollStrip.hidden = _exfilHidden && ![self exfilStripKeptWhenHidden];
         _exitSwipeRecognizer.enabled = YES;
         _exfilCombatButton.backgroundColor = [UIColor clearColor];
         _exfilCombatButton.tintColor = [Utils exfilBone];
@@ -4589,19 +4985,29 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     _exfilHidden = YES;
     [_exfilFadeTimer invalidate];
     _exfilGrabber.hidden = NO;
+    // Upright, the scroll strip lives in the tray, so it stays put
+    BOOL keepStrip = [self exfilStripKeptWhenHidden];
+    if (keepStrip) self->_exfilScrollStrip.alpha = 1;
     [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:0 animations:^{
         self->_exfilDock.alpha = 0;
-        self->_exfilDock.transform = CGAffineTransformMakeTranslation(0, 40);
-        self->_exfilScrollStrip.alpha = 0;
-        self->_exfilScrollStrip.transform = CGAffineTransformMakeTranslation(40, 0);
+        self->_exfilDock.transform = CGAffineTransformConcat([self exfilDockRestTransform], CGAffineTransformMakeTranslation(0, 40));
+        if (!keepStrip) {
+            self->_exfilScrollStrip.alpha = 0;
+            self->_exfilScrollStrip.transform = CGAffineTransformMakeTranslation(self->_exfilStripLeading.active ? -40 : 40, 0);
+        }
         self->_exfilGrabber.alpha = 0.6;
     } completion:^(BOOL finished) {
         if (self->_exfilHidden) {
             self->_exfilDock.hidden = YES;
-            self->_exfilScrollStrip.hidden = YES;
+            if (![self exfilStripKeptWhenHidden]) self->_exfilScrollStrip.hidden = YES;
             [self.view setNeedsLayout]; // the tray takes back the control bar's row
         }
     }];
+}
+
+/// Upright with the tray showing, hiding the controls leaves the scroll strip
+- (BOOL) exfilStripKeptWhenHidden {
+    return _exfilCombat == nil && [self exfilTrayShownForSize:self.view.bounds.size];
 }
 
 - (void) exfilShowTapped {
@@ -4612,8 +5018,8 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
     [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:0 animations:^{
-        self->_exfilDock.alpha = 1;
-        self->_exfilDock.transform = CGAffineTransformIdentity;
+        self->_exfilDock.alpha = [Utils exfilDockOpacity];
+        self->_exfilDock.transform = [self exfilDockRestTransform];
         self->_exfilScrollStrip.alpha = 1;
         self->_exfilScrollStrip.transform = CGAffineTransformIdentity;
         self->_exfilGrabber.alpha = 0;
@@ -4760,6 +5166,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
 - (void)scheduleResizeCheck {
     // Wait for the fold or rotation to settle before reconnecting
+    _exfilTrayOnlyChange = NO;
     [_resizeTimer invalidate];
     _resizeTimer = [NSTimer scheduledTimerWithTimeInterval:0.8
                                                     target:self
@@ -4770,6 +5177,8 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
 - (void)resizeTimerFired:(NSTimer*)timer {
     _resizeTimer = nil;
+    BOOL trayOnly = _exfilTrayOnlyChange;
+    _exfilTrayOnlyChange = NO;
     UIWindow* window = self.view.window;
     if (window == nil) {
         return;
@@ -4777,6 +5186,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     if (_restarting) {
         // Still reconnecting from the last change: look again once that's done
         [self scheduleResizeCheck];
+        _exfilTrayOnlyChange = trayOnly;
         return;
     }
 
@@ -4795,12 +5205,31 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     }
     if (external) return;   // the phone turning or folding doesn't change the monitor
     CGSize want = [self exfilWantedStreamSize];
+    if (trayOnly && ![self exfilTrayCoversPicture]) {
+        // Only the buttons/trackpad changed size and the picture still fits
+        // above them: keep the stream going and just move the picture
+        [self exfilRefitPicture];
+        return;
+    }
     if ((int)want.width == self.streamConfig.width && (int)want.height == self.streamConfig.height) {
         // Same picture from the PC: just fit it to its new space, no reconnect
         [self exfilRefitPicture];
         return;
     }
     [self restartStreamWithSize:want];
+}
+
+/// After the tray's bar moved: does the tray now cover part of the PC's current
+/// picture (at full width)? If not, the stream never needs to restart.
+- (BOOL) exfilTrayCoversPicture {
+    CGSize want = [self exfilWantedStreamSize];
+    if ((int)want.width == self.streamConfig.width && (int)want.height == self.streamConfig.height) return NO;
+    UIWindow* window = self.view.window;
+    if (window == nil || _exfilOnExternal || self.streamConfig.width <= 0 || self.streamConfig.height <= 0) return NO;
+    CGSize area = [Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom];
+    // The current picture across the full width: does it still fit above the tray?
+    CGFloat h = area.width * self.streamConfig.height / self.streamConfig.width;
+    return h > area.height + 1;
 }
 
 /// The size the PC's picture should be for the screen as it is now
@@ -4860,6 +5289,9 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     Log(LOG_I, @"Screen changed: restarting stream at %dx%d (was %dx%d)",
         (int)size.width, (int)size.height, self.streamConfig.width, self.streamConfig.height);
     _restarting = YES;
+    _exfilPictureSince = 0;
+    _exfilSoundWarned = NO;
+    if (_exfilSoundBanner != nil) [self hideExfilSoundBanner];
 
     [_statsUpdateTimer invalidate];
     _statsUpdateTimer = nil;
@@ -4965,6 +5397,34 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
                 if (self->_restarting || self.navigationController == nil) return;
                 self->_exfilRestartText = @"Reconnecting...";
                 self->_exfilResumeOnRestart = NO;
+                [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
+            });
+            return;
+        }
+    }
+    // A stream that was playing and dropped (a cellular dead spot, a tower handoff, Wi-Fi to
+    // cellular): reconnect to the same game quietly, up to 3 times in 2 minutes, before giving up
+    if (errorCode != ML_ERROR_GRACEFUL_TERMINATION && errorCode != ML_ERROR_PROTECTED_CONTENT) {
+        __block BOOL reconnect = NO;
+        void (^check)(void) = ^{
+            if (self->_exfilAwaitingPicture || self->_restarting || self.navigationController == nil ||
+                UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+            if (self->_exfilDropWindowStart == nil || [[NSDate date] timeIntervalSinceDate:self->_exfilDropWindowStart] > 120) {
+                self->_exfilDropWindowStart = [NSDate date];
+                self->_exfilDropReconnects = 0;
+            }
+            if (self->_exfilDropReconnects < 3) {
+                self->_exfilDropReconnects++;
+                reconnect = YES;
+            }
+        };
+        if (NSThread.isMainThread) check(); else dispatch_sync(dispatch_get_main_queue(), check);
+        if (reconnect) {
+            Log(LOG_W, @"Stream dropped (%d) while playing; reconnect %ld", errorCode, (long)_exfilDropReconnects);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_restarting || self.navigationController == nil) return;
+                self->_exfilRestartText = @"Connection dropped, reconnecting...";
+                self->_exfilResumeOnRestart = YES;   // same game, same screen: just pick it back up
                 [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
             });
             return;
@@ -5226,6 +5686,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
 - (void) videoContentShown {
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_exfilPictureSince == 0) self->_exfilPictureSince = CACurrentMediaTime();
         self->_exfilAwaitingPicture = NO;
         self->_exfilRestartRetries = 0;
     });

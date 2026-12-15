@@ -45,12 +45,26 @@ static const int LABEL_DY = 20;
 #if TARGET_OS_TV
     [_hostIcon setImage:[UIImage imageNamed:@"Computer"]];
 #else
-    [_hostIcon setImage:[Utils exfilTintedImage:[UIImage imageNamed:@"Computer"]]];
+    // A rounded frosted card with the PC symbol, instead of the old monitor bitmap
+    _hostIcon.image = [UIImage systemImageNamed:@"desktopcomputer" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:self.frame.size.width * 0.38 weight:UIImageSymbolWeightMedium]];
+    _hostIcon.tintColor = [Utils exfilKhaki];
+    _hostIcon.contentMode = UIViewContentModeCenter;
+    _hostIcon.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
+    _hostIcon.layer.cornerRadius = self.frame.size.width * 0.24;
+    _hostIcon.layer.cornerCurve = kCACornerCurveContinuous;
+    _hostIcon.layer.borderWidth = 0.75;
+    _hostIcon.layer.borderColor = [Utils exfilHairline].CGColor;
 #endif
     
     self.layer.shadowColor = [[UIColor blackColor] CGColor];
+#if TARGET_OS_TV
     self.layer.shadowOffset = CGSizeMake(5,8);
     self.layer.shadowOpacity = 0.3;
+#else
+    self.layer.shadowOffset = CGSizeMake(0, 8);
+    self.layer.shadowRadius = 16;
+    self.layer.shadowOpacity = 0.35;
+#endif
 
     [self addTarget:self action:@selector(hostButtonSelected:) forControlEvents:UIControlEventTouchDown];
     [self addTarget:self action:@selector(hostButtonDeselected:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
@@ -63,9 +77,21 @@ static const int LABEL_DY = 20;
     _hostLabel.font = [Utils exfilFontOfSize:(UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPad ? 26 : 21)];
 #endif
     
+#if TARGET_OS_TV
     _hostOverlay = [[UIImageView alloc] initWithFrame:CGRectMake(self.frame.size.width / 3, _hostIcon.frame.size.height / 4, _hostIcon.frame.size.width / 3, self.frame.size.height / 3)];
     _hostSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhiteLarge];
     [_hostSpinner setFrame:_hostOverlay.frame];
+#else
+    // Status badge in the card's lower-right corner; the spinner sits over the PC
+    CGFloat badge = self.frame.size.width * 0.3;
+    _hostOverlay = [[UIImageView alloc] initWithFrame:CGRectMake(self.frame.size.width - badge - 6, self.frame.size.height - badge - 6, badge, badge)];
+    _hostOverlay.contentMode = UIViewContentModeCenter;
+    _hostOverlay.layer.cornerRadius = badge / 2;
+    _hostOverlay.clipsToBounds = YES;
+    _hostSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    _hostSpinner.color = [Utils exfilBone];
+    [_hostSpinner setFrame:_hostOverlay.frame];
+#endif
     _hostSpinner.userInteractionEnabled = NO;
     _hostSpinner.hidesWhenStopped = YES;
 
@@ -117,7 +143,12 @@ static const int LABEL_DY = 20;
     [_hostLabel setText:@"ADD PC MANUALLY"];
     [_hostLabel sizeToFit];
     
+#if TARGET_OS_TV
     [_hostOverlay setImage:[UIImage imageNamed:@"AddOverlayIcon"]];
+#else
+    _hostIcon.image = [UIImage systemImageNamed:@"plus" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:self.frame.size.width * 0.3 weight:UIImageSymbolWeightMedium]];
+    _hostIcon.backgroundColor = [UIColor colorWithWhite:1 alpha:0.03];
+#endif
     
     [self updateBounds];
         
@@ -190,21 +221,37 @@ static const int LABEL_DY = 20;
         [_hostSpinner stopAnimating];
 
         if (host.pairState == PairStateUnpaired) {
-            [_hostOverlay setImage:[UIImage imageNamed:@"LockedOverlayIcon"]];
+            [self setStatusSymbol:@"lock.fill" color:[Utils exfilKhaki] fallback:@"LockedOverlayIcon"];
         }
         else {
-            [_hostOverlay setImage:nil];
+            [self setStatusSymbol:nil color:nil fallback:nil];
         }
     }
     else if (host.state == StateOffline) {
         [_hostSpinner stopAnimating];
-        [_hostOverlay setImage:[UIImage imageNamed:@"ErrorOverlayIcon"]];
+        [self setStatusSymbol:@"exclamationmark" color:[UIColor colorWithRed:0.95 green:0.55 blue:0.33 alpha:1] fallback:@"ErrorOverlayIcon"];
     }
     else {
+        [self setStatusSymbol:nil color:nil fallback:nil];
         [_hostSpinner startAnimating];
     }
     
     [self updateBounds];
+}
+
+- (void) setStatusSymbol:(NSString*)symbol color:(UIColor*)color fallback:(NSString*)fallback {
+#if TARGET_OS_TV
+    [_hostOverlay setImage:fallback ? [UIImage imageNamed:fallback] : nil];
+#else
+    if (symbol == nil) {
+        _hostOverlay.image = nil;
+        _hostOverlay.backgroundColor = nil;
+        return;
+    }
+    _hostOverlay.image = [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:_hostOverlay.bounds.size.width * 0.42 weight:UIImageSymbolWeightBold]];
+    _hostOverlay.tintColor = [Utils exfilInk];
+    _hostOverlay.backgroundColor = color;
+#endif
 }
 
 - (void) updateLoop {

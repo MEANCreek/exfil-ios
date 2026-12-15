@@ -20,6 +20,11 @@
 extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
                               int write_seq_header);
 
+// Exfil: bumped each time a video thread starts. A thread from an earlier
+// stream that outlived its stop (it only gets a second to finish) sees a
+// newer number and quits instead of taking the new stream's frames.
+static volatile int64_t exfilVideoThreadGeneration;
+
 @implementation VideoDecoderRenderer {
     StreamView* _view;
     id<ConnectionCallbacks> _callbacks;
@@ -48,41 +53,44 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
 
 - (void)reinitializeDisplayLayer
 {
-    CALayer *oldLayer = displayLayer;
+    @synchronized (self) {
+        CALayer *oldLayer = displayLayer;
     
-    displayLayer = [[AVSampleBufferDisplayLayer alloc] init];
-    displayLayer.backgroundColor = [UIColor blackColor].CGColor;
+        displayLayer = [[AVSampleBufferDisplayLayer alloc] init];
+        displayLayer.backgroundColor = [UIColor blackColor].CGColor;
     
-    // Ensure the AVSampleBufferDisplayLayer is sized to preserve the aspect ratio
-    // of the video stream. We used to use AVLayerVideoGravityResizeAspect, but that
-    // respects the PAR encoded in the SPS which causes our computed video-relative
-    // touch location to be wrong in StreamView if the aspect ratio of the host
-    // desktop doesn't match the aspect ratio of the stream.
-    CGSize videoSize;
-    if (_view.bounds.size.width > _view.bounds.size.height * _streamAspectRatio) {
-        videoSize = CGSizeMake(_view.bounds.size.height * _streamAspectRatio, _view.bounds.size.height);
-    } else {
-        videoSize = CGSizeMake(_view.bounds.size.width, _view.bounds.size.width / _streamAspectRatio);
-    }
-    displayLayer.position = CGPointMake(CGRectGetMidX(_view.bounds), CGRectGetMidY(_view.bounds));
-    displayLayer.bounds = CGRectMake(0, 0, videoSize.width, videoSize.height);
-    displayLayer.videoGravity = AVLayerVideoGravityResize;
+        // Ensure the AVSampleBufferDisplayLayer is sized to preserve the aspect ratio
+        // of the video stream. We used to use AVLayerVideoGravityResizeAspect, but that
+        // respects the PAR encoded in the SPS which causes our computed video-relative
+        // touch location to be wrong in StreamView if the aspect ratio of the host
+        // desktop doesn't match the aspect ratio of the stream.
+        CGSize videoSize;
+        if (_view.bounds.size.width > _view.bounds.size.height * _streamAspectRatio) {
+            videoSize = CGSizeMake(_view.bounds.size.height * _streamAspectRatio, _view.bounds.size.height);
+        } else {
+            videoSize = CGSizeMake(_view.bounds.size.width, _view.bounds.size.width / _streamAspectRatio);
+        }
+        displayLayer.position = CGPointMake(CGRectGetMidX(_view.bounds), CGRectGetMidY(_view.bounds));
+        displayLayer.bounds = CGRectMake(0, 0, videoSize.width, videoSize.height);
+        displayLayer.videoGravity = AVLayerVideoGravityResize;
 
-    // Hide the layer until we get an IDR frame. This ensures we
-    // can see the loading progress label as the stream is starting.
-    displayLayer.hidden = YES;
+        // Hide the layer until we get an IDR frame. This ensures we
+        // can see the loading progress label as the stream is starting.
+        displayLayer.hidden = YES;
     
-    if (oldLayer != nil) {
-        // Switch out the old display layer with the new one
-        [_view.layer replaceSublayer:oldLayer with:displayLayer];
-    }
-    else {
-        [_view.layer addSublayer:displayLayer];
-    }
+        if (oldLayer != nil) {
+            // Switch out the old display layer with the new one
+            [_view.layer replaceSublayer:oldLayer with:displayLayer];
+        }
+        else {
+            [_view.layer addSublayer:displayLayer];
+        }
     
-    if (formatDesc != nil) {
-        CFRelease(formatDesc);
-        formatDesc = nil;
+        if (formatDesc != nil) {
+            CFRelease(formatDesc);
+            formatDesc = nil;
+        }
+
     }
 }
 
@@ -113,7 +121,8 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     if (!framePacing) {
         _videoThreadStop = NO;
         _videoThreadDone = dispatch_semaphore_create(0);
-        _videoThread = [[NSThread alloc] initWithTarget:self selector:@selector(videoThreadMain) object:nil];
+        NSNumber* generation = @(__atomic_add_fetch(&exfilVideoThreadGeneration, 1, __ATOMIC_SEQ_CST));
+        _videoThread = [[NSThread alloc] initWithTarget:self selector:@selector(videoThreadMain:) object:generation];
         _videoThread.name = @"Exfil video";
         _videoThread.qualityOfService = NSQualityOfServiceUserInteractive;
         [_videoThread start];
@@ -125,7 +134,13 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
         // work; it only asks for the frame rate.
         _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(exfilHoldRefreshRate:)];
         if (@available(iOS 15.0, tvOS 15.0, *)) {
-            _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(self->frameRate, self->frameRate, self->frameRate);
+            // Frames are shown at the next screen refresh after they're decoded. At a
+            // refresh equal to the stream's rate, a frame that lands just after a
+            // refresh waits a whole frame while the next one may not, so motion
+            // judders whenever arrival times wobble. Running a ProMotion screen at
+            // its top rate halves that wait and the judder with it.
+            float top = (float)MAX(self->frameRate, (int)UIScreen.mainScreen.maximumFramesPerSecond);
+            _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(self->frameRate, top, top);
         }
         else {
             _displayLink.preferredFramesPerSecond = self->frameRate;
@@ -148,10 +163,11 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
 // TODO: Refactor this
 int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
 
-- (void)videoThreadMain
+- (void)videoThreadMain:(NSNumber*)generation
 {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-    while (!_videoThreadStop) {
+    const int64_t mine = generation.longLongValue;
+    while (!_videoThreadStop && __atomic_load_n(&exfilVideoThreadGeneration, __ATOMIC_SEQ_CST) == mine) {
         VIDEO_FRAME_HANDLE handle;
         PDECODE_UNIT du;
         if (LiWaitForNextVideoFrame(&handle, &du)) {
@@ -462,7 +478,18 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
 }
 
 // This function must free data for bufferType == BUFFER_TYPE_PICDATA
+// The video thread decodes while the main thread may rebuild the display layer (after a decoder
+// failure) and the control thread may change the HDR metadata. All three touch displayLayer,
+// formatDesc and the metadata, so they take the same lock; otherwise a rebuild can free the
+// format description mid-frame and crash the stream.
 - (int)submitDecodeBuffer:(unsigned char *)data length:(int)length bufferType:(int)bufferType decodeUnit:(PDECODE_UNIT)du
+{
+    @synchronized (self) {
+        return [self exfilSubmitDecodeBufferLocked:data length:length bufferType:bufferType decodeUnit:du];
+    }
+}
+
+- (int)exfilSubmitDecodeBufferLocked:(unsigned char *)data length:(int)length bufferType:(int)bufferType decodeUnit:(PDECODE_UNIT)du
 {
     OSStatus status;
     
@@ -564,8 +591,12 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
             formatDesc = [self createAV1FormatDescriptionForIDRFrame:fullFrameData];
         }
         else {
-            // Unsupported codec!
-            abort();
+            // No codec yet: a frame reached this renderer before the stream
+            // set it up (e.g. a stream starting right after another ended).
+            // Skip it and ask for a fresh keyframe instead of crashing.
+            Log(LOG_E, @"Frame arrived before the video format was set (%d); waiting for the next IDR", videoFormat);
+            free(data);
+            return DR_NEED_IDR;
         }
     }
     
@@ -575,6 +606,18 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
         return DR_NEED_IDR;
     }
     
+    // Exfil: after the app was in the background (or iOS reclaimed the decoder),
+    // the layer stops showing new frames until it's flushed. The picture froze
+    // while sound and input kept going. Flush and start again from a keyframe.
+    if (@available(iOS 14.0, tvOS 14.0, *)) {
+        if (displayLayer.requiresFlushToResumeDecoding) {
+            Log(LOG_W, @"Display layer needs a flush to resume decoding");
+            [displayLayer flush];
+            free(data);
+            return DR_NEED_IDR;
+        }
+    }
+
     // Check for previous decoder errors before doing anything
     if (displayLayer.status == AVQueuedSampleBufferRenderingStatusFailed) {
         Log(LOG_E, @"Display layer rendering failed: %@", displayLayer.error);
@@ -692,70 +735,73 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
 }
 
 - (void)setHdrMode:(BOOL)enabled {
-    SS_HDR_METADATA hdrMetadata;
+    @synchronized (self) {
+        SS_HDR_METADATA hdrMetadata;
     
-    BOOL hasMetadata = enabled && LiGetHdrMetadata(&hdrMetadata);
-    BOOL metadataChanged = NO;
+        BOOL hasMetadata = enabled && LiGetHdrMetadata(&hdrMetadata);
+        BOOL metadataChanged = NO;
     
-    if (hasMetadata && hdrMetadata.displayPrimaries[0].x != 0 && hdrMetadata.maxDisplayLuminance != 0) {
-        // This data is all in big-endian
-        struct {
-          vector_ushort2 primaries[3];
-          vector_ushort2 white_point;
-          uint32_t luminance_max;
-          uint32_t luminance_min;
-        } __attribute__((packed, aligned(4))) mdcv;
+        if (hasMetadata && hdrMetadata.displayPrimaries[0].x != 0 && hdrMetadata.maxDisplayLuminance != 0) {
+            // This data is all in big-endian
+            struct {
+              vector_ushort2 primaries[3];
+              vector_ushort2 white_point;
+              uint32_t luminance_max;
+              uint32_t luminance_min;
+            } __attribute__((packed, aligned(4))) mdcv;
 
-        // mdcv is in GBR order while SS_HDR_METADATA is in RGB order
-        mdcv.primaries[0].x = __builtin_bswap16(hdrMetadata.displayPrimaries[1].x);
-        mdcv.primaries[0].y = __builtin_bswap16(hdrMetadata.displayPrimaries[1].y);
-        mdcv.primaries[1].x = __builtin_bswap16(hdrMetadata.displayPrimaries[2].x);
-        mdcv.primaries[1].y = __builtin_bswap16(hdrMetadata.displayPrimaries[2].y);
-        mdcv.primaries[2].x = __builtin_bswap16(hdrMetadata.displayPrimaries[0].x);
-        mdcv.primaries[2].y = __builtin_bswap16(hdrMetadata.displayPrimaries[0].y);
+            // mdcv is in GBR order while SS_HDR_METADATA is in RGB order
+            mdcv.primaries[0].x = __builtin_bswap16(hdrMetadata.displayPrimaries[1].x);
+            mdcv.primaries[0].y = __builtin_bswap16(hdrMetadata.displayPrimaries[1].y);
+            mdcv.primaries[1].x = __builtin_bswap16(hdrMetadata.displayPrimaries[2].x);
+            mdcv.primaries[1].y = __builtin_bswap16(hdrMetadata.displayPrimaries[2].y);
+            mdcv.primaries[2].x = __builtin_bswap16(hdrMetadata.displayPrimaries[0].x);
+            mdcv.primaries[2].y = __builtin_bswap16(hdrMetadata.displayPrimaries[0].y);
 
-        mdcv.white_point.x = __builtin_bswap16(hdrMetadata.whitePoint.x);
-        mdcv.white_point.y = __builtin_bswap16(hdrMetadata.whitePoint.y);
+            mdcv.white_point.x = __builtin_bswap16(hdrMetadata.whitePoint.x);
+            mdcv.white_point.y = __builtin_bswap16(hdrMetadata.whitePoint.y);
 
-        // These luminance values are in 10000ths of a nit
-        mdcv.luminance_max = __builtin_bswap32((uint32_t)hdrMetadata.maxDisplayLuminance * 10000);
-        mdcv.luminance_min = __builtin_bswap32(hdrMetadata.minDisplayLuminance);
+            // These luminance values are in 10000ths of a nit
+            mdcv.luminance_max = __builtin_bswap32((uint32_t)hdrMetadata.maxDisplayLuminance * 10000);
+            mdcv.luminance_min = __builtin_bswap32(hdrMetadata.minDisplayLuminance);
 
-        NSData* newMdcv = [NSData dataWithBytes:&mdcv length:sizeof(mdcv)];
-        if (masteringDisplayColorVolume == nil || ![newMdcv isEqualToData:masteringDisplayColorVolume]) {
-            masteringDisplayColorVolume = newMdcv;
+            NSData* newMdcv = [NSData dataWithBytes:&mdcv length:sizeof(mdcv)];
+            if (masteringDisplayColorVolume == nil || ![newMdcv isEqualToData:masteringDisplayColorVolume]) {
+                masteringDisplayColorVolume = newMdcv;
+                metadataChanged = YES;
+            }
+        }
+        else if (masteringDisplayColorVolume != nil) {
+            masteringDisplayColorVolume = nil;
             metadataChanged = YES;
         }
-    }
-    else if (masteringDisplayColorVolume != nil) {
-        masteringDisplayColorVolume = nil;
-        metadataChanged = YES;
-    }
     
-    if (hasMetadata && hdrMetadata.maxContentLightLevel != 0 && hdrMetadata.maxFrameAverageLightLevel != 0) {
-        // This data is all in big-endian
-        struct {
-            uint16_t max_content_light_level;
-            uint16_t max_frame_average_light_level;
-        } __attribute__((packed, aligned(2))) cll;
+        if (hasMetadata && hdrMetadata.maxContentLightLevel != 0 && hdrMetadata.maxFrameAverageLightLevel != 0) {
+            // This data is all in big-endian
+            struct {
+                uint16_t max_content_light_level;
+                uint16_t max_frame_average_light_level;
+            } __attribute__((packed, aligned(2))) cll;
 
-        cll.max_content_light_level = __builtin_bswap16(hdrMetadata.maxContentLightLevel);
-        cll.max_frame_average_light_level = __builtin_bswap16(hdrMetadata.maxFrameAverageLightLevel);
+            cll.max_content_light_level = __builtin_bswap16(hdrMetadata.maxContentLightLevel);
+            cll.max_frame_average_light_level = __builtin_bswap16(hdrMetadata.maxFrameAverageLightLevel);
 
-        NSData* newCll = [NSData dataWithBytes:&cll length:sizeof(cll)];
-        if (contentLightLevelInfo == nil || ![newCll isEqualToData:contentLightLevelInfo]) {
-            contentLightLevelInfo = newCll;
+            NSData* newCll = [NSData dataWithBytes:&cll length:sizeof(cll)];
+            if (contentLightLevelInfo == nil || ![newCll isEqualToData:contentLightLevelInfo]) {
+                contentLightLevelInfo = newCll;
+                metadataChanged = YES;
+            }
+        }
+        else if (contentLightLevelInfo != nil) {
+            contentLightLevelInfo = nil;
             metadataChanged = YES;
         }
-    }
-    else if (contentLightLevelInfo != nil) {
-        contentLightLevelInfo = nil;
-        metadataChanged = YES;
-    }
     
-    // If the metadata changed, request an IDR frame to re-create the CMVideoFormatDescription
-    if (metadataChanged) {
-        LiRequestIdrFrame();
+        // If the metadata changed, request an IDR frame to re-create the CMVideoFormatDescription
+        if (metadataChanged) {
+            LiRequestIdrFrame();
+        }
+
     }
 }
 

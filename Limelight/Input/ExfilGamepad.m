@@ -156,6 +156,10 @@ static const short kVKShift = 0xA0, kVKCtrl = 0xA2, kVKAlt = 0xA4, kVKTab = 0x09
     BOOL _w, _a, _s, _d;
     CFTimeInterval _neutralSince, _fullLookTime;
     double _accX, _accY;
+    // Settings read by the 120 Hz tick, refreshed once a second instead of every tick
+    CFTimeInterval _settingsAt;
+    double _dz, _look;
+    BOOL _invert;
 }
 
 #pragma mark Settings
@@ -420,7 +424,13 @@ static double ExfilStick(short x, short y, double dz, double* ux, double* uy) {
     CFTimeInterval now = CACurrentMediaTime();
     double dt = MIN(0.05, now - _lastTick);
     _lastTick = now;
-    double dz = [ExfilGamepad deadzone];
+    if (now - _settingsAt > 1.0) {
+        _settingsAt = now;
+        _dz = [ExfilGamepad deadzone];
+        _look = [ExfilGamepad lookSensitivity];
+        _invert = [ExfilGamepad invertLook];
+    }
+    double dz = _dz;
 
     // Left stick: WASD in a raid, nothing in the inventory (the D-pad scrolls there)
     double lux, luy;
@@ -456,9 +466,9 @@ static double ExfilStick(short x, short y, double dz, double* ux, double* uy) {
             // Gentle near the centre for aiming, ramps up when held all the way to turn
             _fullLookTime = rm > 0.95 ? _fullLookTime + dt : 0;
             double boost = 1.0 + 0.8 * MIN(1.0, MAX(0.0, (_fullLookTime - 0.2) / 0.4));
-            speed = pow(rm, 2.0) * 1500.0 * [ExfilGamepad lookSensitivity] * boost;
+            speed = pow(rm, 2.0) * 1500.0 * _look * boost;
         }
-        double invert = (!_inventory && [ExfilGamepad invertLook]) ? -1 : 1;
+        double invert = (!_inventory && _invert) ? -1 : 1;
         _accX += rux * speed * dt;
         _accY += -ruy * speed * dt * invert;
         short dx = (short)_accX, dy = (short)_accY;
@@ -500,7 +510,7 @@ static void ExfilPadPresent(UIViewController* host, UIViewController* vc, int at
     [super viewDidLoad];
     self.title = @"CONTROLLER BUTTONS";
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    self.tableView.backgroundColor = [UIColor colorWithRed:0.055 green:0.06 blue:0.045 alpha:1];
+    self.tableView.backgroundColor = [Utils exfilBarColor];
     self.tableView.separatorColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.12];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                                                            target:self action:@selector(done)];
@@ -572,7 +582,7 @@ static void ExfilPadPresent(UIViewController* host, UIViewController* vc, int at
 - (UITableViewCell*) tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"pad"];
     if (cell == nil) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"pad"];
-    cell.backgroundColor = [UIColor colorWithRed:0.84 green:0.80 blue:0.67 alpha:0.05];
+    cell.backgroundColor = [[Utils exfilBone] colorWithAlphaComponent:0.05];
     UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
     content.textProperties.color = [Utils exfilBone];
     content.secondaryTextProperties.color = [Utils exfilKhaki];
