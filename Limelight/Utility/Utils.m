@@ -18,6 +18,8 @@
 #include <sys/socket.h>
 
 volatile BOOL ExfilPhoneAudioMuted = NO;
+volatile BOOL ExfilAudioHeld = NO;
+NSNotificationName const ExfilStreamHoldEndedNotification = @"ExfilStreamHoldEnded";
 
 @implementation Utils
 NSString *const deviceName = @"roth";
@@ -594,6 +596,8 @@ static id ExfilDefault(NSString* key, id fallback) {
 + (void) setExfilPortraitTrackpadEnabled:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPortraitTrackpad"]; }
 + (BOOL) exfilPortraitZoom { return [ExfilDefault(@"ExfilPortraitZoom", @YES) boolValue]; }
 + (void) setExfilPortraitZoom:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPortraitZoom"]; }
++ (BOOL) exfilPictureInPicture { return [ExfilDefault(@"ExfilPictureInPicture", @YES) boolValue]; }
++ (void) setExfilPictureInPicture:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPictureInPicture"]; }
 + (BOOL) exfilPortraitButtonsScroll { return [ExfilDefault(@"ExfilPortraitButtonsScroll", @NO) boolValue]; }
 + (void) setExfilPortraitButtonsScroll:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilPortraitButtonsScroll"]; }
 + (CGFloat) exfilPortraitTrayHeight {

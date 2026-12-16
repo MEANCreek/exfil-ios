@@ -343,6 +343,8 @@
 static BOOL exfilWearingGameSkin = NO;
 
 @implementation MainFrameViewController {
+    TemporaryApp* _exfilLastApp;   // the game last streamed
+    NSDate* _exfilRejoinUntil;     // its stream was dropped in the background: rejoin on return until then
     UILabel* _exfilTitleLabel;     // the bar's title, held in the middle (see setTitle:)
     BOOL _exfilOnScreen;           // between viewWillAppear and viewWillDisappear
     NSOperationQueue* _opQueue;
@@ -1012,6 +1014,8 @@ static NSMutableSet* hostList;
 }
 
 - (void) prepareToStreamApp:(TemporaryApp *)app {
+    _exfilLastApp = app;
+    _exfilRejoinUntil = nil;
     _streamConfig = [[StreamConfiguration alloc] init];
     _streamConfig.host = app.host.activeAddress;
 #if !TARGET_OS_TV
@@ -1609,6 +1613,20 @@ static NSMutableSet* hostList;
 -(void)handleReturnToForeground
 {
     _background = NO;
+#if !TARGET_OS_TV
+    // The stream was held while away and then dropped: Apollo still has the
+    // session, so go straight back into it instead of waiting for a tap
+    if (_exfilRejoinUntil != nil && [_exfilRejoinUntil timeIntervalSinceNow] > 0 && _exfilLastApp != nil) {
+        TemporaryApp* app = _exfilLastApp;
+        _exfilRejoinUntil = nil;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!self->_exfilOnScreen || self->_background || self.presentedViewController != nil) return;
+            Log(LOG_I, @"Rejoining %@ after the app came back", app.name);
+            [self prepareToStreamApp:app];
+            [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
+        });
+    }
+#endif
     
     [self beginForegroundRefresh];
     
@@ -1664,6 +1682,11 @@ static NSMutableSet* hostList;
                                              selector: @selector(handleReturnToForeground)
                                                  name: UIApplicationDidBecomeActiveNotification
                                                object: nil];
+#if !TARGET_OS_TV
+    [[NSNotificationCenter defaultCenter] addObserverForName:ExfilStreamHoldEndedNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification* note) {
+        self->_exfilRejoinUntil = [NSDate dateWithTimeIntervalSinceNow:30 * 60];
+    }];
+#endif
     
     [[NSNotificationCenter defaultCenter] addObserver: self
                                              selector: @selector(handleEnterBackground)

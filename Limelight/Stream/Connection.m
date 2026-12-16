@@ -548,7 +548,7 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
     exfilLastAudioSample = arrived;
 
     // Exfil: sound set to play on the PC only
-    if (ExfilPhoneAudioMuted) {
+    if (ExfilPhoneAudioMuted || ExfilAudioHeld) {
         exfilAudioTroubleSince = 0;
         return;
     }

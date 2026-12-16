@@ -81,6 +81,7 @@
 #import <AVKit/AVDisplayManager.h>
 #import <AVKit/UIWindow.h>
 #endif
+#import <AVKit/AVKit.h>
 
 @interface AVDisplayCriteria()
 @property(readonly) int videoDynamicRange;
@@ -2732,6 +2733,24 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
 @end
 #endif
 
+#if !TARGET_OS_TV
+// Exfil: picture in picture. Swipe home during a stream and it keeps playing in
+// a small window, still connected, so coming back needs no reconnect. The window
+// only offers close and back-to-app: tapping its play/pause does nothing, since a
+// paused live stream would just fall behind.
+@interface StreamFrameViewController () <AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate> {
+    AVPictureInPictureController* _exfilPip;
+    BOOL _exfilPipActive;
+    BOOL _exfilPipStarting;
+    // Picture in picture closed (or another app's video took it) while Exfil is
+    // in the background: the stream is kept for a short while, without sound,
+    // so switching straight back resumes it instead of reconnecting
+    UIBackgroundTaskIdentifier _exfilHoldTask;
+    NSTimer* _exfilHoldTimer;
+}
+@end
+#endif
+
 @implementation StreamFrameViewController {
     ControllerSupport *_controllerSupport;
     StreamManager *_streamMan;
@@ -3148,6 +3167,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
 
 - (void) returnToMainFrame {
 #if !TARGET_OS_TV
+    [self exfilTearDownPictureInPicture];
     [_exfilExternalView removeFromSuperview];
     _exfilExternalView = nil;
     [_exfilExternalPad releaseAll];
@@ -3193,6 +3213,13 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
 }
 
 - (void)inactiveTimerExpired:(NSTimer*)timer {
+#if !TARGET_OS_TV
+    if (_exfilPipActive) {
+        // Playing in picture in picture: in use, not inactive
+        _inactivityTimer = nil;
+        return;
+    }
+#endif
     Log(LOG_I, @"Terminating stream after inactivity");
 
     [self returnToMainFrame];
@@ -3201,6 +3228,9 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
 }
 
 - (void)applicationDidBecomeActive:(NSNotification *)notification {
+#if !TARGET_OS_TV
+    [self exfilEndHold];
+#endif
     // Stop the background timer, since we're foregrounded again
     if (_inactivityTimer != nil) {
         Log(LOG_I, @"Stopping inactivity timer after becoming active again");
@@ -3211,6 +3241,19 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
 
 // This fires when the home button is pressed
 - (void)applicationDidEnterBackground:(UIApplication *)application {
+#if !TARGET_OS_TV
+    if (_exfilPipActive || _exfilPipStarting) {
+        Log(LOG_I, @"Backgrounded into picture in picture: keeping the stream");
+        return;
+    }
+    if (_exfilPip.isPictureInPicturePossible && _streamMan != nil && !_restarting) {
+        // Picture in picture may still be on its way in: hold briefly, and the
+        // hold ends the stream if it never starts
+        Log(LOG_I, @"Backgrounded: holding the stream briefly");
+        [self exfilBeginHold];
+        return;
+    }
+#endif
     Log(LOG_I, @"Terminating stream immediately for backgrounding");
 
     if (_inactivityTimer != nil) {
@@ -3222,6 +3265,137 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
 }
 
 #if !TARGET_OS_TV
+#pragma mark - Picture in picture
+
+- (void) exfilSetUpPictureInPicture {
+    if (![AVPictureInPictureController isPictureInPictureSupported] || ![Utils exfilPictureInPicture]) return;
+    VideoDecoderRenderer* renderer = _streamMan.exfilRenderer;
+    AVSampleBufferDisplayLayer* layer = renderer.exfilDisplayLayer;
+    if (layer == nil) return;
+    AVPictureInPictureControllerContentSource* source =
+        [[AVPictureInPictureControllerContentSource alloc] initWithSampleBufferDisplayLayer:layer playbackDelegate:self];
+    if (_exfilPip == nil) {
+        _exfilPip = [[AVPictureInPictureController alloc] initWithContentSource:source];
+        _exfilPip.delegate = self;
+        _exfilPip.canStartPictureInPictureAutomaticallyFromInline = YES;
+        _exfilPip.requiresLinearPlayback = YES;   // no skip buttons
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(exfilDisplayLayerChanged:)
+                                                     name:ExfilDisplayLayerChangedNotification object:nil];
+    } else {
+        _exfilPip.contentSource = source;
+    }
+    [_exfilPip invalidatePlaybackState];
+}
+
+- (void) exfilDisplayLayerChanged:(NSNotification*)note {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (note.object == self->_streamMan.exfilRenderer) [self exfilSetUpPictureInPicture];
+    });
+}
+
+- (void) exfilTearDownPictureInPicture {
+    [self exfilEndHold];
+    if (_exfilPip == nil) return;
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:ExfilDisplayLayerChangedNotification object:nil];
+    if (_exfilPip.isPictureInPictureActive) [_exfilPip stopPictureInPicture];
+    _exfilPip.delegate = nil;
+    _exfilPip = nil;
+    _exfilPipActive = _exfilPipStarting = NO;
+}
+
+- (void) exfilBeginHold {
+    if (_exfilHoldTimer != nil) return;
+    ExfilAudioHeld = YES;
+    __weak typeof(self) weakSelf = self;
+    _exfilHoldTask = [[UIApplication sharedApplication] beginBackgroundTaskWithName:@"Exfil stream hold" expirationHandler:^{
+        [weakSelf exfilHoldExpired];
+    }];
+    // Apollo keeps the session for 20 s of silence; stay a little under that
+    _exfilHoldTimer = [NSTimer scheduledTimerWithTimeInterval:18 repeats:NO block:^(NSTimer* t) {
+        [weakSelf exfilHoldExpired];
+    }];
+}
+
+- (void) exfilHoldExpired {
+    if (_exfilHoldTimer == nil && _exfilHoldTask == UIBackgroundTaskInvalid) return;
+    if (_exfilPipActive || _exfilPipStarting) {   // picture in picture came up after all
+        [self exfilEndHold];
+        return;
+    }
+    Log(LOG_I, @"Ending the held stream: the app stayed in the background");
+    [self exfilEndHold];
+    [[NSNotificationCenter defaultCenter] postNotificationName:ExfilStreamHoldEndedNotification object:nil];
+    [self returnToMainFrame];
+}
+
+- (void) exfilEndHold {
+    ExfilAudioHeld = NO;
+    [_exfilHoldTimer invalidate];
+    _exfilHoldTimer = nil;
+    if (_exfilHoldTask != UIBackgroundTaskInvalid) {
+        UIBackgroundTaskIdentifier task = _exfilHoldTask;
+        _exfilHoldTask = UIBackgroundTaskInvalid;
+        [[UIApplication sharedApplication] endBackgroundTask:task];
+    }
+}
+
+- (void) pictureInPictureControllerWillStartPictureInPicture:(AVPictureInPictureController*)controller {
+    _exfilPipStarting = YES;
+    [_streamMan.exfilRenderer exfilSetOffScreen:YES];
+    // Never leave a key or button held while the picture is in a small window
+    [_exfilCombat releaseAll];
+    [_exfilTray releaseAll];
+    [[ExfilGamepad shared] releaseAll];
+}
+
+- (void) pictureInPictureControllerDidStartPictureInPicture:(AVPictureInPictureController*)controller {
+    _exfilPipStarting = NO;
+    _exfilPipActive = YES;
+    [self exfilEndHold];
+    Log(LOG_I, @"Picture in picture started");
+}
+
+- (void) pictureInPictureController:(AVPictureInPictureController*)controller failedToStartPictureInPictureWithError:(NSError*)error {
+    Log(LOG_W, @"Picture in picture failed to start: %@", error);
+    _exfilPipStarting = NO;
+    [_streamMan.exfilRenderer exfilSetOffScreen:NO];
+    if ([UIApplication sharedApplication].applicationState == UIApplicationStateBackground) [self exfilBeginHold];
+}
+
+- (void) pictureInPictureControllerDidStopPictureInPicture:(AVPictureInPictureController*)controller {
+    _exfilPipActive = _exfilPipStarting = NO;
+    [_streamMan.exfilRenderer exfilSetOffScreen:NO];
+    Log(LOG_I, @"Picture in picture stopped");
+    // Closed with its X, or another app's video took the window: keep the
+    // stream a short while in case the person comes straight back
+    if ([UIApplication sharedApplication].applicationState == UIApplicationStateBackground) [self exfilBeginHold];
+}
+
+- (void) pictureInPictureController:(AVPictureInPictureController*)controller
+    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler:(void (^)(BOOL))completionHandler {
+    completionHandler(YES);
+}
+
+// Playback: a live stream that is always playing and can't be paused or skipped
+- (void) pictureInPictureController:(AVPictureInPictureController*)controller setPlaying:(BOOL)playing {
+    [controller invalidatePlaybackState];   // stays playing; redraw the button
+}
+
+- (CMTimeRange) pictureInPictureControllerTimeRangeForPlayback:(AVPictureInPictureController*)controller {
+    return CMTimeRangeMake(kCMTimeNegativeInfinity, kCMTimePositiveInfinity);   // live
+}
+
+- (BOOL) pictureInPictureControllerIsPlaybackPaused:(AVPictureInPictureController*)controller {
+    return NO;
+}
+
+- (void) pictureInPictureController:(AVPictureInPictureController*)controller didTransitionToRenderSize:(CMVideoDimensions)newRenderSize {
+}
+
+- (void) pictureInPictureController:(AVPictureInPictureController*)controller skipByInterval:(CMTime)skipInterval completionHandler:(void (^)(void))completionHandler {
+    completionHandler();
+}
+
 #pragma mark - Exfil controls
 
 - (UIButton*) exfilButtonWithSymbol:(NSString*)symbol label:(NSString*)label action:(SEL)action {
@@ -5132,6 +5306,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         self->_stageLabel.hidden = YES;
         self->_tipLabel.hidden = YES;
 #if !TARGET_OS_TV
+        [self exfilSetUpPictureInPicture];
         [self->_linkView setStep:5 text:@"Waiting for the first frame"];
         // If the first frame never reports in, don't leave the screen covered
         ExfilLinkView* link = self->_linkView;

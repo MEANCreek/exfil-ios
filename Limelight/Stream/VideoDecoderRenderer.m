@@ -24,6 +24,7 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
 // stream that outlived its stop (it only gets a second to finish) sees a
 // newer number and quits instead of taking the new stream's frames.
 static volatile int64_t exfilVideoThreadGeneration;
+NSNotificationName const ExfilDisplayLayerChangedNotification = @"ExfilDisplayLayerChanged";
 
 @implementation VideoDecoderRenderer {
     StreamView* _view;
@@ -84,6 +85,9 @@ static volatile int64_t exfilVideoThreadGeneration;
         }
         else {
             [_view.layer addSublayer:displayLayer];
+        }
+        if (oldLayer != nil) {
+            [[NSNotificationCenter defaultCenter] postNotificationName:ExfilDisplayLayerChangedNotification object:self];
         }
     
         if (formatDesc != nil) {
@@ -182,6 +186,32 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
 
 - (void)exfilHoldRefreshRate:(CADisplayLink *)sender
 {
+}
+
+- (AVSampleBufferDisplayLayer*)exfilDisplayLayer
+{
+    @synchronized (self) {
+        return displayLayer;
+    }
+}
+
+- (void)exfilSetOffScreen:(BOOL)offScreen
+{
+    if (!framePacing) return;   // the video thread already runs without the screen
+    if (offScreen && _videoThread == nil) {
+        _videoThreadStop = NO;
+        _videoThreadDone = dispatch_semaphore_create(0);
+        NSNumber* generation = @(__atomic_add_fetch(&exfilVideoThreadGeneration, 1, __ATOMIC_SEQ_CST));
+        _videoThread = [[NSThread alloc] initWithTarget:self selector:@selector(videoThreadMain:) object:generation];
+        _videoThread.name = @"Exfil video (off screen)";
+        _videoThread.qualityOfService = NSQualityOfServiceUserInteractive;
+        [_videoThread start];
+    } else if (!offScreen && _videoThread != nil) {
+        _videoThreadStop = YES;
+        LiWakeWaitForVideoFrame();
+        dispatch_semaphore_wait(_videoThreadDone, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2));
+        _videoThread = nil;
+    }
 }
 
 - (void)displayLinkCallback:(CADisplayLink *)sender

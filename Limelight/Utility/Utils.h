@@ -10,6 +10,12 @@
 
 // Set while the sound plays on the PC only: the phone drops the audio it receives
 extern volatile BOOL ExfilPhoneAudioMuted;
+// Exfil: the stream is being held in the background (picture in picture closed):
+// drop its sound so it doesn't play over whatever the person switched to
+extern volatile BOOL ExfilAudioHeld;
+// Exfil: a stream held in the background ran out of time and ended; coming back
+// to the app rejoins it straight away
+extern NSNotificationName const ExfilStreamHoldEndedNotification;
 
 @interface Utils : NSObject
 
@@ -135,6 +141,8 @@ extern NSString* const ExfilSkinChangedNotification;
 + (void) setExfilPortraitTrackpadEnabled:(BOOL)value;
 + (BOOL) exfilPortraitZoom;               // pinch to zoom the picture when upright, in trackpad mode too; default YES
 + (void) setExfilPortraitZoom:(BOOL)value;
++ (BOOL) exfilPictureInPicture;           // keep the stream in a small window after swiping home; default YES
++ (void) setExfilPictureInPicture:(BOOL)value;
 + (BOOL) exfilPortraitButtonsScroll;      // extra buttons scroll sideways in one row (trackpad keeps its size); default NO = new rows
 + (void) setExfilPortraitButtonsScroll:(BOOL)value;
 + (CGFloat) exfilPortraitTrayHeight;       // height of the button area (excluding the home-indicator inset)

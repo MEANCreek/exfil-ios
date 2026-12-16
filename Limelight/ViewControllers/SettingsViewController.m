@@ -1265,6 +1265,8 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilRemotePlayButton],
         [self exfilHeading:@"CONNECTION MONITOR"],
         [self exfilSegments:@[@"Off", @"Compact", @"Detailed"] selected:[Utils exfilConnectionMonitor] action:@selector(exfilMonitorChanged:)],
+        [self exfilHeading:@"KEEP PLAYING IN A SMALL WINDOW WHEN YOU LEAVE THE APP"],
+        [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPictureInPicture] ? 1 : 0 action:@selector(exfilPictureInPictureChanged:)],
         [self exfilHeading:@"SOUND PLAYS ON"],
         [self exfilSegments:@[@"Phone", @"PC", @"Phone + PC"] selected:[Utils exfilAudioOutput] action:@selector(exfilAudioOutputChanged:)],
         [self exfilHeading:@"SCREEN"],
@@ -1324,6 +1326,11 @@ BOOL isCustomResolution(CGSize res) {
 - (void) exfilPortraitTrackpadChanged:(UIControl*)control {
     [Utils setExfilPortraitTrackpadEnabled:[(id)control selectedSegmentIndex] == 1];
     [self updateExfilResolutionRow];
+}
+
+- (void) exfilPictureInPictureChanged:(UISegmentedControl*)control {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [Utils setExfilPictureInPicture:control.selectedSegmentIndex == 1];
 }
 
 - (void) exfilPortraitZoomChanged:(UISegmentedControl*)control {

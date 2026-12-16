@@ -21,6 +21,9 @@
 
 - (NSString*) getStatsOverlayText;
 
+// Exfil: the stream's renderer, once the stream has started (nil before)
+@property (nonatomic, readonly) VideoDecoderRenderer* exfilRenderer;
+
 // Exfil: live numbers for the connection monitor (nil until the first second of video).
 // Keys: fps, mbps, lossPercent, rttMs, jitterMs, hostMs (may be missing), codec, width, height
 - (NSDictionary*) exfilConnectionStats;
