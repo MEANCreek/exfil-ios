@@ -79,9 +79,14 @@ NSNotificationName const ExfilDisplayLayerChangedNotification = @"ExfilDisplayLa
         // can see the loading progress label as the stream is starting.
         displayLayer.hidden = YES;
     
-        if (oldLayer != nil) {
+        if (oldLayer != nil && oldLayer.superlayer == _view.layer) {
             // Switch out the old display layer with the new one
             [_view.layer replaceSublayer:oldLayer with:displayLayer];
+        }
+        else if (oldLayer != nil) {
+            // Picture in picture can leave the old layer somewhere else
+            [oldLayer removeFromSuperlayer];
+            [_view.layer addSublayer:displayLayer];
         }
         else {
             [_view.layer addSublayer:displayLayer];
@@ -193,6 +198,15 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
     @synchronized (self) {
         return displayLayer;
     }
+}
+
+- (void)exfilResetDisplayLayer
+{
+    void (^reset)(void) = ^{
+        [self reinitializeDisplayLayer];
+        LiRequestIdrFrame();
+    };
+    if ([NSThread isMainThread]) reset(); else dispatch_async(dispatch_get_main_queue(), reset);
 }
 
 - (void)exfilSetOffScreen:(BOOL)offScreen

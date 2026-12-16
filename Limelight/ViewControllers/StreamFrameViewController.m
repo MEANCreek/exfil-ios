@@ -3229,6 +3229,11 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
 
 - (void)applicationDidBecomeActive:(NSNotification *)notification {
 #if !TARGET_OS_TV
+    if (_exfilHoldTimer != nil && _streamMan != nil) {
+        // Back during the hold: the picture was off screen with nowhere to
+        // draw, so start it again from a full frame
+        [_streamMan.exfilRenderer exfilResetDisplayLayer];
+    }
     [self exfilEndHold];
 #endif
     // Stop the background timer, since we're foregrounded again
@@ -3374,6 +3379,9 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     _exfilPipActive = _exfilPipStarting = NO;
     [_streamMan.exfilRenderer exfilSetOffScreen:NO];
     Log(LOG_I, @"Picture in picture stopped");
+    // The layer comes back from the small window frozen on its last frame:
+    // swap in a fresh one and ask the PC for a full frame to start it
+    [_streamMan.exfilRenderer exfilResetDisplayLayer];
     // Closed with its X, or another app's video took the window: keep the
     // stream a short while in case the person comes straight back
     if ([UIApplication sharedApplication].applicationState == UIApplicationStateBackground) [self exfilBeginHold];
