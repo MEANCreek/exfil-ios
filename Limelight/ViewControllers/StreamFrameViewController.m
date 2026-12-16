@@ -3279,6 +3279,14 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
         _exfilPip.delegate = self;
         _exfilPip.canStartPictureInPictureAutomaticallyFromInline = YES;
         _exfilPip.requiresLinearPlayback = YES;   // no skip buttons
+        // Hide play/pause too, leaving only back-to-app and close. iOS has no
+        // public switch for this; this undocumented one is what other apps use.
+        // If a future iOS drops it, the window just keeps its usual buttons.
+        @try {
+            [_exfilPip setValue:@1 forKey:@"controlsStyle"];
+        } @catch (NSException* e) {
+            Log(LOG_W, @"Couldn't hide the picture in picture controls: %@", e.reason);
+        }
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(exfilDisplayLayerChanged:)
                                                      name:ExfilDisplayLayerChangedNotification object:nil];
     } else {
