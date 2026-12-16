@@ -178,7 +178,7 @@ func (s *server) handler() http.Handler {
 		artMu.Lock()
 		artCache = map[string][]byte{}
 		artMu.Unlock()
-		if err := s.app.startJob("games", "Updating game pictures", func(l func(string, ...any)) error { return s.app.changeGameTiles(l, nil, nil) }); err != nil {
+		if err := s.app.startJob("games", "Updating game pictures", func(l func(string, ...any)) error { return s.app.changeGameTilesArt(l, nil, nil, true) }); err != nil {
 			writeErr(w, err.Error())
 			return
 		}

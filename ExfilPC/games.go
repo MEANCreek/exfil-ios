@@ -363,20 +363,29 @@ func tileCover(g Game) string {
 	if img == nil {
 		return ""
 	}
-	dir := filepath.Join(apolloConfDir(), "covers")
-	if os.MkdirAll(dir, 0o755) != nil {
+	out, err := saveTileCover(g, img)
+	if err != nil {
 		return ""
+	}
+	return out
+}
+
+// saveTileCover writes the picture where Apollo reads tile pictures from.
+func saveTileCover(g Game, img image.Image) (string, error) {
+	dir := filepath.Join(apolloConfDir(), "covers")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
 	}
 	out := filepath.Join(dir, "exfil-"+safeFileName(g.ID)+".png")
 	f, err := os.Create(out)
 	if err != nil {
-		return ""
+		return "", err
 	}
-	defer f.Close()
-	if png.Encode(f, img) != nil {
-		return ""
+	if err := png.Encode(f, img); err != nil {
+		f.Close()
+		return "", err
 	}
-	return out
+	return out, f.Close()
 }
 
 // coverImage is the game's cover picture, or else a card made from its
@@ -491,6 +500,12 @@ func gameTile(g Game) map[string]any {
 // changeGameTiles adds tiles for the games in add and removes the tiles Exfil
 // PC made for the games in remove, then restarts Apollo so the phone sees them.
 func (a *App) changeGameTiles(logf func(string, ...any), add, remove []string) error {
+	return a.changeGameTilesArt(logf, add, remove, false)
+}
+
+// changeGameTilesArt is changeGameTiles; with redoArt it also remakes the
+// picture of every tile that is one of this PC's games, saying how each went.
+func (a *App) changeGameTilesArt(logf func(string, ...any), add, remove []string, redoArt bool) error {
 	if !apolloInstalled() {
 		return errors.New("Apollo isn't installed yet. Press Set up this PC first.")
 	}
@@ -504,8 +519,10 @@ func (a *App) changeGameTiles(logf func(string, ...any), add, remove []string) e
 		return err
 	}
 	found := map[string]Game{}
+	byName := map[string]Game{}
 	for _, g := range detectGames() {
 		found[g.ID] = g
+		byName[strings.ToLower(g.Name)] = g
 	}
 	drop := map[string]bool{}
 	for _, id := range remove {
@@ -529,15 +546,29 @@ func (a *App) changeGameTiles(logf func(string, ...any), add, remove []string) e
 		// app to the phone, which then fetches the picture instead of keeping
 		// the blank one it saved.
 		id, _ := app["exfil-game-id"].(string)
-		if img, _ := app["image-path"].(string); id != "" && (img == "" || !sysFileExists(img)) {
-			if g, ok := found[id]; ok {
-				if img := tileCover(g); img != "" {
-					logf("Adding a picture to %s", appName(app))
-					app["image-path"] = img
-					app["uuid"] = newUUID()
-				}
-			}
+		g, ok := found[id]
+		if !ok && redoArt {
+			// A tile made some other way (Apollo's own page, an older Exfil PC)
+			g, ok = byName[strings.ToLower(appName(app))]
 		}
+		img, _ := app["image-path"].(string)
+		missing := img == "" || !sysFileExists(img)
+		if !ok || !(redoArt || (id != "" && missing)) {
+			continue
+		}
+		pic, why := coverImageWhy(g)
+		if pic == nil {
+			logf("No picture for %s: %s", appName(app), why)
+			continue
+		}
+		out, err := saveTileCover(g, pic)
+		if err != nil {
+			logf("Couldn't save the picture for %s: %v", appName(app), err)
+			continue
+		}
+		logf("Picture ready for %s", appName(app))
+		app["image-path"] = out
+		app["uuid"] = newUUID()
 	}
 	added := 0
 	for _, id := range add {

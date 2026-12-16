@@ -70,6 +70,34 @@ func (a *App) streamDiagnostics() string {
 		}
 	}
 
+	// Each tile on the phone and the picture Apollo will send for it
+	if apps, err := readApolloAppsFile(); err == nil {
+		b.WriteString("\nTiles:\n")
+		for _, app := range apps.apps() {
+			img, _ := app["image-path"].(string)
+			state := "no picture set"
+			if img != "" {
+				if st, err := os.Stat(img); err == nil {
+					state = fmt.Sprintf("%s (%d KB)", img, st.Size()/1024)
+				} else if !filepath.IsAbs(img) {
+					state = img + " (Apollo's own)"
+				} else {
+					state = img + " (file missing)"
+				}
+				if !strings.EqualFold(filepath.Ext(img), ".png") {
+					state += ", not a PNG so Apollo ignores it"
+				}
+			}
+			id, _ := app["exfil-game-id"].(string)
+			if id == "" {
+				id = "not made by Exfil PC"
+			}
+			fmt.Fprintf(&b, "  %s [%s]: %s\n", appName(app), id, state)
+		}
+	} else {
+		fmt.Fprintf(&b, "\nTiles: couldn't read Apollo's app list (%v)\n", err)
+	}
+
 	raw, err := tailFile(apolloLogPath(), 4<<20)
 	if err != nil {
 		fmt.Fprintf(&b, "\nApollo's log: couldn't read %s (%v)\n", apolloLogPath(), err)
