@@ -102,7 +102,7 @@ static const int REFERENCE_HEIGHT = 720;
     int sendY = (int)outY;
     moveRemainder = CGPointMake(outX - sendX, outY - sendY);
     if (sendX != 0 || sendY != 0) {
-        LiSendMouseMoveEvent(sendX, sendY);
+        ExfilSendMouseMoveInView(sendX, sendY);
     }
 }
 #endif

@@ -40,3 +40,8 @@ typedef struct {
 // Exfil: sound health, for spotting a PC that isn't sending any
 double ExfilAudioSecondsSinceLastPacket(void);
 double ExfilAudioSecondsSinceOpen(void);
+// Seconds the PC's sound has been arriving but not playing on this phone, else 0.
+// Silence from the PC is never counted: no sound playing isn't sound broken.
+double ExfilAudioSecondsPlaybackBroken(void);
+// Rebuild this phone's audio output without restarting the stream
+void ExfilAudioRecover(void);

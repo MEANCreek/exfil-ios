@@ -474,7 +474,7 @@ static double ExfilStick(short x, short y, double dz, double* ux, double* uy) {
         short dx = (short)_accX, dy = (short)_accY;
         if (dx != 0 || dy != 0) {
             _accX -= dx; _accY -= dy;
-            LiSendMouseMoveEvent(dx, dy);
+            ExfilSendMouseMove(dx, dy);
         }
     } else {
         _fullLookTime = 0;

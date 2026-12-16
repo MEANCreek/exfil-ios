@@ -234,3 +234,19 @@ extern NSString* const ExfilExternalDisplayChangedNotification;
 + (int) maxFramesPerSecond;
 @end
 #endif
+
+#if !TARGET_OS_TV
+// Exfil: zoomed in with the trackpad, the mouse is moved by position instead of
+// by nudges, so the phone always knows where the pointer is and the zoomed view
+// can follow it. Every trackpad and pointer-stick move goes through here.
+// Positions are 0...1 across the picture.
+void ExfilPointerFollowBegin(int streamWidth, int streamHeight, CGPoint start, double zoom, void (^moved)(CGPoint position));
+void ExfilPointerFollowSetZoom(double zoom);
+void ExfilPointerFollowEnd(void);
+BOOL ExfilPointerFollowing(void);
+// dx/dy in stream pixels. ExfilSendMouseMove slows moves down by the zoom while
+// following (a pad off the picture); ...InView is for touches already measured
+// on the zoomed picture itself, which are slowed by the zoom on their own.
+void ExfilSendMouseMove(int dx, int dy);
+void ExfilSendMouseMoveInView(int dx, int dy);
+#endif

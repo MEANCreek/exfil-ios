@@ -941,7 +941,7 @@ static _Atomic BOOL sExfilMouseOwns = NO;
         short truncatedDeltaY = (short)self->accumulatedDeltaY;
         
         if (truncatedDeltaX != 0 || truncatedDeltaY != 0) {
-            LiSendMouseMoveEvent(truncatedDeltaX, truncatedDeltaY);
+            ExfilSendMouseMove(truncatedDeltaX, truncatedDeltaY);
             
             self->accumulatedDeltaX -= truncatedDeltaX;
             self->accumulatedDeltaY -= truncatedDeltaY;

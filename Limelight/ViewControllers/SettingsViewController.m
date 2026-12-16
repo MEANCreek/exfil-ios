@@ -1242,7 +1242,7 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPortraitTrackpadEnabled] ? 1 : 0 action:@selector(exfilPortraitTrackpadChanged:)],
         [self exfilHeading:@"KEYBIND BUTTONS"],
         [self exfilSegments:@[@"Fit in rows", @"One row, swipe sideways"] selected:[Utils exfilPortraitButtonsScroll] ? 1 : 0 action:@selector(exfilPortraitScrollChanged:)],
-        [self exfilHeading:@"PINCH TO ZOOM THE PICTURE (UPRIGHT)"],
+        [self exfilHeading:@"PINCH TO ZOOM THE PICTURE (TRACKPAD)"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPortraitZoom] ? 1 : 0 action:@selector(exfilPortraitZoomChanged:)],
         [self exfilHeading:@"KEYBIND BUTTON STYLE"],
         [self exfilSegments:@[@"Subtle", @"Filled", @"Outline"] selected:[Utils exfilMacroStyle] action:@selector(exfilMacroStyleChanged:)],

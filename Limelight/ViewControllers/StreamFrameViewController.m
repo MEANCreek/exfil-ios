@@ -1732,7 +1732,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
     CGFloat outX = d.x * gain + _remainder.x, outY = d.y * gain + _remainder.y;
     int sx = (int)outX, sy = (int)outY;
     _remainder = CGPointMake(outX - sx, outY - sy);
-    if (sx != 0 || sy != 0) LiSendMouseMoveEvent(sx, sy);
+    if (sx != 0 || sy != 0) ExfilSendMouseMove(sx, sy);
 }
 
 - (void) startDrag {
@@ -2818,6 +2818,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     UIView* _exfilSoundBanner;                 // "No sound from your PC" with a retry
     CFTimeInterval _exfilPictureSince;         // when this stream's first picture showed, 0 before
     BOOL _exfilSoundWarned;                    // shown once per stream
+    BOOL _exfilSoundRecovered;                 // quiet audio rebuild tried this stream
     NSInteger _exfilSoundRetries;              // retries this visit, to change the advice
     NSDate* _exfilWeakShownAt;
     BOOL _exfilWeakDismissed;                  // closed with ✕: don't ask again for 5 minutes
@@ -3052,6 +3053,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
 - (void)willMoveToParentViewController:(UIViewController *)parent {
     // Only cleanup when we're being destroyed
     if (parent == nil) {
+        ExfilPointerFollowEnd();
 #if !TARGET_OS_TV
         [_exfilTray releaseAll];
 #endif
@@ -3524,22 +3526,24 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 
 #pragma mark Sound check
 
-/// The picture is up but the PC has sent no sound for a while. Almost always
-/// the PC's side: nothing to capture from (no speaker, headset or monitor audio
-/// switched on, or the default device just changed). Say so, and offer a retry,
-/// which makes Apollo set its sound capture up again.
+/// Sound is coming from the PC but this phone isn't playing it (its audio
+/// output died, or stopped taking sound). A PC that's simply quiet sends
+/// nothing, and that is never treated as a problem. First rebuild the phone's
+/// audio quietly; only if that doesn't take, say so and offer a retry.
 - (void) exfilCheckSound {
     if (_restarting || _streamMan == nil || _exfilPictureSince == 0 || _exfilSoundWarned) return;
     if ([Utils exfilAudioOutput] == 1) return;   // sound set to the PC only: nothing to hear here
-    CFTimeInterval now = CACurrentMediaTime();
-    double sinceOpen = ExfilAudioSecondsSinceOpen();
-    double sincePacket = ExfilAudioSecondsSinceLastPacket();
-    BOOL neverCame = sinceOpen > 8 && sincePacket < 0 && now - _exfilPictureSince > 6;
-    BOOL stopped = sincePacket > 6;
-    if (!neverCame && !stopped) return;
+    double broken = ExfilAudioSecondsPlaybackBroken();
+    if (broken < 2) return;
+    if (!_exfilSoundRecovered) {
+        _exfilSoundRecovered = YES;
+        Log(LOG_W, @"Sound arriving but not playing for %.1f s: rebuilding the phone's audio", broken);
+        ExfilAudioRecover();
+        return;
+    }
+    if (broken < 4) return;
     _exfilSoundWarned = YES;
-    Log(LOG_W, @"No sound from the PC (%@): %.0f s since open, last packet %.1f s ago",
-        neverCame ? @"never arrived" : @"stopped", sinceOpen, sincePacket);
+    Log(LOG_W, @"Sound still not playing on the phone after a rebuild (%.1f s)", broken);
     [self showExfilSoundBanner];
 }
 
@@ -3547,12 +3551,12 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     if (_exfilSoundBanner != nil) return;
     UIVisualEffectView* panel = ExfilPanelView();
     UILabel* title = [[UILabel alloc] init];
-    title.attributedText = [[NSAttributedString alloc] initWithString:@"NO SOUND FROM YOUR PC" attributes:@{
+    title.attributedText = [[NSAttributedString alloc] initWithString:@"SOUND ISN'T PLAYING" attributes:@{
         NSKernAttributeName: @1.5, NSFontAttributeName: [Utils exfilFontOfSize:16], NSForegroundColorAttributeName: [Utils exfilBone] }];
     UILabel* sub = [[UILabel alloc] init];
     sub.text = _exfilSoundRetries == 0
-        ? @"Retry sets the PC's sound up again"
-        : @"Make sure the PC has a speaker or headset on";
+        ? @"Your PC is sending sound but this phone isn't playing it"
+        : @"Check the phone's volume, or reconnect your headphones";
     sub.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
     sub.textColor = [[Utils exfilBone] colorWithAlphaComponent:0.6];
     sub.numberOfLines = 2;
@@ -4423,24 +4427,92 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [self exfilUpdateZoom];
 }
 
-// Pinch to zoom: always in touch mode; upright (portrait) in trackpad mode too
-// when the setting is on. Two fingers pan the zoomed picture; at normal size
-// two fingers stay the mouse wheel in trackpad mode.
+// Pinch to zoom: always in touch mode, and in trackpad mode too (upright or
+// sideways) when the setting is on, except while the on-screen controller is up,
+// where two thumbs on the buttons would zoom by accident. Two fingers pan the
+// zoomed picture; at normal size two fingers stay the mouse wheel in trackpad mode.
 - (void) exfilUpdateZoom {
     if (_scrollView == nil) return;
     BOOL absolute = [_streamView isAbsoluteTouchMode];
-    CGSize size = self.view.bounds.size;
-    BOOL uprightZoom = [Utils exfilPortraitZoom] && size.height > size.width && !_exfilOnExternal;
-    BOOL pinch = absolute || uprightZoom;
+    BOOL padUp = _exfilCombat != nil || [_streamView getCurrentOscState] != OnScreenControlsLevelOff;
+    BOOL trackpadZoom = [Utils exfilPortraitZoom] && !_exfilOnExternal && !padUp;
+    BOOL pinch = absolute || trackpadZoom;
     _scrollView.pinchGestureRecognizer.enabled = pinch;
-    _scrollView.scrollEnabled = absolute || (uprightZoom && _scrollView.zoomScale > 1.01);
+    _scrollView.scrollEnabled = absolute || (trackpadZoom && _scrollView.zoomScale > 1.01);
     if (!pinch && _scrollView.zoomScale != 1.0f) {
         [_scrollView setZoomScale:1.0f animated:YES];
     }
+    [self exfilUpdatePointerFollow];
 }
 
 - (void) scrollViewDidEndZooming:(UIScrollView*)scrollView withView:(UIView*)view atScale:(CGFloat)scale {
     [self exfilUpdateZoom];
+}
+
+- (void) scrollViewDidZoom:(UIScrollView*)scrollView {
+    if (!ExfilPointerFollowing()) return;
+    if (scrollView.zoomScale <= 1.01 && !scrollView.isZooming) ExfilPointerFollowEnd();   // reset to normal size
+    else ExfilPointerFollowSetZoom(scrollView.zoomScale);
+}
+
+/// Zoomed in with the trackpad: the pointer is placed where the view is looking,
+/// moved by position from then on, and the view slides along to keep it in sight,
+/// so the whole PC can still be used while zoomed. Back at normal size the mouse
+/// goes back to plain nudges (what games want).
+- (void) exfilUpdatePointerFollow {
+    BOOL want = _scrollView != nil && _streamView != nil && ![_streamView isAbsoluteTouchMode]
+        && _scrollView.zoomScale > 1.01 && !_restarting;
+    if (!want) {
+        if (ExfilPointerFollowing()) ExfilPointerFollowEnd();
+        return;
+    }
+    if (ExfilPointerFollowing()) {
+        ExfilPointerFollowSetZoom(_scrollView.zoomScale);
+        return;
+    }
+    // Start at the middle of what's on screen
+    CGRect visible = [_scrollView convertRect:_scrollView.bounds toView:_streamView];
+    CGPoint start = [self exfilPictureFractionForPoint:CGPointMake(CGRectGetMidX(visible), CGRectGetMidY(visible))];
+    __weak typeof(self) weakSelf = self;
+    ExfilPointerFollowBegin(self.streamConfig.width, self.streamConfig.height, start, _scrollView.zoomScale, ^(CGPoint position) {
+        [weakSelf exfilKeepPointerInView:position];
+    });
+}
+
+/// The video's rectangle inside the stream view (it's letterboxed to fit)
+- (CGRect) exfilPictureRect {
+    CGSize b = _streamView.bounds.size;
+    double aspect = self.streamConfig.height > 0 ? (double)self.streamConfig.width / self.streamConfig.height : 16.0 / 9.0;
+    CGSize v = b.width > b.height * aspect ? CGSizeMake(b.height * aspect, b.height) : CGSizeMake(b.width, b.width / aspect);
+    return CGRectMake((b.width - v.width) / 2, (b.height - v.height) / 2, v.width, v.height);
+}
+
+- (CGPoint) exfilPictureFractionForPoint:(CGPoint)point {
+    CGRect r = [self exfilPictureRect];
+    if (r.size.width <= 0 || r.size.height <= 0) return CGPointMake(0.5, 0.5);
+    return CGPointMake(MIN(MAX((point.x - r.origin.x) / r.size.width, 0), 1),
+                       MIN(MAX((point.y - r.origin.y) / r.size.height, 0), 1));
+}
+
+/// Slide the zoomed view just enough to keep the pointer away from its edges
+- (void) exfilKeepPointerInView:(CGPoint)position {
+    if (_scrollView == nil || _scrollView.zoomScale <= 1.01 || _scrollView.isZooming) return;
+    CGRect r = [self exfilPictureRect];
+    CGFloat z = _scrollView.zoomScale;
+    CGPoint p = CGPointMake((r.origin.x + position.x * r.size.width) * z, (r.origin.y + position.y * r.size.height) * z);
+    CGRect view = (CGRect){_scrollView.contentOffset, _scrollView.bounds.size};
+    CGFloat mx = view.size.width * 0.18, my = view.size.height * 0.18;
+    CGPoint offset = _scrollView.contentOffset;
+    if (p.x < view.origin.x + mx) offset.x = p.x - mx;
+    else if (p.x > CGRectGetMaxX(view) - mx) offset.x = p.x + mx - view.size.width;
+    if (p.y < view.origin.y + my) offset.y = p.y - my;
+    else if (p.y > CGRectGetMaxY(view) - my) offset.y = p.y + my - view.size.height;
+    CGSize content = _scrollView.contentSize;
+    offset.x = MIN(MAX(offset.x, 0), MAX(content.width - view.size.width, 0));
+    offset.y = MIN(MAX(offset.y, 0), MAX(content.height - view.size.height, 0));
+    if (!CGPointEqualToPoint(offset, _scrollView.contentOffset)) {
+        _scrollView.contentOffset = offset;
+    }
 }
 
 - (void) viewDidLayoutSubviews {
@@ -4925,6 +4997,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         _exfilCombatButton.tintColor = [Utils exfilInk];
         [self showExfilToast:@"COMBAT CONTROLS ON"];
         [self updateExfilCombatAvailability];
+        [self exfilUpdateZoom];
     }
     else if (!on && _exfilCombat != nil) {
         [_exfilCombat setEditingLayout:NO];
@@ -4941,6 +5014,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         _exfilCombatButton.tintColor = [Utils exfilBone];
         [self showExfilToast:@"COMBAT CONTROLS OFF"];
         [self updateExfilCombatAvailability];
+        [self exfilUpdateZoom];
     }
 }
 
@@ -5291,6 +5365,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     _restarting = YES;
     _exfilPictureSince = 0;
     _exfilSoundWarned = NO;
+    _exfilSoundRecovered = NO;
     if (_exfilSoundBanner != nil) [self hideExfilSoundBanner];
 
     [_statsUpdateTimer invalidate];
@@ -5342,6 +5417,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [_streamView setupStreamView:_controllerSupport interactionDelegate:self config:self.streamConfig];
 
     if (_scrollView != nil) {
+        ExfilPointerFollowEnd();
         [_scrollView setZoomScale:1.0f animated:NO];
         _scrollView.frame = streamRect;
         [_scrollView addSubview:_streamView];

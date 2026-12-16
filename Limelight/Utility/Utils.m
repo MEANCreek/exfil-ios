@@ -121,11 +121,16 @@ static NSString* const kMatchScreenKey = @"ExfilMatchScreen";
     // (the unfolded Duo is ~1.42:1), so the game isn't stretched; the phone
     // shows thin black bars instead.
     // Upright, the PC's picture is 16:9 too, across the full width of the
-    // screen, one pixel for each of the screen's. It depends only on the
-    // width, so resizing the buttons under it never restarts the stream.
+    // screen. It's small there, and upright is mostly for reading the desktop,
+    // so it gets more pixels than the screen has: 1440p for Native, 1080p
+    // otherwise (720p only if that's what was picked), so small text stays sharp
+    // and holds up when zoomed in. Light modes don't lower it: a still desktop
+    // costs little to send even at their lower bitrate. It doesn't depend on
+    // the buttons under it, so resizing them never restarts the stream.
     if (portrait && [self exfilLandscape169]) {
-        int w = MIN(width, capLong), h = (int)lround(w * 9.0 / 16.0);
-        if (h > capShort) { h = capShort; w = (int)lround(h * 16.0 / 9.0); }
+        int w = choice == 0 ? 1280 : choice == 1 ? 1920 : 2560;
+        w = MAX(w, MIN(width, 3840));
+        int h = (int)lround(w * 9.0 / 16.0);
         return CGSizeMake(MAX(w & ~1, 2), MAX(h & ~1, 2));
     }
 
@@ -1045,3 +1050,79 @@ static BOOL sExfilTrackpadImageLoaded;
 }
 
 @end
+
+#if !TARGET_OS_TV
+#include <Limelight.h>
+#include <pthread.h>
+
+static pthread_mutex_t exfilPtrLock = PTHREAD_MUTEX_INITIALIZER;
+static BOOL exfilPtrFollow;
+static double exfilPtrX, exfilPtrY, exfilPtrZoom = 1;
+static int exfilPtrW, exfilPtrH;
+static void (^exfilPtrMoved)(CGPoint);
+
+void ExfilPointerFollowBegin(int streamWidth, int streamHeight, CGPoint start, double zoom, void (^moved)(CGPoint position))
+{
+    if (streamWidth <= 0 || streamHeight <= 0) return;
+    pthread_mutex_lock(&exfilPtrLock);
+    exfilPtrFollow = YES;
+    exfilPtrW = streamWidth;
+    exfilPtrH = streamHeight;
+    exfilPtrX = MIN(MAX(start.x, 0), 1);
+    exfilPtrY = MIN(MAX(start.y, 0), 1);
+    exfilPtrZoom = MAX(zoom, 1);
+    exfilPtrMoved = [moved copy];
+    short sx = (short)lround(exfilPtrX * (exfilPtrW - 1)), sy = (short)lround(exfilPtrY * (exfilPtrH - 1));
+    pthread_mutex_unlock(&exfilPtrLock);
+    // Put the PC's pointer where the zoomed view is looking
+    LiSendMousePositionEvent(sx, sy, (short)streamWidth, (short)streamHeight);
+}
+
+void ExfilPointerFollowSetZoom(double zoom)
+{
+    pthread_mutex_lock(&exfilPtrLock);
+    exfilPtrZoom = MAX(zoom, 1);
+    pthread_mutex_unlock(&exfilPtrLock);
+}
+
+void ExfilPointerFollowEnd(void)
+{
+    pthread_mutex_lock(&exfilPtrLock);
+    exfilPtrFollow = NO;
+    exfilPtrMoved = nil;
+    pthread_mutex_unlock(&exfilPtrLock);
+}
+
+BOOL ExfilPointerFollowing(void)
+{
+    pthread_mutex_lock(&exfilPtrLock);
+    BOOL on = exfilPtrFollow;
+    pthread_mutex_unlock(&exfilPtrLock);
+    return on;
+}
+
+static void ExfilMouseMove(int dx, int dy, BOOL scaleByZoom)
+{
+    pthread_mutex_lock(&exfilPtrLock);
+    if (!exfilPtrFollow) {
+        pthread_mutex_unlock(&exfilPtrLock);
+        LiSendMouseMoveEvent((short)dx, (short)dy);
+        return;
+    }
+    double k = scaleByZoom ? 1.0 / exfilPtrZoom : 1.0;
+    exfilPtrX = MIN(MAX(exfilPtrX + dx * k / exfilPtrW, 0), 1);
+    exfilPtrY = MIN(MAX(exfilPtrY + dy * k / exfilPtrH, 0), 1);
+    CGPoint p = CGPointMake(exfilPtrX, exfilPtrY);
+    int w = exfilPtrW, h = exfilPtrH;
+    void (^moved)(CGPoint) = exfilPtrMoved;
+    pthread_mutex_unlock(&exfilPtrLock);
+
+    LiSendMousePositionEvent((short)lround(p.x * (w - 1)), (short)lround(p.y * (h - 1)), (short)w, (short)h);
+    if (moved != nil) {
+        dispatch_async(dispatch_get_main_queue(), ^{ moved(p); });
+    }
+}
+
+void ExfilSendMouseMove(int dx, int dy) { ExfilMouseMove(dx, dy, YES); }
+void ExfilSendMouseMoveInView(int dx, int dy) { ExfilMouseMove(dx, dy, NO); }
+#endif

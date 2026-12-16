@@ -73,6 +73,11 @@ static SDL_AudioSpec exfilAudioWant;
 static pthread_mutex_t exfilAudioLock = PTHREAD_MUTEX_INITIALIZER;
 static volatile CFTimeInterval exfilLastAudioSample = 0;
 static volatile CFTimeInterval exfilAudioOpenedAt = 0;
+// Exfil: since when sound has been arriving from the PC but this phone can't
+// play it (no device, it won't decode, or the device stopped taking it), else 0.
+// A quiet PC sends nothing, which is fine and never counts.
+static volatile CFTimeInterval exfilAudioTroubleSince = 0;
+static volatile CFTimeInterval exfilAudioStuckSince = 0;
 static OPUS_MULTISTREAM_CONFIGURATION audioConfig;
 static void* audioBuffer;
 static int audioFrameSize;
@@ -360,6 +365,8 @@ int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, v
     }
     ExfilAudioWatchSession();
     exfilLastAudioSample = 0;
+    exfilAudioTroubleSince = 0;
+    exfilAudioStuckSince = 0;
     exfilAudioOpenedAt = CACurrentMediaTime();
     Log(LOG_I, @"Audio open: %d Hz, %d channels, route %@", have.freq, have.channels,
         [[AVAudioSession sharedInstance].currentRoute.outputs valueForKey:@"portType"]);
@@ -391,8 +398,8 @@ static void ExfilAudioKick(NSString* why)
 static void ExfilAudioReopen(NSString* why)
 {
     pthread_mutex_lock(&exfilAudioLock);
-    if (audioDevice != 0) {
-        SDL_CloseAudioDevice(audioDevice);
+    if (audioDevice != 0 || exfilAudioOpenedAt > 0) {
+        if (audioDevice != 0) SDL_CloseAudioDevice(audioDevice);
         SDL_AudioSpec have;
         audioDevice = SDL_OpenAudioDevice(NULL, 0, &exfilAudioWant, &have, 0);
         if (audioDevice != 0) {
@@ -446,6 +453,28 @@ double ExfilAudioSecondsSinceLastPacket(void)
 {
     CFTimeInterval last = exfilLastAudioSample;
     return last > 0 ? CACurrentMediaTime() - last : -1;
+}
+
+static void ExfilAudioTrouble(CFTimeInterval now)
+{
+    if (exfilAudioTroubleSince == 0) exfilAudioTroubleSince = now;
+}
+
+double ExfilAudioSecondsPlaybackBroken(void)
+{
+    CFTimeInterval since = exfilAudioTroubleSince;
+    // Only while sound is still coming in: if the PC went quiet, there's nothing to judge
+    if (since <= 0 || CACurrentMediaTime() - exfilLastAudioSample > 1.5) return 0;
+    return CACurrentMediaTime() - since;
+}
+
+void ExfilAudioRecover(void)
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        exfilAudioTroubleSince = 0;
+        exfilAudioStuckSince = 0;
+        ExfilAudioReopen(@"sound wasn't playing");
+    });
 }
 
 double ExfilAudioSecondsSinceOpen(void)
@@ -515,10 +544,12 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
 {
     int decodeLen;
     
-    exfilLastAudioSample = CACurrentMediaTime();
+    CFTimeInterval arrived = CACurrentMediaTime();
+    exfilLastAudioSample = arrived;
 
     // Exfil: sound set to play on the PC only
     if (ExfilPhoneAudioMuted) {
+        exfilAudioTroubleSince = 0;
         return;
     }
 
@@ -529,6 +560,9 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
     
     decodeLen = opus_multistream_decode(opusDecoder, (unsigned char *)sampleData, sampleLength,
                                         (short*)audioBuffer, audioConfig.samplesPerFrame, 0);
+    if (decodeLen <= 0) {
+        ExfilAudioTrouble(arrived);
+    }
     if (decodeLen > 0) {
         // try: never make the network thread wait on a device being rebuilt
         if (pthread_mutex_trylock(&exfilAudioLock) != 0) {
@@ -536,6 +570,7 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
         }
         if (audioDevice == 0) {
             pthread_mutex_unlock(&exfilAudioLock);
+            ExfilAudioTrouble(arrived);
             return;
         }
         CFTimeInterval now = CACurrentMediaTime();
@@ -554,16 +589,24 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
             exfilAudioLastShrink = now;
         }
 
-        // Too much waiting (a burst arrived): drop this frame to catch up
+        // Too much waiting (a burst arrived): drop this frame to catch up.
+        // Still too much two seconds on, the device has stopped playing.
         if (queued > exfilAudioTargetMs + 40) {
+            if (exfilAudioStuckSince == 0) exfilAudioStuckSince = now;
+            else if (now - exfilAudioStuckSince > 2) ExfilAudioTrouble(exfilAudioStuckSince);
             pthread_mutex_unlock(&exfilAudioLock);
             return;
         }
+        exfilAudioStuckSince = 0;
         
         if (SDL_QueueAudio(audioDevice,
                            audioBuffer,
                            sizeof(short) * decodeLen * audioConfig.channelCount) < 0) {
             Log(LOG_E, @"Failed to queue audio sample: %s\n", SDL_GetError());
+            ExfilAudioTrouble(arrived);
+        }
+        else {
+            exfilAudioTroubleSince = 0;
         }
         pthread_mutex_unlock(&exfilAudioLock);
     }
