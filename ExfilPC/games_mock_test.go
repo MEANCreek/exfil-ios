@@ -102,3 +102,75 @@ func TestGameTilesPickedDuringStream(t *testing.T) {
 		t.Fatalf("not added after the stream: job=%+v pending=%v", a.job, a.pendingGames)
 	}
 }
+
+// A tile made without a picture (as by Exfil PC 0.2.10, or pressed during a
+// stream) gets one on its own once no phone is streaming.
+func TestMissingPicturesMadeAutomatically(t *testing.T) {
+	mockInstallApollo()
+	before := getSettings().TermsAccepted
+	defer setSetting(func(s *Settings) { s.TermsAccepted = before })
+	setSetting(func(s *Settings) { s.TermsAccepted = termsVersion() })
+
+	a := &App{kick: make(chan struct{}, 1)}
+	logf := func(f string, v ...any) { t.Logf(f, v...) }
+	if err := a.changeGameTiles(logf, []string{"bsg-tarkov"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Take the picture away, like the PC Parker tested on
+	f, _ := readApolloAppsFile()
+	for _, app := range f.apps() {
+		if app["exfil-game-id"] == "bsg-tarkov" {
+			delete(app, "image-path")
+		}
+	}
+	if _, err := writeApolloAppsFile(f); err != nil {
+		t.Fatal(err)
+	}
+	if !tilesMissingArt() {
+		t.Fatal("missing picture not noticed")
+	}
+	picture := func() string {
+		f, _ := readApolloAppsFile()
+		for _, app := range f.apps() {
+			if app["exfil-game-id"] == "bsg-tarkov" {
+				p, _ := app["image-path"].(string)
+				return p
+			}
+		}
+		return ""
+	}
+
+	a.status.Stream.Active = true
+	a.applyPendingArt()
+	if picture() != "" || a.artChecked {
+		t.Fatal("touched tiles mid-stream")
+	}
+	a.status.Stream.Active = false
+	a.streamEndedAt = time.Now().Add(-10 * time.Second)
+	a.applyPendingArt()
+	for i := 0; i < 50 && (a.job == nil || a.job.Running); i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if p := picture(); p == "" || !sysFileExists(p) {
+		t.Fatalf("no picture made: job=%+v", a.job)
+	}
+	if tilesMissingArt() {
+		t.Fatal("still missing")
+	}
+
+	// Pressed during a stream: waits, then remakes them
+	a.status.Stream.Active = true
+	a.queueArt(true)
+	a.applyPendingArt()
+	if !a.artPending {
+		t.Fatal("ran mid-stream")
+	}
+	a.status.Stream.Active = false
+	a.applyPendingArt()
+	for i := 0; i < 50 && (a.job == nil || a.job.Running); i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if a.artPending || a.job == nil || a.job.Error != "" {
+		t.Fatalf("queued pictures not made: job=%+v", a.job)
+	}
+}

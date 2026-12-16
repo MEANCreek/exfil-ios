@@ -647,6 +647,82 @@ func (a *App) applyPendingGames() {
 	}
 }
 
+// tilesMissingArt says whether a tile Exfil PC made has no picture though
+// one can be made for its game.
+func tilesMissingArt() bool {
+	f, err := readApolloAppsFile()
+	if err != nil {
+		return false
+	}
+	var found map[string]Game
+	for _, app := range f.apps() {
+		id, _ := app["exfil-game-id"].(string)
+		img, _ := app["image-path"].(string)
+		if id == "" || (img != "" && sysFileExists(img)) {
+			continue
+		}
+		if found == nil {
+			found = map[string]Game{}
+			for _, g := range detectGames() {
+				found[g.ID] = g
+			}
+		}
+		if g, ok := found[id]; ok {
+			if pic, _ := coverImageWhy(g); pic != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// queueArt makes the tile pictures as soon as no phone is streaming.
+func (a *App) queueArt(redo bool) {
+	a.mu.Lock()
+	a.artPending = true
+	a.artRedo = a.artRedo || redo
+	a.mu.Unlock()
+	logLine("Game pictures: waiting for the stream to end")
+	a.poke(false)
+}
+
+// applyPendingArt makes waiting tile pictures, like applyPendingGames. It
+// also checks once per run for tiles without one, so pictures appear after
+// an update without anyone pressing anything.
+func (a *App) applyPendingArt() {
+	a.mu.Lock()
+	idle := !a.status.Stream.Active && !a.streamEndedAt.IsZero() &&
+		time.Since(a.streamEndedAt) >= 8*time.Second &&
+		(a.job == nil || !a.job.Running) && len(a.pendingGames) == 0
+	check := idle && !a.artChecked && !a.artPending
+	if check {
+		a.artChecked = true
+	}
+	a.mu.Unlock()
+	if !idle || !apolloInstalled() || !termsAgreed() {
+		return
+	}
+	if check && tilesMissingArt() {
+		a.mu.Lock()
+		a.artPending = true
+		a.mu.Unlock()
+	}
+	a.mu.Lock()
+	if !a.artPending {
+		a.mu.Unlock()
+		return
+	}
+	redo := a.artRedo
+	a.artPending, a.artRedo = false, false
+	a.mu.Unlock()
+	if err := a.startJob("games", "Updating game pictures", func(l func(string, ...any)) error { return a.changeGameTilesArt(l, nil, nil, redo) }); err != nil {
+		a.mu.Lock()
+		a.artPending = true
+		a.artRedo = a.artRedo || redo
+		a.mu.Unlock()
+	}
+}
+
 func (a *App) isStreaming() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()

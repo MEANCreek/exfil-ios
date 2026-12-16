@@ -410,6 +410,7 @@ function renderGames() {
         el("div", { class: "game-sub" }, g.store + (pending.has(g.id) ? " · waiting for the stream to end" : g.onPhone ? " · on your phone" : "") + (g.note ? " · " + g.note : ""))));
   });
   box.replaceChildren(...(gamesReady ? [] : [el("div", { class: "blocked" }, "Set up Apollo first, then pick games here.")]), ...rows);
+  $("gamesArt").textContent = status && status.pendingArt ? "Pictures update when your stream ends" : "Update pictures on your phone";
   updateGamesButton();
 }
 
@@ -460,11 +461,15 @@ $("diagBtn").onclick = async () => {
 };
 
 $("gamesArt").onclick = async () => {
-  const ok = await modal({ title: "Update pictures on your phone", body: el("p", {}, "Exfil PC remakes the pictures for the game tiles already on your phone and restarts Apollo. Reopen this PC in Exfil afterwards to see them."), ok: "Update" });
+  const streaming = !!(status && status.stream && status.stream.active);
+  const ok = await modal(streaming
+    ? { title: "Update pictures on your phone", body: el("p", {}, "You're streaming right now. Exfil PC will remake the pictures as soon as the stream ends, since Apollo has to restart. Reopen this PC in Exfil on your phone afterwards to see them."), ok: "Do it after the stream" }
+    : { title: "Update pictures on your phone", body: el("p", {}, "Exfil PC remakes the pictures for the game tiles already on your phone and restarts Apollo. Reopen this PC in Exfil afterwards to see them."), ok: "Update" });
   if (!ok) return;
   try {
-    await api("/api/games/refresh-art", {});
+    const res = await api("/api/games/refresh-art", {});
     artURLs.clear();
+    if (res.queued) toast("Pictures update as soon as your stream ends");
   } catch (e) {
     toast(e.message);
   }

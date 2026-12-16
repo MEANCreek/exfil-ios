@@ -81,6 +81,7 @@ type Status struct {
 	CanPair       bool        `json:"canPair"`
 	Stream        Stream      `json:"stream"`
 	PendingGames  []string    `json:"pendingGames,omitempty"` // game ids waiting for the stream to end
+	PendingArt    bool        `json:"pendingArt,omitempty"`   // tile pictures waiting for the stream to end
 	Job           *Job        `json:"job,omitempty"`
 	Profiles      []Profile   `json:"profiles"`
 	Profile       string      `json:"profile"`
@@ -135,6 +136,11 @@ type App struct {
 	// Applied once the stream has ended, because Apollo has to restart.
 	pendingGames  map[string]bool
 	streamEndedAt time.Time
+
+	// Tile pictures to make once no phone is streaming: artPending is set by
+	// the Update pictures button during a stream (artRedo: remake them all)
+	// and, once per run, when a tile Exfil PC made has no picture yet.
+	artPending, artRedo, artChecked bool
 }
 
 func newApp() *App {
@@ -542,6 +548,7 @@ func (a *App) refresh() {
 		st.PendingGames = append(st.PendingGames, id)
 	}
 	sort.Strings(st.PendingGames)
+	st.PendingArt = a.artPending
 	if st.Stream.Active {
 		a.streamEndedAt = time.Time{}
 	} else if a.streamEndedAt.IsZero() {
@@ -551,6 +558,7 @@ func (a *App) refresh() {
 	a.status = st
 	a.mu.Unlock()
 	a.applyPendingGames()
+	a.applyPendingArt()
 }
 
 func plural(n int) string {

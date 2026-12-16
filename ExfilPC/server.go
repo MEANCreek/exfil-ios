@@ -171,8 +171,13 @@ func (s *server) handler() http.Handler {
 		_, _ = w.Write(png)
 	}))
 	mux.HandleFunc("/api/games/refresh-art", s.api(func(w http.ResponseWriter, r *http.Request) {
+		artMu.Lock()
+		artCache = map[string][]byte{}
+		artMu.Unlock()
 		if s.app.isStreaming() {
-			writeErr(w, "A phone is streaming. Update the pictures when it's done, because Apollo has to restart.")
+			// Apollo has to restart, which would end the stream: do it after
+			s.app.queueArt(true)
+			writeJSON(w, map[string]bool{"ok": true, "queued": true})
 			return
 		}
 		artMu.Lock()
