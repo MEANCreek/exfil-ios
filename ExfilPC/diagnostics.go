@@ -13,13 +13,15 @@ import (
 	"strings"
 )
 
-// Lines worth keeping from Apollo's log: how it captured the screen, its GPU
-// priority, the display it found, and anything that went wrong
+// Lines worth keeping from Apollo's log: how it captured the screen and the
+// sound, its GPU priority, the display it found, and anything that went wrong
 var diagKeywords = []string{
 	"priority", "hags", "capture", "refresh rate", "desktop resolution", "desktop format",
 	"duplicat", "encoder", "nvenc", "virtual display", "frame rate", "fps", "detecting monitors",
 	"display name", "output name", "client connected", "new streaming session", "session started",
 	"warning", "error", "fatal", "stutter", "dropped",
+	// Sound: which output Apollo recorded from, and whether it could
+	"audio", "sink", "speaker", "opus", "wasapi",
 }
 
 func apolloLogPath() string { return filepath.Join(apolloConfDir(), "sunshine.log") }
@@ -63,8 +65,16 @@ func (a *App) streamDiagnostics() string {
 	default:
 		b.WriteString("GPU scheduling: off\n")
 	}
+	// The outputs Apollo can record the PC's sound from: none means silent streams
+	if outs, err := sysAudioOutputs(); err != nil {
+		fmt.Fprintf(&b, "Sound outputs: couldn't read (%v)\n", err)
+	} else if len(outs) == 0 {
+		b.WriteString("Sound outputs: none switched on\n")
+	} else {
+		fmt.Fprintf(&b, "Sound outputs: %s\n", strings.Join(outs, ", "))
+	}
 	conf := readApolloConf()
-	for _, k := range []string{"nvenc_realtime_hags", "capture", "encoder", "adapter_name", "output_name", "min_fps_factor", "nvenc_preset", "headless_mode"} {
+	for _, k := range []string{"nvenc_realtime_hags", "capture", "encoder", "adapter_name", "output_name", "min_fps_factor", "nvenc_preset", "headless_mode", "audio_sink", "virtual_sink", "stream_audio", "install_steam_audio_drivers"} {
 		if v, ok := conf[k]; ok {
 			fmt.Fprintf(&b, "Apollo %s = %s\n", k, v)
 		}
