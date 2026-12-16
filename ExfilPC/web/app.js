@@ -241,8 +241,16 @@ function renderJob(job) {
 }
 
 let lastProfileKey = "";
+let lastPending = "";
+
 function render(s) {
   status = s;
+  // Picks waiting for the stream changed (queued, or just applied): refresh the list
+  const pending = (s.pendingGames || []).join(",");
+  if (pending !== lastPending) {
+    lastPending = pending;
+    if (games) renderGames();
+  }
   $("version").textContent = "· v" + s.version;
   $("mock").hidden = !s.mock;
   $("pcName").textContent = s.pc.name;
@@ -359,7 +367,12 @@ async function loadGames() {
   }
 }
 
+function adds(add, remove) {
+  return add.length && remove.length ? "Tiles will update" : add.length ? "Will be added" : "Will be removed";
+}
+
 function renderGames() {
+  const pending = new Set((status && status.pendingGames) || []);
   const box = $("games");
   if (!games.length) {
     box.replaceChildren(el("div", { class: "empty" }, "No Steam, Epic or Battlestate games found on this PC."));
@@ -376,7 +389,7 @@ function renderGames() {
       box,
       el("div", {},
         el("div", { class: "game-name" }, g.name),
-        el("div", { class: "game-sub" }, g.store + (g.onPhone ? " · on your phone" : "") + (g.note ? " · " + g.note : ""))));
+        el("div", { class: "game-sub" }, g.store + (pending.has(g.id) ? " · waiting for the stream to end" : g.onPhone ? " · on your phone" : "") + (g.note ? " · " + g.note : ""))));
   });
   box.replaceChildren(...(gamesReady ? [] : [el("div", { class: "blocked" }, "Set up Apollo first, then pick games here.")]), ...rows);
   updateGamesButton();
@@ -398,14 +411,14 @@ function updateGamesButton() {
 $("gamesSave").onclick = async () => {
   const add = [], remove = [];
   for (const [id, on] of gamePick) (on ? add : remove).push(id);
-  if (status && status.stream && status.stream.active) {
-    toast("Finish the stream first: Apollo restarts to show new tiles");
-    return;
-  }
-  const ok = await modal({ title: "Update game tiles", body: el("p", {}, "Exfil PC adds the tiles to Apollo and restarts it. That takes a few seconds and ends any stream."), ok: "Update" });
+  const streaming = !!(status && status.stream && status.stream.active);
+  const ok = await modal(streaming
+    ? { title: "Update game tiles", body: el("p", {}, "You're streaming right now. Exfil PC will make the change as soon as the stream ends, since Apollo has to restart to show new tiles. Reopen the PC in Exfil on your phone afterwards to see them."), ok: "Do it after the stream" }
+    : { title: "Update game tiles", body: el("p", {}, "Exfil PC adds the tiles to Apollo and restarts it. That takes a few seconds."), ok: "Update" });
   if (!ok) return;
   try {
-    await api("/api/games/change", { add, remove });
+    const res = await api("/api/games/change", { add, remove });
+    if (res.queued) toast(adds(add, remove) + " when your stream ends");
     gamePick.clear();
     $("gamesSave").hidden = true;
     refresh();

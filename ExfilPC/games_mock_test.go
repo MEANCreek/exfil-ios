@@ -2,7 +2,10 @@
 
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // On the pretend PC: add two tiles, then remove one, and check apps.json each time.
 func TestChangeGameTilesOnPretendPC(t *testing.T) {
@@ -51,5 +54,51 @@ func TestChangeGameTilesOnPretendPC(t *testing.T) {
 	a.status.Stream.Active = true
 	if err := a.changeGameTiles(logf, []string{"epic-Fortnite"}, nil); err == nil {
 		t.Fatal("changed tiles mid-stream")
+	}
+}
+
+// Picked during a stream: nothing changes until the stream has been over for a
+// few seconds, then the tiles are added.
+func TestGameTilesPickedDuringStream(t *testing.T) {
+	mockInstallApollo()
+	before := getSettings().TermsAccepted
+	defer setSetting(func(s *Settings) { s.TermsAccepted = before })
+	setSetting(func(s *Settings) { s.TermsAccepted = termsVersion() })
+
+	a := &App{kick: make(chan struct{}, 1)}
+	onPhone := func(id string) bool {
+		for _, g := range detectGames() {
+			if g.ID == id {
+				return g.OnPhone
+			}
+		}
+		return false
+	}
+	if onPhone("epic-Fortnite") {
+		t.Fatal("Fortnite is already a tile")
+	}
+
+	a.status.Stream.Active = true
+	a.queueGameTiles([]string{"epic-Fortnite"}, nil)
+	a.applyPendingGames()
+	if onPhone("epic-Fortnite") || len(a.pendingGames) != 1 {
+		t.Fatal("changed tiles mid-stream")
+	}
+
+	// Stream just ended: still waits, in case the phone reconnects
+	a.status.Stream.Active = false
+	a.streamEndedAt = time.Now()
+	a.applyPendingGames()
+	if len(a.pendingGames) != 1 {
+		t.Fatal("didn't wait after the stream ended")
+	}
+
+	a.streamEndedAt = time.Now().Add(-10 * time.Second)
+	a.applyPendingGames()
+	for i := 0; i < 50 && (a.job == nil || a.job.Running); i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if a.job == nil || a.job.Error != "" || !onPhone("epic-Fortnite") || len(a.pendingGames) != 0 {
+		t.Fatalf("not added after the stream: job=%+v pending=%v", a.job, a.pendingGames)
 	}
 }

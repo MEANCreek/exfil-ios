@@ -447,6 +447,57 @@ func (a *App) changeGameTiles(logf func(string, ...any), add, remove []string) e
 	return nil
 }
 
+// queueGameTiles remembers tiles picked during a stream, to add or remove once
+// it ends. A later pick for the same game replaces the earlier one.
+func (a *App) queueGameTiles(add, remove []string) {
+	a.mu.Lock()
+	if a.pendingGames == nil {
+		a.pendingGames = map[string]bool{}
+	}
+	for _, id := range add {
+		a.pendingGames[id] = true
+	}
+	for _, id := range remove {
+		a.pendingGames[id] = false
+	}
+	n := len(a.pendingGames)
+	a.mu.Unlock()
+	logLine(fmt.Sprintf("Game tiles: %d change%s waiting for the stream to end", n, plural(n)))
+	a.poke(false)
+}
+
+// applyPendingGames makes the waiting tile changes once no phone has been
+// streaming for a few seconds (so a quick reconnect isn't cut off).
+func (a *App) applyPendingGames() {
+	a.mu.Lock()
+	ready := len(a.pendingGames) > 0 && !a.status.Stream.Active &&
+		!a.streamEndedAt.IsZero() && time.Since(a.streamEndedAt) >= 8*time.Second &&
+		(a.job == nil || !a.job.Running)
+	if !ready {
+		a.mu.Unlock()
+		return
+	}
+	var add, remove []string
+	for id, on := range a.pendingGames {
+		if on {
+			add = append(add, id)
+		} else {
+			remove = append(remove, id)
+		}
+	}
+	a.pendingGames = nil
+	a.mu.Unlock()
+
+	title := "Adding the game tiles you picked during the stream"
+	if len(add) == 0 {
+		title = "Removing the game tiles you picked during the stream"
+	}
+	if err := a.startJob("games", title, func(l func(string, ...any)) error { return a.changeGameTiles(l, add, remove) }); err != nil {
+		// Busy or not set up yet: put them back and try again on the next check
+		a.queueGameTiles(add, remove)
+	}
+}
+
 func (a *App) isStreaming() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()

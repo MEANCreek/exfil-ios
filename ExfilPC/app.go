@@ -80,6 +80,7 @@ type Status struct {
 	Devices       []Device    `json:"devices"`
 	CanPair       bool        `json:"canPair"`
 	Stream        Stream      `json:"stream"`
+	PendingGames  []string    `json:"pendingGames,omitempty"` // game ids waiting for the stream to end
 	Job           *Job        `json:"job,omitempty"`
 	Profiles      []Profile   `json:"profiles"`
 	Profile       string      `json:"profile"`
@@ -125,6 +126,11 @@ type App struct {
 	mbps       float64
 
 	kick chan struct{}
+
+	// Game tiles picked during a stream: id -> add (true) or remove (false).
+	// Applied once the stream has ended, because Apollo has to restart.
+	pendingGames  map[string]bool
+	streamEndedAt time.Time
 }
 
 func newApp() *App {
@@ -518,8 +524,18 @@ func (a *App) refresh() {
 
 	a.mu.Lock()
 	st.Update = a.update
+	for id := range a.pendingGames {
+		st.PendingGames = append(st.PendingGames, id)
+	}
+	sort.Strings(st.PendingGames)
+	if st.Stream.Active {
+		a.streamEndedAt = time.Time{}
+	} else if a.streamEndedAt.IsZero() {
+		a.streamEndedAt = time.Now()
+	}
 	a.status = st
 	a.mu.Unlock()
+	a.applyPendingGames()
 }
 
 func plural(n int) string {

@@ -163,6 +163,13 @@ func (s *server) handler() http.Handler {
 			writeErr(w, "Pick a game first.")
 			return
 		}
+		if s.app.isStreaming() {
+			// Apollo has to restart to show new tiles, which would end the stream:
+			// do it as soon as the stream ends instead
+			s.app.queueGameTiles(in.Add, in.Remove)
+			writeJSON(w, map[string]bool{"ok": true, "queued": true})
+			return
+		}
 		title := "Adding game tiles"
 		if len(in.Add) == 0 {
 			title = "Removing game tiles"
