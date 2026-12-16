@@ -565,3 +565,22 @@ func sysInstalledApps() []InstalledApp {
 func sysAudioOutputs() ([]string, error) {
 	return []string{"Speakers (Realtek(R) Audio)"}, nil
 }
+
+// sysExeIcon on the pretend PC: a stand-in round icon, so the made-up tile
+// art can be checked on a Mac.
+func sysExeIcon(path string) (image.Image, error) {
+	img := image.NewNRGBA(image.Rect(0, 0, 256, 256))
+	for y := 0; y < 256; y++ {
+		for x := 0; x < 256; x++ {
+			dx, dy := float64(x)-127.5, float64(y)-127.5
+			if dx*dx+dy*dy <= 120*120 {
+				img.Set(x, y, color.NRGBA{0x78, 0xff, 0x6e, 0xff})
+			}
+		}
+	}
+	return img, nil
+}
+
+func sysFontPaths() []string {
+	return []string{"/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"}
+}

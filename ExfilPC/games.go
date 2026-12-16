@@ -40,6 +40,8 @@ type Game struct {
 
 	launch string // URL or exe path Apollo runs (detached)
 	cover  string // source image for the tile, if any
+	// iconFrom is a program whose icon makes the tile when there's no cover
+	iconFrom string
 }
 
 // InstalledApp is one entry from Windows' installed programs list.
@@ -181,6 +183,7 @@ func epicGames(manifestDir string) []Game {
 		}
 		var m struct {
 			DisplayName, AppName, CatalogNamespace, CatalogItemId string
+			InstallLocation, LaunchExecutable                     string
 			AppCategories                                         []string
 		}
 		if json.Unmarshal(b, &m) != nil || m.DisplayName == "" || m.AppName == "" {
@@ -196,7 +199,11 @@ func epicGames(manifestDir string) []Game {
 			continue
 		}
 		launch := fmt.Sprintf("com.epicgames.launcher://apps/%s%%3A%s%%3A%s?action=launch&silent=true", m.CatalogNamespace, m.CatalogItemId, m.AppName)
-		games = append(games, Game{ID: "epic-" + m.AppName, Name: m.DisplayName, Store: "Epic", launch: launch})
+		g := Game{ID: "epic-" + m.AppName, Name: m.DisplayName, Store: "Epic", launch: launch}
+		if m.InstallLocation != "" && m.LaunchExecutable != "" {
+			g.iconFrom = filepath.Join(m.InstallLocation, m.LaunchExecutable)
+		}
+		games = append(games, g)
 	}
 	return games
 }
@@ -208,6 +215,7 @@ func epicGames(manifestDir string) []Game {
 func bsgGames(apps []InstalledApp) []Game {
 	launcher := ""
 	var tarkov, arena bool
+	var tarkovIcon, arenaIcon string
 	for _, a := range apps {
 		n := strings.ToLower(a.Name)
 		switch {
@@ -217,8 +225,13 @@ func bsgGames(apps []InstalledApp) []Game {
 			}
 		case strings.Contains(n, "arena") && strings.Contains(n, "tarkov"):
 			arena = true
+			arenaIcon = a.Icon
 		case strings.Contains(n, "escape from tarkov") || strings.Contains(n, "escapefromtarkov"):
 			tarkov = true
+			tarkovIcon = a.Icon
+			if tarkovIcon == "" && a.Location != "" {
+				tarkovIcon = filepath.Join(a.Location, "EscapeFromTarkov.exe")
+			}
 		}
 	}
 	if launcher == "" || !sysFileExists(launcher) {
@@ -235,10 +248,10 @@ func bsgGames(apps []InstalledApp) []Game {
 	note := "Opens the BSG Launcher. Press Play there to start the game."
 	var games []Game
 	if tarkov || !arena {
-		games = append(games, Game{ID: "bsg-tarkov", Name: "Escape from Tarkov", Store: "Battlestate", Note: note, launch: launcher})
+		games = append(games, Game{ID: "bsg-tarkov", Name: "Escape from Tarkov", Store: "Battlestate", Note: note, launch: launcher, iconFrom: firstNonEmpty(tarkovIcon, launcher)})
 	}
 	if arena {
-		games = append(games, Game{ID: "bsg-arena", Name: "Escape from Tarkov: Arena", Store: "Battlestate", Note: note, launch: launcher})
+		games = append(games, Game{ID: "bsg-arena", Name: "Escape from Tarkov: Arena", Store: "Battlestate", Note: note, launch: launcher, iconFrom: firstNonEmpty(arenaIcon, launcher)})
 	}
 	return games
 }
@@ -332,16 +345,8 @@ func newUUID() string {
 
 // tileCover converts a game's art to the PNG Apollo wants, next to its config.
 func tileCover(g Game) string {
-	if g.cover == "" {
-		return ""
-	}
-	in, err := os.Open(g.cover)
-	if err != nil {
-		return ""
-	}
-	defer in.Close()
-	img, _, err := image.Decode(in)
-	if err != nil {
+	img := coverImage(g)
+	if img == nil {
 		return ""
 	}
 	dir := filepath.Join(apolloConfDir(), "covers")
@@ -358,6 +363,35 @@ func tileCover(g Game) string {
 		return ""
 	}
 	return out
+}
+
+// coverImage is the game's cover picture, or else a card made from its
+// program's icon, or nil.
+func coverImage(g Game) image.Image {
+	if g.cover != "" {
+		if in, err := os.Open(g.cover); err == nil {
+			img, _, err := image.Decode(in)
+			in.Close()
+			if err == nil {
+				return img
+			}
+		}
+	}
+	if g.iconFrom != "" {
+		if icon, err := sysExeIcon(g.iconFrom); err == nil {
+			return iconPoster(icon, g.Name)
+		}
+	}
+	return nil
+}
+
+func firstNonEmpty(s ...string) string {
+	for _, v := range s {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 var unsafeChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
@@ -420,6 +454,20 @@ func (a *App) changeGameTiles(logf func(string, ...any), add, remove []string) e
 	have := map[string]bool{}
 	for _, app := range kept {
 		have[strings.ToLower(appName(app))] = true
+		// Tiles added before Exfil PC made art from program icons: give them a
+		// picture now (Apollo restarts below anyway). A fresh uuid makes it a new
+		// app to the phone, which then fetches the picture instead of keeping
+		// the blank one it saved.
+		id, _ := app["exfil-game-id"].(string)
+		if img, _ := app["image-path"].(string); id != "" && img == "" {
+			if g, ok := found[id]; ok {
+				if img := tileCover(g); img != "" {
+					logf("Adding a picture to %s", appName(app))
+					app["image-path"] = img
+					app["uuid"] = newUUID()
+				}
+			}
+		}
 	}
 	added := 0
 	for _, id := range add {
