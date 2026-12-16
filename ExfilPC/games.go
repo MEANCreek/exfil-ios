@@ -13,6 +13,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -26,6 +27,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -164,6 +166,18 @@ func steamCover(steamDir, id string) string {
 		}
 	}
 	if m, _ := filepath.Glob(filepath.Join(cache, id, "*", "library_600x900.jpg")); len(m) > 0 {
+		return m[0]
+	}
+	// No tall cover downloaded: the wide header still makes a good card
+	for _, p := range []string{
+		filepath.Join(cache, id+"_header.jpg"),
+		filepath.Join(cache, id, "header.jpg"),
+	} {
+		if sysFileExists(p) {
+			return p
+		}
+	}
+	if m, _ := filepath.Glob(filepath.Join(cache, id, "*", "header.jpg")); len(m) > 0 {
 		return m[0]
 	}
 	return ""
@@ -368,21 +382,77 @@ func tileCover(g Game) string {
 // coverImage is the game's cover picture, or else a card made from its
 // program's icon, or nil.
 func coverImage(g Game) image.Image {
+	img, _ := coverImageWhy(g)
+	return img
+}
+
+// coverImageWhy also says, in plain words, why there's no picture.
+func coverImageWhy(g Game) (image.Image, string) {
+	why := ""
 	if g.cover != "" {
 		if in, err := os.Open(g.cover); err == nil {
 			img, _, err := image.Decode(in)
 			in.Close()
 			if err == nil {
-				return img
+				if b := img.Bounds(); b.Dx() > b.Dy() {
+					return widePoster(img, g.Name), "" // a wide header: put it on a card
+				}
+				return img, ""
 			}
+			why = "Its cover picture couldn't be read"
+		} else {
+			why = "Its cover picture couldn't be opened"
 		}
 	}
 	if g.iconFrom != "" {
-		if icon, err := sysExeIcon(g.iconFrom); err == nil {
-			return iconPoster(icon, g.Name)
+		icon, err := sysExeIcon(g.iconFrom)
+		if err == nil {
+			return iconPoster(icon, g.Name), ""
+		}
+		why = "Couldn't read the game's icon: " + err.Error()
+	}
+	if why == "" {
+		switch g.Store {
+		case "Steam":
+			why = "Steam hasn't downloaded this game's library picture. Open the game's page in your Steam library once, then press Update pictures."
+		default:
+			why = "No picture or program icon found for it"
 		}
 	}
-	return nil
+	return nil, why
+}
+
+var (
+	artMu    sync.Mutex
+	artCache = map[string][]byte{}
+)
+
+// gameArtPNG is the tile picture for one detected game, made once and kept.
+func gameArtPNG(id string) ([]byte, string) {
+	artMu.Lock()
+	if b, ok := artCache[id]; ok {
+		artMu.Unlock()
+		return b, ""
+	}
+	artMu.Unlock()
+	for _, g := range detectGames() {
+		if g.ID != id {
+			continue
+		}
+		img, why := coverImageWhy(g)
+		if img == nil {
+			return nil, why
+		}
+		var buf bytes.Buffer
+		if png.Encode(&buf, img) != nil {
+			return nil, "Couldn't make the picture"
+		}
+		artMu.Lock()
+		artCache[id] = buf.Bytes()
+		artMu.Unlock()
+		return buf.Bytes(), ""
+	}
+	return nil, "Game not found"
 }
 
 func firstNonEmpty(s ...string) string {
@@ -459,7 +529,7 @@ func (a *App) changeGameTiles(logf func(string, ...any), add, remove []string) e
 		// app to the phone, which then fetches the picture instead of keeping
 		// the blank one it saved.
 		id, _ := app["exfil-game-id"].(string)
-		if img, _ := app["image-path"].(string); id != "" && img == "" {
+		if img, _ := app["image-path"].(string); id != "" && (img == "" || !sysFileExists(img)) {
 			if g, ok := found[id]; ok {
 				if img := tileCover(g); img != "" {
 					logf("Adding a picture to %s", appName(app))

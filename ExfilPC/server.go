@@ -154,6 +154,36 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/api/games", s.api(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"games": detectGames(), "appsFile": sysFileExists(apolloAppsPath()), "apollo": apolloInstalled()})
 	}))
+	mux.HandleFunc("/api/diagnostics", s.api(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]string{"text": s.app.streamDiagnostics()})
+	}))
+	// The picture a game's tile gets on the phone, so the list can show it
+	// (or, as plain text with a 404, why there isn't one)
+	mux.HandleFunc("/api/games/art", s.api(func(w http.ResponseWriter, r *http.Request) {
+		png, why := gameArtPNG(r.URL.Query().Get("id"))
+		if png == nil {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(why))
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(png)
+	}))
+	mux.HandleFunc("/api/games/refresh-art", s.api(func(w http.ResponseWriter, r *http.Request) {
+		if s.app.isStreaming() {
+			writeErr(w, "A phone is streaming. Update the pictures when it's done, because Apollo has to restart.")
+			return
+		}
+		artMu.Lock()
+		artCache = map[string][]byte{}
+		artMu.Unlock()
+		if err := s.app.startJob("games", "Updating game pictures", func(l func(string, ...any)) error { return s.app.changeGameTiles(l, nil, nil) }); err != nil {
+			writeErr(w, err.Error())
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
 	mux.HandleFunc("/api/games/change", s.api(func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Add, Remove []string }
 		if !readJSON(w, r, &in) {
@@ -195,7 +225,7 @@ func (s *server) api(h http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		if r.URL.Path != "/api/status" && r.URL.Path != "/api/password" && r.URL.Path != "/api/games" && r.Method != http.MethodPost {
+		if r.URL.Path != "/api/status" && r.URL.Path != "/api/password" && r.URL.Path != "/api/games" && r.URL.Path != "/api/games/art" && r.URL.Path != "/api/diagnostics" && r.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
 			return
 		}

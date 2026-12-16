@@ -47,10 +47,26 @@ func iconPoster(icon image.Image, name string) image.Image {
 	return dst
 }
 
+// widePoster puts a wide picture (a Steam header) across a tall card, with
+// the name under it.
+func widePoster(pic image.Image, name string) image.Image {
+	dst := iconPoster(nil, "").(*image.RGBA)
+	b := pic.Bounds()
+	w := posterW
+	h := b.Dy() * w / b.Dx()
+	top := 230
+	draw.CatmullRom.Scale(dst, image.Rect(0, top, w, top+h), pic, b, draw.Over, nil)
+	drawPosterName(dst, name, top+h+60)
+	return dst
+}
+
 // drawPosterName writes the name centred from baseline y, wrapped to three
 // lines, in the PC's own Bahnschrift (Segoe UI if it's missing). Without
 // either font the card just has no name.
 func drawPosterName(dst *image.RGBA, name string, y int) {
+	if strings.TrimSpace(name) == "" {
+		return
+	}
 	face := posterFace(56)
 	if face == nil {
 		return

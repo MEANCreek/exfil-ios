@@ -404,6 +404,7 @@ function renderGames() {
     } });
     return el("label", { class: "game" + (want ? " on" : "") },
       box,
+      gameArt(g),
       el("div", {},
         el("div", { class: "game-name" }, g.name),
         el("div", { class: "game-sub" }, g.store + (pending.has(g.id) ? " · waiting for the stream to end" : g.onPhone ? " · on your phone" : "") + (g.note ? " · " + g.note : ""))));
@@ -411,6 +412,63 @@ function renderGames() {
   box.replaceChildren(...(gamesReady ? [] : [el("div", { class: "blocked" }, "Set up Apollo first, then pick games here.")]), ...rows);
   updateGamesButton();
 }
+
+// The picture the phone gets for a game, or a blank card that says why there
+// isn't one (hover or tap for the reason)
+const artURLs = new Map();
+function gameArt(g) {
+  const box = el("div", { class: "game-art" });
+  const show = (url, why) => {
+    if (url) box.replaceChildren(el("img", { src: url, alt: "" }));
+    else {
+      box.classList.add("none");
+      box.title = why;
+      box.replaceChildren(el("span", {}, "NO PICTURE"));
+      // Say why on the row itself, not only on hover
+      queueMicrotask(() => {
+        const sub = box.parentElement && box.parentElement.querySelector(".game-sub");
+        if (sub && why && !sub.dataset.why) { sub.dataset.why = "1"; sub.append(el("div", { class: "game-why" }, why)); }
+      });
+    }
+  };
+  const known = artURLs.get(g.id);
+  if (known) { show(known.url, known.why); return box; }
+  fetch("/api/games/art?id=" + encodeURIComponent(g.id), { headers: { "X-Exfil-Token": TOKEN } })
+    .then(async (r) => {
+      const entry = r.ok ? { url: URL.createObjectURL(await r.blob()) } : { why: await r.text() };
+      artURLs.set(g.id, entry);
+      show(entry.url, entry.why);
+    })
+    .catch(() => show(null, "Couldn't load the picture"));
+  return box;
+}
+
+// What Apollo did in the last stream, to copy and send when something's off
+$("diagBtn").onclick = async () => {
+  let text;
+  try {
+    text = (await api("/api/diagnostics")).text;
+  } catch (e) {
+    toast(e.message);
+    return;
+  }
+  const pre = el("pre", { class: "diag" }, text);
+  const ok = await modal({ title: "Stream diagnostics", body: el("div", {}, el("p", {}, "What Apollo did in the last stream. Press Copy and paste it to Claude."), pre), ok: "Copy" });
+  if (ok) {
+    try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Couldn't copy: select the text and copy it instead"); }
+  }
+};
+
+$("gamesArt").onclick = async () => {
+  const ok = await modal({ title: "Update pictures on your phone", body: el("p", {}, "Exfil PC remakes the pictures for the game tiles already on your phone and restarts Apollo. Reopen this PC in Exfil afterwards to see them."), ok: "Update" });
+  if (!ok) return;
+  try {
+    await api("/api/games/refresh-art", {});
+    artURLs.clear();
+  } catch (e) {
+    toast(e.message);
+  }
+};
 
 function updateGamesButton() {
   const n = gamePick.size;
