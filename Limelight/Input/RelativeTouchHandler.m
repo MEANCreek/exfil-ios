@@ -125,6 +125,10 @@ static const int REFERENCE_HEIGHT = 720;
         }
     }
     else if ([[event allTouches] count] == 2) {
+        // Exfil: a second finger makes this a right-click or scroll, so the
+        // first finger's hold-to-drag timer mustn't fire a left press
+        [dragTimer invalidate];
+        dragTimer = nil;
         CGPoint firstLocation = [[[[event allTouches] allObjects] objectAtIndex:0] locationInView:view];
         CGPoint secondLocation = [[[[event allTouches] allObjects] objectAtIndex:1] locationInView:view];
         
@@ -167,14 +171,17 @@ static const int REFERENCE_HEIGHT = 720;
         CGPoint secondLocation = [[[[event allTouches] allObjects] objectAtIndex:1] locationInView:view];
         
         CGPoint avgLocation = CGPointMake((firstLocation.x + secondLocation.x) / 2, (firstLocation.y + secondLocation.y) / 2);
-        if (touchLocation.y != avgLocation.y) {
-            LiSendHighResScrollEvent((avgLocation.y - touchLocation.y) * 10);
-        }
 
-        // If we've moved far enough to confirm this wasn't just human/machine error,
-        // mark it as such.
-        if ([self isConfirmedMove:firstLocation from:originalLocation]) {
+        // Exfil: Moonlight compared one finger with the point between both
+        // fingers, which are always apart, so any wobble cancelled the
+        // right-click. Compare the midpoint with where it started, a little
+        // more loosely than one finger since two fingers wobble more.
+        if (!touchMoved && hypot(avgLocation.x - originalLocation.x, avgLocation.y - originalLocation.y) >= 10) {
             touchMoved = true;
+        }
+        // Scroll only once it's clearly a scroll, so a right-click doesn't nudge the page
+        if (touchMoved && touchLocation.y != avgLocation.y) {
+            LiSendHighResScrollEvent((avgLocation.y - touchLocation.y) * 10);
         }
         
         touchLocation = avgLocation;
