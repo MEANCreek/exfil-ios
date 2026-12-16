@@ -30,11 +30,16 @@ func logLine(s string) {
 	fmt.Fprintf(f, "%s %s\n", time.Now().Format("2006-01-02 15:04:05"), s)
 }
 
+// startedAfterUpdate: this copy was started by the updater, so the loading
+// screen says the update is finishing rather than just "starting".
+var startedAfterUpdate bool
+
 func main() {
 	browser := flag.Bool("browser", false, "show the UI in the default browser instead of a window")
 	tray := flag.Bool("tray", false, "start in the system tray without opening the window (used at sign-in)")
 	updated := flag.Bool("updated", false, "started by the updater: wait for the old copy to exit")
 	flag.Parse()
+	startedAfterUpdate = *updated
 
 	// One copy at a time: a second start just brings up the running one's window
 	if !*browser && signalRunningCopy(!*tray, *updated) {

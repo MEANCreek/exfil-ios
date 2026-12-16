@@ -6,7 +6,14 @@
 <title>Exfil PC</title>
 <link rel="stylesheet" href="app.css">
 </head>
-<body>
+<body class="is-loading">
+<div id="loading" class="loading" role="status" aria-live="polite">
+  <div class="loading-card">
+    <div class="loading-spinner" aria-hidden="true"></div>
+    <h1 id="loadingTitle">STARTING EXFIL PC</h1>
+    <p id="loadingText">Checking Apollo, Tailscale and this PC's settings. This takes a few seconds; there's nothing to click yet.</p>
+  </div>
+</div>
 <header class="top">
   <div class="brand">
     <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">

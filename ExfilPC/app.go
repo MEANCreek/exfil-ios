@@ -92,6 +92,10 @@ type Status struct {
 	Version       string      `json:"version"`
 	Update        *UpdateInfo `json:"update,omitempty"`
 	Updated       time.Time   `json:"updated"`
+	// Loaded is false until the first look over the PC finishes; until then the
+	// window shows a loading screen instead of checks that aren't real yet.
+	Loaded      bool `json:"loaded"`
+	JustUpdated bool `json:"justUpdated"` // started by the updater
 }
 
 // ---------------------------------------------------------------- the app
@@ -135,6 +139,7 @@ type App struct {
 
 func newApp() *App {
 	a := &App{api: newApolloAPI(), kick: make(chan struct{}, 1)}
+	a.status = Status{Version: version, JustUpdated: startedAfterUpdate}
 	if u, p := loadApolloCreds(); u != "" {
 		a.api.setCreds(u, p)
 	}
@@ -152,7 +157,16 @@ func (a *App) run() {
 		case <-t.C:
 		case <-a.kick:
 		}
-		if time.Since(a.slowAt) > 30*time.Second {
+		// The slow facts start PowerShell, WMI and firewall scans, which cost the
+		// PC a hitch each time: while a stream runs, read them only when asked
+		// (a button, a fix), not on the 30 s timer.
+		a.mu.Lock()
+		streaming := a.status.Stream.Active
+		a.mu.Unlock()
+		a.slowMu.Lock()
+		due := a.slowAt.IsZero() || (!streaming && time.Since(a.slowAt) > 30*time.Second)
+		a.slowMu.Unlock()
+		if due {
 			a.refreshSlow()
 		}
 		a.refresh()
@@ -533,6 +547,7 @@ func (a *App) refresh() {
 	} else if a.streamEndedAt.IsZero() {
 		a.streamEndedAt = time.Now()
 	}
+	st.Loaded, st.JustUpdated = true, startedAfterUpdate
 	a.status = st
 	a.mu.Unlock()
 	a.applyPendingGames()

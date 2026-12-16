@@ -204,7 +204,7 @@ function renderStream(st) {
     el("div", { class: "stream-who" }, el("b", {}, st.device), st.app ? " · " + st.app : ""),
     el("div", { class: "stats" },
       stat("UPLOAD", st.mbps ? st.mbps.toFixed(1) : "…", "Mbps"),
-      stat("ENCODER", st.encoderPercent >= 0 ? Math.round(st.encoderPercent) : "—", st.encoderPercent >= 0 ? "%" : ""),
+      st.encoderPercent >= 0 ? stat("ENCODER", Math.round(st.encoderPercent), "%") : null,
       stat("TIME", st.since ? fmtDuration(st.since) : "—"),
       stat("CAP", (status.profiles.find((p) => p.id === status.profile) || {}).maxBitrate ? Math.round(status.profiles.find((p) => p.id === status.profile).maxBitrate / 1000) : "None", (status.profiles.find((p) => p.id === status.profile) || {}).maxBitrate ? "Mbps" : ""),
     ),
@@ -243,7 +243,24 @@ function renderJob(job) {
 let lastProfileKey = "";
 let lastPending = "";
 
+// Until Exfil PC has looked over the PC once (a few seconds after it starts, or
+// after an update), the checks below aren't real yet: Apollo would read as not
+// installed and the buttons would offer setup this PC doesn't need. Show what's
+// happening instead, with nothing to click.
+function renderLoading(s) {
+  const box = $("loading");
+  box.hidden = !!s.loaded;
+  document.body.classList.toggle("is-loading", !s.loaded);
+  if (s.loaded) return;
+  $("loadingTitle").textContent = s.justUpdated ? "FINISHING THE UPDATE" : "STARTING EXFIL PC";
+  $("loadingText").textContent = s.justUpdated
+    ? "Exfil PC v" + s.version + " is installed and starting up. It's checking Apollo, Tailscale and this PC's settings. Nothing needs installing; this screen goes away by itself in a few seconds."
+    : "Checking Apollo, Tailscale and this PC's settings. This takes a few seconds; there's nothing to click yet.";
+}
+
 function render(s) {
+  renderLoading(s);
+  if (!s.loaded) return;
   status = s;
   // Picks waiting for the stream changed (queued, or just applied): refresh the list
   const pending = (s.pendingGames || []).join(",");

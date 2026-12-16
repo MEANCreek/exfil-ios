@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -368,20 +369,32 @@ func sysUnprotect(blob []byte) ([]byte, error) {
 	return append([]byte(nil), unsafe.Slice(out.Data, out.Size)...), nil
 }
 
+// sysStreamCounters reads how many bytes this PC's network hardware has sent.
+// It runs every 2 s during a stream, so it must stay cheap: it used to start
+// PowerShell and read the GPU Engine performance counters, and collecting those
+// walks every process's GPU queues, which made the PC's own mouse and the
+// stream hitch (the same stutter Task Manager's GPU tab causes). This is one
+// iphlpapi call per adapter, no process and no GPU query.
 func sysStreamCounters() StreamCounters {
-	out, err := sysPowerShell(`$e=-1; try { $s=(Get-Counter '\GPU Engine(*engtype_VideoEncode)\Utilization Percentage' -ErrorAction Stop).CounterSamples; $e=[math]::Round(($s | Measure-Object CookedValue -Sum).Sum,1) } catch {}
-$b=(Get-NetAdapterStatistics -ErrorAction SilentlyContinue | Measure-Object SentBytes -Sum).Sum
-"$e|$b"`)
 	c := StreamCounters{EncoderPercent: -1}
+	ifs, err := net.Interfaces()
 	if err != nil {
 		return c
 	}
-	parts := strings.Split(strings.TrimSpace(out), "|")
-	if len(parts) == 2 {
-		if v, err := strconv.ParseFloat(strings.Replace(parts[0], ",", ".", 1), 64); err == nil {
-			c.EncoderPercent = v
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
 		}
-		c.SentBytes, _ = strconv.ParseUint(parts[1], 10, 64)
+		row := windows.MibIfRow2{InterfaceIndex: uint32(ifc.Index)}
+		if windows.GetIfEntry2Ex(windows.MibIfEntryNormal, &row) != nil {
+			continue
+		}
+		// Real network hardware only: Tailscale's adapter carries the same
+		// bytes again on top of the Wi-Fi or Ethernet one
+		if row.InterfaceAndOperStatusFlags&0x01 == 0 { // HardwareInterface
+			continue
+		}
+		c.SentBytes += row.OutOctets
 	}
 	return c
 }
