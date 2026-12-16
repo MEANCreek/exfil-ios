@@ -26,8 +26,14 @@ static const int MAX_ATTEMPTS = 5;
 
         if (appAssetResp.data != nil) {
             NSString* boxArtPath = [AppAssetManager boxArtPathForApp:self.app];
+            NSData* old = [NSData dataWithContentsOfFile:boxArtPath];
+            if (old != nil && [old isEqualToData:appAssetResp.data]) {
+                // Same picture: note that it was checked, and leave the tile as it is
+                [[NSFileManager defaultManager] setAttributes:@{NSFileModificationDate: [NSDate date]} ofItemAtPath:boxArtPath error:nil];
+                return;
+            }
             [[NSFileManager defaultManager] createDirectoryAtPath:[boxArtPath stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
-            [appAssetResp.data writeToFile:boxArtPath atomically:NO];
+            [appAssetResp.data writeToFile:boxArtPath atomically:YES];
             break;
         }
         

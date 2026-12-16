@@ -46,7 +46,13 @@ static const int MAX_REQUEST_COUNT = 4;
 
 - (void) retrieveAssetsFromHost:(TemporaryHost*)host {
     for (TemporaryApp* app in host.appList) {
-        if (![[NSFileManager defaultManager] fileExistsAtPath:[AppAssetManager boxArtPathForApp:app]]) {
+        // Exfil: ask again for pictures already saved too. Moonlight kept the first
+        // picture forever, so a tile saved with Apollo's blank one (before Exfil PC
+        // made its picture) never showed the real one. A picture that hasn't
+        // changed isn't rewritten, and a recent one isn't asked for again.
+        NSString* path = [AppAssetManager boxArtPathForApp:app];
+        NSDate* saved = [[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] fileModificationDate];
+        if (saved == nil || -[saved timeIntervalSinceNow] > 30) {
             AppAssetRetriever* retriever = [[AppAssetRetriever alloc] init];
             retriever.app = app;
             retriever.host = host;

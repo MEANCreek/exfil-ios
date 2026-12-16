@@ -666,6 +666,8 @@ static NSMutableSet* hostList;
 }
 
 - (void) receivedAssetForApp:(TemporaryApp*)app {
+    // Exfil: the picture may have changed, so drop the one in memory first
+    [_boxArtCache removeObjectForKey:app];
     // Update the box art cache now so we don't have to do it
     // on the main thread
     [self updateBoxArtCacheForApp:app];
