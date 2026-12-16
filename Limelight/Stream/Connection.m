@@ -313,6 +313,10 @@ int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, v
         
     [[AVAudioSession sharedInstance] setPreferredIOBufferDuration:0.010 error:nil];
     ExfilAudioResetBuffer();
+    // Exfil: a new stream is never held. The picture-in-picture hold drops all
+    // sound while it lasts, and if a stream ended mid-hold the flag stayed set,
+    // so every later stream was silent with no warning until the app restarted.
+    ExfilAudioHeld = NO;
     SDL_zero(want);
     want.freq = opusConfig->sampleRate;
     want.format = AUDIO_S16;
@@ -497,6 +501,7 @@ void ArCleanup(void)
     }
     pthread_mutex_unlock(&exfilAudioLock);
     exfilAudioOpenedAt = 0;
+    ExfilAudioHeld = NO;
     
     if (audioBuffer != NULL) {
         SDL_free(audioBuffer);

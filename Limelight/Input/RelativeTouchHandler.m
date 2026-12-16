@@ -22,6 +22,9 @@ static const int REFERENCE_HEIGHT = 720;
     CFTimeInterval lastMoveTime;
     CGFloat smoothedSpeed;
     UIImpactFeedbackGenerator* haptic;
+    // Exfil: the finger steering a hold-to-drag. Another finger can take over
+    // mid-drag, so the item stays held while you lift and re-place fingers.
+    UITouch* dragTouch;
 #endif
     BOOL touchMoved;
     BOOL isDragging;
@@ -108,6 +111,17 @@ static const int REFERENCE_HEIGHT = 720;
 #endif
 
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
+#if !TARGET_OS_TV
+    // Exfil: while something is being dragged, a new finger takes over steering
+    // instead of starting a right-click or scroll. The button stays held until
+    // every finger is off the screen.
+    if (isDragging) {
+        dragTouch = [touches anyObject];
+        touchLocation = [dragTouch locationInView:view];
+        touchMoved = true;
+        return;
+    }
+#endif
     touchMoved = false;
     peakTouchCount = [[event allTouches] count];
     if ([[event allTouches] count] == 1) {
@@ -115,6 +129,7 @@ static const int REFERENCE_HEIGHT = 720;
         originalLocation = touchLocation = [touch locationInView:view];
 #if !TARGET_OS_TV
         moveRemainder = CGPointZero;
+        dragTouch = touch;
 #endif
         if (!isDragging) {
             dragTimer = [NSTimer scheduledTimerWithTimeInterval:0.450
@@ -137,6 +152,17 @@ static const int REFERENCE_HEIGHT = 720;
 }
 
 - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
+#if !TARGET_OS_TV
+    if (isDragging) {
+        // Only the steering finger moves the pointer; a resting finger is ignored
+        if (dragTouch != nil && [touches containsObject:dragTouch]) {
+            CGPoint currentLocation = [dragTouch locationInView:view];
+            [self sendPointerMoveFrom:touchLocation to:currentLocation];
+            touchLocation = currentLocation;
+        }
+        return;
+    }
+#endif
     if ([[event allTouches] count] == 1) {
         UITouch *touch = [[event allTouches] anyObject];
         CGPoint currentLocation = [touch locationInView:view];
@@ -189,6 +215,26 @@ static const int REFERENCE_HEIGHT = 720;
 }
 
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
+#if !TARGET_OS_TV
+    if (isDragging) {
+        NSMutableSet *remaining = [NSMutableSet setWithSet:[event allTouches]];
+        [remaining minusSet:touches];
+        for (UITouch* t in [remaining allObjects]) {
+            if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
+                [remaining removeObject:t];
+            }
+        }
+        if (remaining.count > 0) {
+            // Still holding: hand steering to a finger that's still down
+            if (dragTouch == nil || [touches containsObject:dragTouch]) {
+                dragTouch = [remaining anyObject];
+                touchLocation = [dragTouch locationInView:view];
+            }
+            return;
+        }
+        dragTouch = nil;
+    }
+#endif
     [dragTimer invalidate];
     dragTimer = nil;
     if (isDragging) {
@@ -247,6 +293,9 @@ static const int REFERENCE_HEIGHT = 720;
         isDragging = false;
         LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
     }
+#if !TARGET_OS_TV
+    dragTouch = nil;
+#endif
     peakTouchCount = 0;
 }
 
