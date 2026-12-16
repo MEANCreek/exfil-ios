@@ -72,7 +72,7 @@ func (a *App) latencyChecks(f latencyFacts) []Check {
 		hg.State, hg.Summary = "ok", "Hardware-accelerated"
 	default:
 		hg.State, hg.Summary = "warn", "Off"
-		hg.Detail = "Hardware-accelerated GPU scheduling lets the graphics card queue its own work, which cuts a little latency, and lets Apollo run NVIDIA's encoder at realtime priority. Needs a restart."
+		hg.Detail = "With this off, Apollo gives itself realtime priority on the graphics card, ahead of Windows drawing your screen, so the PC's own screen stutters while you stream. On, Apollo uses high priority instead and your screen stays smooth. It also cuts a little latency. Needs a restart."
 		hg.Actions = []Action{{ID: "hags.on", Label: "Turn on", Primary: true}}
 	}
 	out = append(out, hg)

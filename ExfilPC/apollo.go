@@ -241,7 +241,12 @@ var encoderConf = map[string]map[string]string{
 		"nvenc_twopass":            "disabled", // default quarter_res adds a pre-pass per frame
 		"nvenc_spatial_aq":         "disabled", // default; docs: "may reduce performance"
 		"nvenc_vbv_increase":       "0",        // default: single-frame VBV, no frame-size bursts
-		"nvenc_realtime_hags":      "enabled",  // default: realtime GPU priority when HAGS is on
+		// Realtime GPU priority lets Apollo jump ahead of Windows drawing the
+		// desktop, so the PC's own screen (mouse, video, everything) stutters
+		// while a stream runs. Off, Apollo uses "high" priority when GPU
+		// scheduling (HAGS) is on. With HAGS off Apollo always picks realtime on
+		// NVIDIA, which is why the GPU scheduling check asks for HAGS on.
+		"nvenc_realtime_hags":      "disabled",
 		"nvenc_latency_over_power": "enabled",  // default: high power mode; off "can lead to significantly increased encoding latency"
 	},
 	"amd": {
