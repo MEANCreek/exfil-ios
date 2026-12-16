@@ -343,6 +343,9 @@
 static BOOL exfilWearingGameSkin = NO;
 
 @implementation MainFrameViewController {
+    BOOL _exfilArranging;          // "Rearrange games": drag tiles into your own order
+    UILongPressGestureRecognizer* _exfilArrangeDrag;
+    NSArray<UIBarButtonItem*>* _exfilRightItemsBeforeArranging;
     TemporaryApp* _exfilLastApp;   // the game last streamed
     NSDate* _exfilRejoinUntil;     // its stream was dropped in the background: rejoin on return until then
     UILabel* _exfilTitleLabel;     // the bar's title, held in the middle (see setTitle:)
@@ -1300,6 +1303,12 @@ static NSMutableSet* hostList;
     if (currentApp == nil || !same || app.hidden) {
         [actions addObject:[ExfilSheetAction title:app.hidden ? @"Show in list" : @"Hide from list" detail:nil symbol:app.hidden ? @"eye" : @"eye.slash" style:1 handler:toggleHidden]];
     }
+    if (_sortedAppList.count > 1) {
+        __weak typeof(self) weakSelf = self;
+        [actions addObject:[ExfilSheetAction title:@"Rearrange games" detail:@"Drag them into your own order, then tap Done" symbol:@"square.grid.3x3.square" style:1 handler:^{
+            [weakSelf exfilBeginArranging];
+        }]];
+    }
 
     ExfilAppSheet* sheet = [[ExfilAppSheet alloc] init];
     sheet.app = app;
@@ -1386,8 +1395,114 @@ static NSMutableSet* hostList;
 
 #if TARGET_OS_TV
 - (void)collectionView:(UICollectionView *)collectionView didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
+    if (_exfilArranging) return;
     [self appClicked:_sortedAppList[indexPath.row] view:nil];
 }
+
+#endif
+
+#if !TARGET_OS_TV
+#pragma mark Rearranging games
+
+// The order is kept per PC, by game name: a game's id changes when its picture does
+- (NSString*) exfilOrderKeyForHost:(TemporaryHost*)host {
+    return [@"ExfilAppOrder-" stringByAppendingString:host.uuid ?: @""];
+}
+
+- (NSArray*) exfilApplySavedOrder:(NSArray<TemporaryApp*>*)apps forHost:(TemporaryHost*)host {
+    NSArray<NSString*>* order = [[NSUserDefaults standardUserDefaults] arrayForKey:[self exfilOrderKeyForHost:host]];
+    if (order.count == 0) return apps;
+    NSMutableDictionary<NSString*, NSNumber*>* rank = [NSMutableDictionary dictionary];
+    [order enumerateObjectsUsingBlock:^(NSString* name, NSUInteger i, BOOL* stop) { rank[name] = @(i); }];
+    // Games in the saved order keep their place; new ones go after, A to Z
+    return [apps sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(TemporaryApp* a, TemporaryApp* b) {
+        NSNumber* ra = rank[a.name ?: @""];
+        NSNumber* rb = rank[b.name ?: @""];
+        if (ra && rb) return [ra compare:rb];
+        if (ra) return NSOrderedAscending;
+        if (rb) return NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+}
+
+- (void) exfilSaveOrder {
+    if (_selectedHost == nil) return;
+    NSMutableArray<NSString*>* names = [NSMutableArray array];
+    for (TemporaryApp* app in _sortedAppList) if (app.name) [names addObject:app.name];
+    // Hidden games aren't in the list being dragged: keep their old places after the rest
+    NSArray<NSString*>* old = [[NSUserDefaults standardUserDefaults] arrayForKey:[self exfilOrderKeyForHost:_selectedHost]];
+    for (NSString* name in old) if (![names containsObject:name]) [names addObject:name];
+    [[NSUserDefaults standardUserDefaults] setObject:names forKey:[self exfilOrderKeyForHost:_selectedHost]];
+}
+
+- (void) exfilBeginArranging {
+    if (_exfilArranging || _sortedAppList.count < 2) return;
+    _exfilArranging = YES;
+    _exfilRightItemsBeforeArranging = self.navigationItem.rightBarButtonItems;
+    UIBarButtonItem* done = [[UIBarButtonItem alloc] initWithTitle:@"Done" style:UIBarButtonItemStyleDone target:self action:@selector(exfilEndArranging)];
+    done.tintColor = [Utils exfilFlare];
+    self.navigationItem.rightBarButtonItems = @[done];
+    if (_exfilArrangeDrag == nil) {
+        _exfilArrangeDrag = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(exfilArrangeDragged:)];
+        _exfilArrangeDrag.minimumPressDuration = 0.1;
+    }
+    [self.collectionView addGestureRecognizer:_exfilArrangeDrag];
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [self.collectionView reloadData];
+}
+
+- (void) exfilEndArranging {
+    if (!_exfilArranging) return;
+    _exfilArranging = NO;
+    [self.collectionView removeGestureRecognizer:_exfilArrangeDrag];
+    [self.collectionView endInteractiveMovement];
+    self.navigationItem.rightBarButtonItems = _exfilRightItemsBeforeArranging;
+    _exfilRightItemsBeforeArranging = nil;
+    [self exfilSaveOrder];
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [self.collectionView reloadData];
+}
+
+- (void) exfilArrangeDragged:(UILongPressGestureRecognizer*)drag {
+    CGPoint p = [drag locationInView:self.collectionView];
+    switch (drag.state) {
+        case UIGestureRecognizerStateBegan: {
+            NSIndexPath* path = [self.collectionView indexPathForItemAtPoint:p];
+            if (path == nil || ![self.collectionView beginInteractiveMovementForItemAtIndexPath:path]) {
+                drag.enabled = NO; drag.enabled = YES;   // nothing under the finger
+                return;
+            }
+            [Utils exfilSelectionTick];
+            break;
+        }
+        case UIGestureRecognizerStateChanged:
+            [self.collectionView updateInteractiveMovementTargetPosition:p];
+            break;
+        case UIGestureRecognizerStateEnded:
+            [self.collectionView endInteractiveMovement];
+            break;
+        default:
+            [self.collectionView cancelInteractiveMovement];
+            break;
+    }
+}
+
+- (BOOL)collectionView:(UICollectionView *)collectionView canMoveItemAtIndexPath:(NSIndexPath *)indexPath {
+    return _exfilArranging;
+}
+
+- (void)collectionView:(UICollectionView *)collectionView moveItemAtIndexPath:(NSIndexPath *)from toIndexPath:(NSIndexPath *)to {
+    NSMutableArray* list = [_sortedAppList mutableCopy];
+    id app = list[from.item];
+    [list removeObjectAtIndex:from.item];
+    [list insertObject:app atIndex:to.item];
+    _sortedAppList = list;
+    [self exfilSaveOrder];
+    [Utils exfilSelectionTick];
+}
+#endif
+
+#if TARGET_OS_TV
 #endif
 
 - (void)prepareForSegue:(UIStoryboardSegue *)segue sender:(id)sender {
@@ -1717,6 +1832,9 @@ static NSMutableSet* hostList;
 - (void)viewWillDisappear:(BOOL)animated
 {
     [super viewWillDisappear:animated];
+#if !TARGET_OS_TV
+    [self exfilEndArranging];
+#endif
     _exfilOnScreen = NO;
     _exfilTitleLabel.hidden = YES;   // the stream screen shares this bar
 }
@@ -1931,6 +2049,9 @@ static NSMutableSet* hostList;
     
     _sortedAppList = [host.appList allObjects];
     _sortedAppList = [_sortedAppList sortedArrayUsingSelector:@selector(compareName:)];
+#if !TARGET_OS_TV
+    _sortedAppList = [self exfilApplySavedOrder:_sortedAppList forHost:host];
+#endif
     
     if (!_showHiddenApps) {
         NSMutableArray* visibleAppList = [NSMutableArray array];
@@ -1960,6 +2081,20 @@ static NSMutableSet* hostList;
     
     [cell.subviews.firstObject removeFromSuperview]; // Remove a view that was previously added
     [cell addSubview:appView];
+#if !TARGET_OS_TV
+    // Rearranging: tiles wiggle and only move; tapping one does nothing
+    appView.userInteractionEnabled = !_exfilArranging;
+    [cell.layer removeAnimationForKey:@"exfilWiggle"];
+    if (_exfilArranging) {
+        CABasicAnimation* wiggle = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        wiggle.fromValue = @(-0.022);
+        wiggle.toValue = @(0.022);
+        wiggle.duration = 0.13 + 0.02 * (indexPath.item % 3);
+        wiggle.autoreverses = YES;
+        wiggle.repeatCount = HUGE_VALF;
+        [cell.layer addAnimation:wiggle forKey:@"exfilWiggle"];
+    }
+#endif
     
     // Shadow opacity is controlled inside UIAppView based on whether the app
     // is hidden or not during the update cycle.
