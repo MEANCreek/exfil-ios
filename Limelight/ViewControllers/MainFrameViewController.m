@@ -1115,6 +1115,7 @@ static NSMutableSet* hostList;
     // phone alone the PC switches to a silent virtual device
     _streamConfig.playAudioOnPC = [Utils exfilAudioOutput] != 0;
     ExfilPhoneAudioMuted = [Utils exfilAudioOutput] == 1;
+    ExfilPhoneVolume = [Utils exfilStreamVolume];
 #else
     _streamConfig.optimizeGameSettings = streamSettings.optimizeGames;
     _streamConfig.playAudioOnPC = streamSettings.playAudioOnPC;

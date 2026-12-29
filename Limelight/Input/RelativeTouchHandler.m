@@ -36,7 +36,23 @@ static const int REFERENCE_HEIGHT = 720;
     UIGestureRecognizer* remoteLongPressRecognizer;
 #endif
     
-    UIView* view;
+    StreamView* view;
+}
+
+// Exfil: only fingers on the picture count, so a finger on a button or the
+// scroll strip doesn't turn a drag into a scroll or keep an item held
+- (NSSet<UITouch*>*)fingers:(UIEvent*)event {
+#if TARGET_OS_TV
+    return [event allTouches];
+#else
+    return [view exfilFingers:event];
+#endif
+}
+
+- (void)setDragHeld:(BOOL)held {
+#if !TARGET_OS_TV
+    view.exfilDragHeld = held;
+#endif
 }
 
 - (id)initWithView:(StreamView*)view {
@@ -67,6 +83,8 @@ static const int REFERENCE_HEIGHT = 720;
         isDragging = true;
         LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
 #if !TARGET_OS_TV
+        // Pinch to zoom would otherwise take the fingers away and drop the item
+        [self setDragHeld:YES];
         // A firm tap so you can feel the item being picked up
         [Utils exfilImpact:UIImpactFeedbackStyleMedium];
 #endif
@@ -123,9 +141,9 @@ static const int REFERENCE_HEIGHT = 720;
     }
 #endif
     touchMoved = false;
-    peakTouchCount = [[event allTouches] count];
-    if ([[event allTouches] count] == 1) {
-        UITouch *touch = [[event allTouches] anyObject];
+    peakTouchCount = [[self fingers:event] count];
+    if ([[self fingers:event] count] == 1) {
+        UITouch *touch = [[self fingers:event] anyObject];
         originalLocation = touchLocation = [touch locationInView:view];
 #if !TARGET_OS_TV
         moveRemainder = CGPointZero;
@@ -139,13 +157,13 @@ static const int REFERENCE_HEIGHT = 720;
                                                     repeats:NO];
         }
     }
-    else if ([[event allTouches] count] == 2) {
+    else if ([[self fingers:event] count] == 2) {
         // Exfil: a second finger makes this a right-click or scroll, so the
         // first finger's hold-to-drag timer mustn't fire a left press
         [dragTimer invalidate];
         dragTimer = nil;
-        CGPoint firstLocation = [[[[event allTouches] allObjects] objectAtIndex:0] locationInView:view];
-        CGPoint secondLocation = [[[[event allTouches] allObjects] objectAtIndex:1] locationInView:view];
+        CGPoint firstLocation = [[[[self fingers:event] allObjects] objectAtIndex:0] locationInView:view];
+        CGPoint secondLocation = [[[[self fingers:event] allObjects] objectAtIndex:1] locationInView:view];
         
         originalLocation = touchLocation = CGPointMake((firstLocation.x + secondLocation.x) / 2, (firstLocation.y + secondLocation.y) / 2);
     }
@@ -163,8 +181,8 @@ static const int REFERENCE_HEIGHT = 720;
         return;
     }
 #endif
-    if ([[event allTouches] count] == 1) {
-        UITouch *touch = [[event allTouches] anyObject];
+    if ([[self fingers:event] count] == 1) {
+        UITouch *touch = [[self fingers:event] anyObject];
         CGPoint currentLocation = [touch locationInView:view];
         
         if (touchLocation.x != currentLocation.x ||
@@ -192,9 +210,9 @@ static const int REFERENCE_HEIGHT = 720;
             }
 #endif
         }
-    } else if ([[event allTouches] count] == 2) {
-        CGPoint firstLocation = [[[[event allTouches] allObjects] objectAtIndex:0] locationInView:view];
-        CGPoint secondLocation = [[[[event allTouches] allObjects] objectAtIndex:1] locationInView:view];
+    } else if ([[self fingers:event] count] == 2) {
+        CGPoint firstLocation = [[[[self fingers:event] allObjects] objectAtIndex:0] locationInView:view];
+        CGPoint secondLocation = [[[[self fingers:event] allObjects] objectAtIndex:1] locationInView:view];
         
         CGPoint avgLocation = CGPointMake((firstLocation.x + secondLocation.x) / 2, (firstLocation.y + secondLocation.y) / 2);
 
@@ -217,7 +235,7 @@ static const int REFERENCE_HEIGHT = 720;
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
 #if !TARGET_OS_TV
     if (isDragging) {
-        NSMutableSet *remaining = [NSMutableSet setWithSet:[event allTouches]];
+        NSMutableSet *remaining = [NSMutableSet setWithSet:[self fingers:event]];
         [remaining minusSet:touches];
         for (UITouch* t in [remaining allObjects]) {
             if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
@@ -239,6 +257,7 @@ static const int REFERENCE_HEIGHT = 720;
     dragTimer = nil;
     if (isDragging) {
         isDragging = false;
+        [self setDragHeld:NO];
         LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
     } else if (!touchMoved) {
         if (peakTouchCount == 2) {
@@ -274,9 +293,9 @@ static const int REFERENCE_HEIGHT = 720;
     // We we're moving from 2+ touches to 1. Synchronize the current position
     // of the active finger so we don't jump unexpectedly on the next touchesMoved
     // callback when finger 1 switches on us.
-    if ([[event allTouches] count] - [touches count] == 1) {
-        NSMutableSet *activeSet = [[NSMutableSet alloc] initWithCapacity:[[event allTouches] count]];
-        [activeSet unionSet:[event allTouches]];
+    if ([[self fingers:event] count] - [touches count] == 1) {
+        NSMutableSet *activeSet = [[NSMutableSet alloc] initWithCapacity:[[self fingers:event] count]];
+        [activeSet unionSet:[self fingers:event]];
         [activeSet minusSet:touches];
         touchLocation = [[activeSet anyObject] locationInView:view];
         
@@ -291,6 +310,7 @@ static const int REFERENCE_HEIGHT = 720;
     dragTimer = nil;
     if (isDragging) {
         isDragging = false;
+        [self setDragHeld:NO];
         LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
     }
 #if !TARGET_OS_TV

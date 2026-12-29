@@ -353,7 +353,13 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
         // is triggered.
         [touchHandler touchesBegan:touches withEvent:event];
         
-        if ([[event allTouches] count] == 3) {
+#if TARGET_OS_TV
+        BOOL threeFingers = [[event allTouches] count] == 3;
+#else
+        // Exfil: not while dragging, or with a finger on a button
+        BOOL threeFingers = !self.exfilDragHeld && [self exfilFingers:event].count == 3;
+#endif
+        if (threeFingers) {
             [self toggleKeyboard];
         }
     }
@@ -388,10 +394,21 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     return [touchHandler isKindOfClass:[AbsoluteTouchHandler class]];
 }
 
+- (void) setExfilDragHeld:(BOOL)held {
+    if (_exfilDragHeld == held) return;
+    _exfilDragHeld = held;
+    if (self.exfilOnDragHeld) self.exfilOnDragHeld();
+}
+
+- (NSSet<UITouch*>*) exfilFingers:(UIEvent*)event {
+    return [event touchesForView:self] ?: [NSSet set];
+}
+
 - (void) setAbsoluteTouchMode:(BOOL)absolute {
     if (absolute == [self isAbsoluteTouchMode]) {
         return;
     }
+    self.exfilDragHeld = NO;
     if (absolute) {
         touchHandler = [[AbsoluteTouchHandler alloc] initWithView:self];
         // On-screen gamepad controls don't work in absolute mode

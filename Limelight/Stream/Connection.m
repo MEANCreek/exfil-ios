@@ -19,6 +19,7 @@
 #include <pthread.h>
 #import <UIKit/UIKit.h>
 #include "opus_multistream.h"
+#include "ExfilVolume.h"
 #import <QuartzCore/QuartzCore.h>
 
 static void ExfilAudioResetBuffer(void);
@@ -520,6 +521,7 @@ static double exfilAudioTargetMs = 20;
 static CFTimeInterval exfilAudioLastUnderrun = 0;
 static CFTimeInterval exfilAudioLastShrink = 0;
 static BOOL exfilAudioStarted = NO;
+static float exfilAudioGain = 1;   // in use right now, moving towards ExfilPhoneVolume
 
 static void ExfilAudioResetBuffer(void)
 {
@@ -603,6 +605,7 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
             return;
         }
         exfilAudioStuckSince = 0;
+        ExfilApplyVolume((short*)audioBuffer, decodeLen, audioConfig.channelCount, ExfilPhoneVolume, &exfilAudioGain);
         
         if (SDL_QueueAudio(audioDevice,
                            audioBuffer,

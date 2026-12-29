@@ -34,6 +34,13 @@
 #if !TARGET_OS_TV
 - (BOOL) isAbsoluteTouchMode;
 - (void) setAbsoluteTouchMode:(BOOL)absolute;
+
+// Exfil: YES while a finger is dragging something on the PC. Zooming and panning
+// wait until it's let go, so more fingers can carry the drag on.
+@property (nonatomic) BOOL exfilDragHeld;
+@property (nonatomic, copy) void (^exfilOnDragHeld)(void);
+/// The fingers on the picture itself, not ones on the buttons or scroll strip
+- (NSSet<UITouch*>*) exfilFingers:(UIEvent*)event;
 #endif
 
 #if !TARGET_OS_TV

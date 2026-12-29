@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 
 volatile BOOL ExfilPhoneAudioMuted = NO;
+volatile float ExfilPhoneVolume = 1;
 volatile BOOL ExfilAudioHeld = NO;
 NSNotificationName const ExfilStreamHoldEndedNotification = @"ExfilStreamHoldEnded";
 
@@ -587,6 +588,11 @@ static id ExfilDefault(NSString* key, id fallback) {
 + (void) setExfilAudioOutput:(NSInteger)value {
     [[NSUserDefaults standardUserDefaults] setInteger:value forKey:@"ExfilAudioOutput"];
     ExfilPhoneAudioMuted = value == 1;
+}
++ (double) exfilStreamVolume { return MIN(MAX([ExfilDefault(@"ExfilStreamVolume", @1.0) doubleValue], 0), 5); }
++ (void) setExfilStreamVolume:(double)value {
+    [[NSUserDefaults standardUserDefaults] setDouble:value forKey:@"ExfilStreamVolume"];
+    ExfilPhoneVolume = [self exfilStreamVolume];
 }
 + (BOOL) exfilMirrorPCScreen { return [ExfilDefault(@"ExfilMirrorPCScreen", @NO) boolValue]; }
 + (void) setExfilMirrorPCScreen:(BOOL)value { [[NSUserDefaults standardUserDefaults] setBool:value forKey:@"ExfilMirrorPCScreen"]; }

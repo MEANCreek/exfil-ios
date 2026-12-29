@@ -10,6 +10,8 @@
 
 // Set while the sound plays on the PC only: the phone drops the audio it receives
 extern volatile BOOL ExfilPhoneAudioMuted;
+// The stream's volume on this phone (see exfilStreamVolume), read by the audio thread
+extern volatile float ExfilPhoneVolume;
 // Exfil: the stream is being held in the background (picture in picture closed):
 // drop its sound so it doesn't play over whatever the person switched to
 extern volatile BOOL ExfilAudioHeld;
@@ -131,6 +133,8 @@ extern NSString* const ExfilSkinChangedNotification;
 + (void) setExfilPortraitTrayEnabled:(BOOL)value;
 // Where the game's sound plays: 0 phone (PC goes quiet), 1 PC only, 2 both
 + (NSInteger) exfilAudioOutput;
++ (double) exfilStreamVolume;            // the PC's sound on this phone only, 0 ... 5, default 1
++ (void) setExfilStreamVolume:(double)value;
 + (void) setExfilAudioOutput:(NSInteger)value;
 // Mirror the PC's own screen instead of giving the phone a screen of its
 // own: nothing on the PC changes, so a game you're playing there keeps running smoothly

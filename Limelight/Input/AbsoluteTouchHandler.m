@@ -22,14 +22,24 @@
 // How far the finger can move before it can override the double tap deadzone
 #define DOUBLE_TAP_DEAD_ZONE_DELTA 0.025f
 
+// How long a moving finger must be down before it's a drag and not the start of a pinch
+#define DRAG_MIN_DURATION 0.150
+
 @implementation AbsoluteTouchHandler {
     StreamView* view;
     
     NSTimer* longPressTimer;
-    UITouch* lastTouchDown;
+    NSTimeInterval lastTouchDownTime;
     CGPoint lastTouchDownLocation;
-    UITouch* lastTouchUp;
+    NSTimeInterval lastTouchUpTime;
     CGPoint lastTouchUpLocation;
+
+    // Exfil: which finger moves the pointer, and how far the pointer is from it
+    UITouch* steeringTouch;
+    CGPoint steeringOffset;
+    CGPoint cursor;
+    BOOL fingerDown;
+    BOOL movedFar;
 }
 
 - (id)initWithView:(StreamView*)view {
@@ -44,17 +54,37 @@
     LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
 }
 
+// Exfil: a drag is one finger that has clearly moved and has been down a moment.
+// Two fingers landing together are still a pinch. Once it's a drag, zooming waits
+// and another finger can carry the item on while the first one holds it.
+- (void)startDragIfReady:(NSTimeInterval)now {
+    if (fingerDown && movedFar && !view.exfilDragHeld && now - lastTouchDownTime >= DRAG_MIN_DURATION) {
+        view.exfilDragHeld = YES;
+    }
+}
+
+// The item stays where it is and moves as this finger moves, wherever it landed
+- (void)steerWith:(UITouch*)touch {
+    CGPoint location = [touch locationInView:view];
+    steeringTouch = touch;
+    steeringOffset = CGPointMake(cursor.x - location.x, cursor.y - location.y);
+}
+
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
-    // Ignore touch down events with more than one finger
-    if ([[event allTouches] count] > 1) {
+    UITouch* touch = [touches anyObject];
+
+    if ([[view exfilFingers:event] count] > 1) {
+        [self startDragIfReady:touch.timestamp];
+        if (view.exfilDragHeld) {
+            [self steerWith:touch];
+        }
         return;
     }
     
-    UITouch* touch = [touches anyObject];
     CGPoint touchLocation = [touch locationInView:view];
     
     // Don't reposition for finger down events within the deadzone. This makes double-clicking easier.
-    if (touch.timestamp - lastTouchUp.timestamp > DOUBLE_TAP_DEAD_ZONE_DELAY ||
+    if (touch.timestamp - lastTouchUpTime > DOUBLE_TAP_DEAD_ZONE_DELAY ||
         sqrt(pow((touchLocation.x / view.bounds.size.width) - (lastTouchUpLocation.x / view.bounds.size.width), 2) +
              pow((touchLocation.y / view.bounds.size.height) - (lastTouchUpLocation.y / view.bounds.size.height), 2)) > DOUBLE_TAP_DEAD_ZONE_DELTA) {
         [view updateCursorLocation:touchLocation isMouse:NO];
@@ -64,52 +94,78 @@
     LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
     
     // Start the long press timer
+    [longPressTimer invalidate];
     longPressTimer = [NSTimer scheduledTimerWithTimeInterval:LONG_PRESS_ACTIVATION_DELAY
                                                       target:self
                                                     selector:@selector(onLongPressStart:)
                                                     userInfo:nil
                                                      repeats:NO];
     
-    lastTouchDown = touch;
+    fingerDown = YES;
+    movedFar = NO;
+    lastTouchDownTime = touch.timestamp;
     lastTouchDownLocation = touchLocation;
+    cursor = touchLocation;
+    [self steerWith:touch];
 }
 
 - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
-    // Ignore touch move events with more than one finger
-    if ([[event allTouches] count] > 1) {
+    // Two fingers that aren't dragging are a pinch or a pan
+    if (!view.exfilDragHeld && [[view exfilFingers:event] count] > 1) {
+        return;
+    }
+    // Only the steering finger moves the item; one that's resting is ignored
+    if (steeringTouch == nil || ![touches containsObject:steeringTouch]) {
         return;
     }
     
-    UITouch* touch = [touches anyObject];
-    CGPoint touchLocation = [touch locationInView:view];
+    CGPoint location = [steeringTouch locationInView:view];
+    cursor = CGPointMake(MIN(MAX(location.x + steeringOffset.x, 0), view.bounds.size.width),
+                         MIN(MAX(location.y + steeringOffset.y, 0), view.bounds.size.height));
     
-    if (sqrt(pow((touchLocation.x / view.bounds.size.width) - (lastTouchDownLocation.x / view.bounds.size.width), 2) +
-             pow((touchLocation.y / view.bounds.size.height) - (lastTouchDownLocation.y / view.bounds.size.height), 2)) > LONG_PRESS_ACTIVATION_DELTA) {
+    if (sqrt(pow((cursor.x / view.bounds.size.width) - (lastTouchDownLocation.x / view.bounds.size.width), 2) +
+             pow((cursor.y / view.bounds.size.height) - (lastTouchDownLocation.y / view.bounds.size.height), 2)) > LONG_PRESS_ACTIVATION_DELTA) {
         // Moved too far since touch down. Cancel the long press timer.
         [longPressTimer invalidate];
         longPressTimer = nil;
+        movedFar = YES;
     }
+    [self startDragIfReady:steeringTouch.timestamp];
     
-    [view updateCursorLocation:[[touches anyObject] locationInView:view] isMouse:NO];
+    [view updateCursorLocation:cursor isMouse:NO];
 }
 
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
-    // Only fire this logic if all touches have ended
-    if ([[event allTouches] count] == [touches count]) {
-        // Cancel the long press timer
-        [longPressTimer invalidate];
-        longPressTimer = nil;
-
-        // Left button up on finger up
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-
-        // Raise right button too in case we triggered a long press gesture
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
-        
-        // Remember this last touch for touch-down deadzoning
-        lastTouchUp = [touches anyObject];
-        lastTouchUpLocation = [lastTouchUp locationInView:view];
+    NSMutableSet<UITouch*>* remaining = [NSMutableSet set];
+    for (UITouch* t in [view exfilFingers:event]) {
+        if (![touches containsObject:t] && t.phase != UITouchPhaseEnded && t.phase != UITouchPhaseCancelled) {
+            [remaining addObject:t];
+        }
     }
+    if (remaining.count > 0) {
+        // Still held: a finger that's still down carries on from here
+        if (steeringTouch == nil || [touches containsObject:steeringTouch]) {
+            [self steerWith:[remaining anyObject]];
+        }
+        return;
+    }
+    
+    // Cancel the long press timer
+    [longPressTimer invalidate];
+    longPressTimer = nil;
+
+    // Left button up on finger up
+    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+
+    // Raise right button too in case we triggered a long press gesture
+    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+    
+    // Remember where this ended for touch-down deadzoning
+    lastTouchUpTime = ((UITouch*)[touches anyObject]).timestamp;
+    lastTouchUpLocation = cursor;
+    steeringTouch = nil;
+    fingerDown = NO;
+    view.exfilDragHeld = NO;
 }
 
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
