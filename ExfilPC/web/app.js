@@ -225,6 +225,55 @@ function renderProfiles(s) {
   )));
 }
 
+function renderAudio(s) {
+  const sel = $("audioOut");
+  const devs = s.audioSources || [];
+  const busy = !!(s.job && s.job.running);
+  sel.disabled = busy || s.stream.active;
+  const relay = { heard: "The phone is getting this sound now.", quiet: "Listening, but this device is silent so far.", off: "Not sending this device's sound right now." };
+  $("audioNote").textContent = s.audioMissing ? "The device you picked isn't switched on, so the phone won't hear it."
+    : s.audioOffer ? "This device is silent, but " + s.audioOffer + " is playing. Exfil on the phone asks whether to switch."
+    : s.stream.active && s.audioOn ? (relay[s.audioRelay] || "Problem: " + s.audioRelay)
+    : s.stream.active ? "End the stream to change this."
+    : s.audioDirect ? "To hear everything here during a stream too, pick Phone + PC in Exfil's sound menu on the phone."
+    : s.audioOn ? "During a stream, apps that follow Windows' default output play on the phone only. Apps your mixer routes keep playing here too." : "";
+  if (document.activeElement === sel && !sel.disabled) return; // don't close an open list
+  const group = (label, list) => list.length
+    ? el("optgroup", { label }, ...list.map((d) => el("option", { value: d.id }, d.name))) : "";
+  sel.replaceChildren(
+    el("option", { value: "" }, s.audioMixer ? "Automatic (" + s.audioMixer + " found)" : "Automatic (no mixer found)"),
+    el("option", { value: "default" }, "Windows default only"),
+    group("Mixes and inputs", devs.filter((d) => d.input)),
+    group("Outputs", devs.filter((d) => !d.input)),
+    s.audioMissing ? el("option", { value: s.audioSource }, "Not switched on: " + s.audioSource) : "",
+  );
+  sel.value = s.audioSource;
+}
+
+$("audioOut").onchange = async (e) => {
+  const sel = e.target;
+  const id = sel.value;
+  const name = sel.selectedOptions[0].textContent;
+  const input = (status.audioSources || []).some((d) => d.id === id && d.input);
+  sel.blur();
+  const ok = id === "" || id === "default" || await modal({
+    title: "Stream sound",
+    body: [
+      el("p", {}, "The phone will hear " + name + ", plus anything playing to Windows' default output."),
+      el("p", {}, input
+        ? "During a stream, Windows' default output changes to Steam's silent speakers, and changes back when the stream ends. Apps that follow the default play on the phone only meanwhile. Apps your mixer routes keep playing here too."
+        : "During a stream, Windows' default output changes to this one, and changes back when the stream ends. With Phone + PC picked in Exfil's sound menu, it all plays here too."),
+      el("p", {}, "Your mixer's settings aren't changed. If you pick a microphone, the phone hears that microphone."),
+    ],
+    ok: "Use this",
+  });
+  if (ok) {
+    try { await api("/api/audio", { id }); } catch (err) { toast(err.message); }
+  }
+  renderAudio(status);
+  refresh();
+};
+
 function renderJob(job) {
   const box = $("job");
   if (!job) { box.hidden = true; return; }
@@ -306,6 +355,7 @@ function render(s) {
     renderProfiles(s);
     lastProfileKey = pk;
   }
+  renderAudio(s);
   renderJob(s.job);
   if (s.termsAccepted < s.termsVersion) showTerms(true);
   const running = !!(s.job && s.job.running);

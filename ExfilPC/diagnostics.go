@@ -66,15 +66,32 @@ func (a *App) streamDiagnostics() string {
 		b.WriteString("GPU scheduling: off\n")
 	}
 	// The outputs Apollo can record the PC's sound from: none means silent streams
-	if outs, err := sysAudioOutputs(); err != nil {
-		fmt.Fprintf(&b, "Sound outputs: couldn't read (%v)\n", err)
-	} else if len(outs) == 0 {
-		b.WriteString("Sound outputs: none switched on\n")
+	if devs, err := sysAudioDevices(); err != nil {
+		fmt.Fprintf(&b, "Sound devices: couldn't read (%v)\n", err)
 	} else {
-		fmt.Fprintf(&b, "Sound outputs: %s\n", strings.Join(outs, ", "))
+		if len(audioOutputs(devs)) == 0 {
+			b.WriteString("Sound outputs: none switched on\n")
+		}
+		for _, d := range devs {
+			kind := "Sound output"
+			if d.Input {
+				kind = "Sound input"
+			}
+			fmt.Fprintf(&b, "%s: %s %s\n", kind, d.Name, d.ID)
+		}
+		set := getSettings()
+		setting, plan := set.StreamSound, set.soundPlan(devs)
+		mode := map[string]string{soundAuto: "automatic", soundDefault: "Windows default"}[setting]
+		if mode == "" {
+			mode = "picked"
+		}
+		fmt.Fprintf(&b, "Stream sound (%s): %s; %s\n", mode, plan.label(), getRelay())
+		for i, c := range plan.Choices {
+			fmt.Fprintf(&b, "  choice %d: %s\n", i+1, strings.Join(audioDeviceNames(c.Devices), ", "))
+		}
 	}
 	conf := readApolloConf()
-	for _, k := range []string{"nvenc_realtime_hags", "capture", "encoder", "adapter_name", "output_name", "min_fps_factor", "nvenc_preset", "headless_mode", "audio_sink", "virtual_sink", "stream_audio", "install_steam_audio_drivers"} {
+	for _, k := range []string{"nvenc_realtime_hags", "capture", "encoder", "adapter_name", "output_name", "min_fps_factor", "nvenc_preset", "headless_mode", "audio_sink", "virtual_sink", "keep_sink_default", "auto_capture_sink", "stream_audio", "install_steam_audio_drivers"} {
 		if v, ok := conf[k]; ok {
 			fmt.Fprintf(&b, "Apollo %s = %s\n", k, v)
 		}

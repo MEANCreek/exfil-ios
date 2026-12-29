@@ -72,27 +72,36 @@ type PCInfo struct {
 }
 
 type Status struct {
-	PC            PCInfo      `json:"pc"`
-	Ready         bool        `json:"ready"`
-	Headline      string      `json:"headline"`
-	Subline       string      `json:"subline"`
-	Checks        []Check     `json:"checks"`
-	Devices       []Device    `json:"devices"`
-	CanPair       bool        `json:"canPair"`
-	Stream        Stream      `json:"stream"`
-	PendingGames  []string    `json:"pendingGames,omitempty"` // game ids waiting for the stream to end
-	PendingArt    bool        `json:"pendingArt,omitempty"`   // tile pictures waiting for the stream to end
-	Job           *Job        `json:"job,omitempty"`
-	Profiles      []Profile   `json:"profiles"`
-	Profile       string      `json:"profile"`
-	FullCtl       bool        `json:"fullControlNew"` // "Give new devices full control"
-	TermsVersion  int         `json:"termsVersion"`   // current terms of use
-	TermsAccepted int         `json:"termsAccepted"`  // version agreed to, 0 if none
-	Installed     bool        `json:"installed"`
-	Mock          bool        `json:"mock"`
-	Version       string      `json:"version"`
-	Update        *UpdateInfo `json:"update,omitempty"`
-	Updated       time.Time   `json:"updated"`
+	PC            PCInfo        `json:"pc"`
+	Ready         bool          `json:"ready"`
+	Headline      string        `json:"headline"`
+	Subline       string        `json:"subline"`
+	Checks        []Check       `json:"checks"`
+	Devices       []Device      `json:"devices"`
+	CanPair       bool          `json:"canPair"`
+	Stream        Stream        `json:"stream"`
+	PendingGames  []string      `json:"pendingGames,omitempty"` // game ids waiting for the stream to end
+	PendingArt    bool          `json:"pendingArt,omitempty"`   // tile pictures waiting for the stream to end
+	Job           *Job          `json:"job,omitempty"`
+	Profiles      []Profile     `json:"profiles"`
+	Profile       string        `json:"profile"`
+	AudioSources  []AudioDevice `json:"audioSources"`
+	AudioSource   string        `json:"audioSource"`            // Settings.StreamSound
+	AudioLabel    string        `json:"audioLabel"`             // what that comes to on this PC
+	AudioMixer    string        `json:"audioMixer,omitempty"`   // the mixer found, whatever is picked
+	AudioOn       bool          `json:"audioOn,omitempty"`      // a mixer or picked device is sent along
+	AudioMissing  bool          `json:"audioMissing,omitempty"` // the picked device isn't switched on
+	AudioRelay    string        `json:"audioRelay,omitempty"`   // during a stream: heard, quiet, off or what went wrong
+	AudioDirect   bool          `json:"audioDirect,omitempty"`  // Apollo records it itself, so the PC plays it too
+	AudioOffer    string        `json:"audioOffer,omitempty"`   // what the phone is asking about switching to
+	FullCtl       bool          `json:"fullControlNew"`         // "Give new devices full control"
+	TermsVersion  int           `json:"termsVersion"`           // current terms of use
+	TermsAccepted int           `json:"termsAccepted"`          // version agreed to, 0 if none
+	Installed     bool          `json:"installed"`
+	Mock          bool          `json:"mock"`
+	Version       string        `json:"version"`
+	Update        *UpdateInfo   `json:"update,omitempty"`
+	Updated       time.Time     `json:"updated"`
 	// Loaded is false until the first look over the PC finishes; until then the
 	// window shows a loading screen instead of checks that aren't real yet.
 	Loaded      bool `json:"loaded"`
@@ -102,7 +111,8 @@ type Status struct {
 // ---------------------------------------------------------------- the app
 
 type App struct {
-	api *apolloAPI
+	autoSoundTried map[string]bool // outputs Apollo was set up for this run, once each (guarded by mu)
+	api            *apolloAPI
 
 	mu     sync.Mutex
 	status Status
@@ -156,6 +166,7 @@ func (a *App) run() {
 	a.refreshSlow()
 	a.refresh()
 	go a.sampler()
+	go a.soundRelay()
 	go a.updateLoop()
 	t := time.NewTicker(3 * time.Second)
 	for {
@@ -176,6 +187,7 @@ func (a *App) run() {
 			a.refreshSlow()
 		}
 		a.refresh()
+		a.autoSound()
 	}
 }
 
@@ -454,7 +466,29 @@ func (a *App) refresh() {
 	add(sl)
 
 	// 11. Sound
-	add(soundCheck(installed))
+	devs, devsErr := sysAudioDevices()
+	set := getSettings()
+	plan := set.soundPlan(devs)
+	add(soundCheckFor(installed, devs, devsErr, plan))
+	st.AudioSources, st.AudioSource = soundSources(devs), set.StreamSound
+	st.AudioLabel, st.AudioMixer = plan.label(), findMixer(devs).Mixer
+	st.AudioMissing = plan.Missing && devsErr == nil
+	if target, ok := planTarget(plan, devs); ok {
+		st.AudioOn, st.AudioDirect = true, !isSteamAudio(target)
+		switch r := getRelay(); {
+		case r.Err != "":
+			st.AudioRelay = r.Err
+		case r.Running && r.Heard:
+			st.AudioRelay = "heard"
+		case r.Running:
+			st.AudioRelay = "quiet"
+			if r.Offer != nil {
+				st.AudioOffer = r.Offer.Name
+			}
+		default:
+			st.AudioRelay = "off"
+		}
+	}
 
 	// 12. Screen shape
 	add(displayCheck(clients, loginOK, regCount))
@@ -865,12 +899,13 @@ func documentsDir() string {
 	return filepath.Join(h, "Documents")
 }
 
-// soundCheck: Apollo streams the PC's sound by recording a sound output. With
+// soundCheckFor: Apollo streams the PC's sound by recording a sound output. With
 // none switched on (the monitor with the speakers is off, the headset is
 // unplugged) the phone gets the picture and no sound, which looks random.
-func soundCheck(installed bool) Check {
+func soundCheckFor(installed bool, devs []AudioDevice, err error, plan soundPlan) Check {
 	c := Check{ID: "sound", Group: "Streaming host", Title: "Sound"}
-	outs, err := sysAudioOutputs()
+	outs := audioOutputs(devs)
+	target, ready := planTarget(plan, devs)
 	switch {
 	case !installed:
 		c.State, c.Summary = "wait", "Install Apollo first"
@@ -881,10 +916,22 @@ func soundCheck(installed bool) Check {
 		c.Detail = "Apollo records the PC's sound from a speaker, headset or monitor output. With none on, streams have a picture but no sound. " +
 			"Leave one on (a monitor's speakers count only while the monitor is on), or add a virtual output such as Steam Streaming Speakers, which Steam installs with Remote Play."
 		c.Actions = []Action{{ID: "open.sound", Label: "Open Sound settings", Primary: true}}
+	case plan.Missing:
+		c.State, c.Summary = "warn", "The sound device picked for streams isn't on"
+		c.Detail = "The phone won't hear it until it's back. Switch it on, or pick another under Stream sound."
+	case plan.on() && !ready:
+		c.State, c.Summary = "warn", silentOutputName+" isn't on"
+		c.Detail = "The sound of your mixer or picked device reaches the phone through it. Without it the phone only hears Windows' default output, and games may be silent. It comes with Steam: install Steam and restart the PC."
+	case plan.on():
+		c.State, c.Summary = "ok", plan.label()
+		c.Detail = "The phone hears this, plus anything playing to Windows' default output. Change it under Stream sound."
+		if !isSteamAudio(target) {
+			c.Detail += " To hear it on the PC as well, choose Phone + PC in Exfil's sound menu."
+		}
 	default:
-		c.State, c.Summary = "ok", outs[0]
+		c.State, c.Summary = "ok", outs[0].Name
 		if len(outs) > 1 {
-			c.Summary = fmt.Sprintf("%s and %d more", outs[0], len(outs)-1)
+			c.Summary = fmt.Sprintf("%s and %d more", outs[0].Name, len(outs)-1)
 		}
 		c.Detail = "Apollo records the sound from the PC's default output. If it's a monitor's speakers, the sound stops when that monitor turns off."
 	}

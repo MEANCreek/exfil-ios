@@ -151,6 +151,17 @@ func (s *server) handler() http.Handler {
 		}
 		writeJSON(w, map[string]bool{"ok": true})
 	}))
+	mux.HandleFunc("/api/audio", s.api(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ ID string }
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if err := s.app.setStreamSound(in.ID); err != nil {
+			writeErr(w, err.Error())
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
 	mux.HandleFunc("/api/games", s.api(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"games": detectGames(), "appsFile": sysFileExists(apolloAppsPath()), "apollo": apolloInstalled()})
 	}))

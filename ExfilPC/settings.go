@@ -26,6 +26,11 @@ type Settings struct {
 	TrayHintShown bool `json:"trayHintShown,omitempty"`
 	// TermsAccepted is the version of the terms of use agreed to (0 = none yet).
 	TermsAccepted int `json:"termsAccepted,omitempty"`
+	// StreamSound is what the phone hears: soundAuto, soundDefault or a device's id.
+	StreamSound string `json:"streamSound,omitempty"`
+	// MixerSource is the mixer output the person switched to when the phone asked,
+	// a soundChoice id. Empty: the best one there is.
+	MixerSource string `json:"mixerSource,omitempty"`
 }
 
 var (

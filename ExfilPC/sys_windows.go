@@ -774,11 +774,22 @@ func sysInstalledApps() []InstalledApp {
 	return out
 }
 
-// sysAudioOutputs lists the sound outputs Windows has switched on (speakers,
-// headsets, a monitor's or TV's speakers). Apollo captures the PC's sound from
-// one of these; with none, the phone gets a picture but no sound.
-func sysAudioOutputs() ([]string, error) {
-	const base = `SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render`
+// sysAudioDevices lists the sound devices Windows has switched on: outputs
+// (speakers, headsets, a monitor's or TV's speakers), then inputs. Apollo
+// captures the PC's sound from an output; with none, the phone gets a picture
+// but no sound.
+func sysAudioDevices() ([]AudioDevice, error) {
+	outs, err := audioEndpoints("Render", "{0.0.0.00000000}.", false)
+	if err != nil {
+		return nil, err
+	}
+	// No inputs at all is normal, so trouble reading them isn't an error
+	ins, _ := audioEndpoints("Capture", "{0.0.1.00000000}.", true)
+	return append(outs, ins...), nil
+}
+
+func audioEndpoints(kind, prefix string, input bool) ([]AudioDevice, error) {
+	base := `SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\` + kind
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, base, registry.ENUMERATE_SUB_KEYS)
 	if err != nil {
 		return nil, err
@@ -788,7 +799,7 @@ func sysAudioOutputs() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	var outs []AudioDevice
 	for _, id := range ids {
 		dk, err := registry.OpenKey(registry.LOCAL_MACHINE, base+`\`+id, registry.QUERY_VALUE)
 		if err != nil {
@@ -799,7 +810,7 @@ func sysAudioOutputs() ([]string, error) {
 		if err != nil || state != 1 { // DEVICE_STATE_ACTIVE
 			continue
 		}
-		name := "Sound output"
+		name := "Sound device"
 		if pk, err := registry.OpenKey(registry.LOCAL_MACHINE, base+`\`+id+`\Properties`, registry.QUERY_VALUE); err == nil {
 			// PKEY_Device_DeviceDesc ("Speakers", "Headphones", …) and the device's own name
 			desc, _, _ := pk.GetStringValue("{a45c254e-df1c-4efd-8020-67d146a850e0},2")
@@ -814,7 +825,8 @@ func sysAudioOutputs() ([]string, error) {
 				name = dev
 			}
 		}
-		names = append(names, name)
+		// The registry key is the endpoint id without its playback or recording prefix
+		outs = append(outs, AudioDevice{ID: prefix + id, Name: name, Input: input})
 	}
-	return names, nil
+	return outs, nil
 }

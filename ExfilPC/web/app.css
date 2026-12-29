@@ -271,3 +271,8 @@ body.is-loading { overflow: hidden; }
 .game-why { color: var(--amber); margin-top: 2px; }
 #diagBtn { margin-top: 10px; }
 .diag { max-height: 46vh; overflow: auto; font: 11px/1.4 ui-monospace, Consolas, monospace; background: rgba(0,0,0,.35); border: 1px solid var(--line); border-radius: 8px; padding: 10px; white-space: pre-wrap; word-break: break-word; user-select: text; }
+
+/* ---------- stream sound */
+.select { width: 100%; padding: 9px 10px; border-radius: 10px; border: 1px solid rgba(196,181,133,.35); background: #1b1e14; color: inherit; font: inherit; }
+.select:disabled { opacity: .5; }
+#audioNote { margin: 8px 0 0; }

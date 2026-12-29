@@ -222,8 +222,16 @@ func doSpeedTestRule(logf func(string, ...any)) error {
 //                                               address that works away from home, and,
 //                                               reaching the PC over Tailscale, learns its
 //                                               home address (default-route adapter first)
+//   GET /exfil/sound                          → {"from": "Headphones (…)", "offer": null or
+//                                                {"id", "name"}}: another of the mixer's outputs
+//                                               that has sound while "from" is silent. The phone
+//                                               asks the person; nothing switches by itself
+//   POST /exfil/sound {"use": id}             → 204 after switching to what's on offer,
+//                                               409 when that isn't on offer (any more)
 // No auth: it sends random bytes and this PC's Tailscale and home addresses, which
-// only the home network and the tailnet can reach (see sysAddPortRule).
+// only the home network and the tailnet can reach (see sysAddPortRule). The one
+// thing that can be changed is which of the mixer's own outputs a running stream
+// carries, and only to the one on offer. Requests from web pages are refused.
 
 const (
 	speedTestPort          = 47920
@@ -254,7 +262,40 @@ func newSpeedTest() *speedTest {
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(phoneInfo())
 	})
+	st.mux.HandleFunc("GET /exfil/sound", func(w http.ResponseWriter, r *http.Request) {
+		if fromWebPage(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(phoneSound())
+	})
+	st.mux.HandleFunc("POST /exfil/sound", func(w http.ResponseWriter, r *http.Request) {
+		if fromWebPage(w, r) {
+			return
+		}
+		var in struct{ Use string }
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if !acceptSoundOffer(in.Use) {
+			http.Error(w, "that isn't on offer", http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	return st
+}
+
+// fromWebPage refuses requests a browser makes for a web page: those that say so,
+// and posts that aren't JSON, which are the ones a browser sends without asking first.
+func fromWebPage(w http.ResponseWriter, r *http.Request) bool {
+	web := r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" ||
+		(r.Method == http.MethodPost && r.Header.Get("Content-Type") != "application/json")
+	if web {
+		http.Error(w, "forbidden", http.StatusForbidden)
+	}
+	return web
 }
 
 func (st *speedTest) ServeHTTP(w http.ResponseWriter, r *http.Request) { st.mux.ServeHTTP(w, r) }

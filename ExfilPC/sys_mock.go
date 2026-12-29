@@ -562,8 +562,26 @@ func sysInstalledApps() []InstalledApp {
 	}
 }
 
-func sysAudioOutputs() ([]string, error) {
-	return []string{"Speakers (Realtek(R) Audio)"}, nil
+// EXFIL_MOCK_MIXER=1 adds a BEACN mixer.
+func sysAudioDevices() ([]AudioDevice, error) {
+	if os.Getenv("EXFIL_MOCK_MIXER") != "" {
+		return beacnPC, nil
+	}
+	return []AudioDevice{
+		{ID: "{0.0.0.00000000}.{11111111-1111-1111-1111-111111111111}", Name: "Speakers (Realtek(R) Audio)"},
+		{ID: "{0.0.0.00000000}.{22222222-2222-2222-2222-222222222222}", Name: "Headphones (USB Audio)"},
+		{ID: "{0.0.0.00000000}.{33333333-3333-3333-3333-333333333333}", Name: "Speakers (Steam Streaming Speakers)"},
+		{ID: "{0.0.1.00000000}.{44444444-4444-4444-4444-444444444444}", Name: "Microphone (USB Audio)", Input: true},
+	}, nil
+}
+
+var mockDefaultOutput = "{0.0.0.00000000}.{aaaa}"
+
+func sysDefaultOutput() (string, error)   { return mockDefaultOutput, nil }
+func sysSetDefaultOutput(id string) error { mockDefaultOutput = id; return nil }
+
+func sysRelaySound(choices []soundChoice, direct string, stop func() bool) error {
+	return errNotDefault
 }
 
 // sysExeIcon on the pretend PC: a stand-in round icon, so the made-up tile
@@ -583,4 +601,17 @@ func sysExeIcon(path string) (image.Image, error) {
 
 func sysFontPaths() []string {
 	return []string{"/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"}
+}
+
+// beacnPC is a PC with a BEACN mixer, for the preview and the tests. The names
+// follow BEACN's support pages and a real Studio's "Headphones (BEACN Studio)";
+// the suffix is a guess for LDM Relay.
+var beacnPC = []AudioDevice{
+	{ID: "{0.0.0.00000000}.{aaaa}", Name: "System (BEACN Studio)"},
+	{ID: "{0.0.0.00000000}.{bbbb}", Name: "Game (BEACN Studio)"},
+	{ID: "{0.0.0.00000000}.{ffff}", Name: "Mic Relay (Do Not Use) (BEACN Studio)"},
+	{ID: "{0.0.0.00000000}.{cccc}", Name: "Speakers (Steam Streaming Speakers)"},
+	{ID: "{0.0.1.00000000}.{dddd}", Name: "LDM Relay (Do Not Use) (BEACN Studio)", Input: true},
+	{ID: "{0.0.0.00000000}.{9999}", Name: "Headphones (BEACN Studio)"},
+	{ID: "{0.0.1.00000000}.{eeee}", Name: "Microphone (Steam Streaming Microphone)", Input: true},
 }
