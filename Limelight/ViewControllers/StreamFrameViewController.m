@@ -192,7 +192,7 @@ typedef NS_ENUM(NSInteger, ExfilCombatRole) {
     ExfilRoleNone, ExfilRoleStick, ExfilRoleLook, ExfilRoleFire, ExfilRoleFireLeft, ExfilRoleAds,
     ExfilRoleJump, ExfilRoleCrouch, ExfilRoleReload, ExfilRoleInteract, ExfilRoleTab,
     ExfilRoleScope, ExfilRoleMode,
-    ExfilRoleStash,   // the button beside the stash, not one of the combat controls
+    ExfilRoleStash,   // the first button beside the stash, not one of the combat controls
 };
 
 #pragma mark - Exfil combat key bindings
@@ -1272,23 +1272,18 @@ static void ExfilAskKey(UIViewController* host, int mods, NSString* name, void (
     ExfilPresent(host, alert, 0);
 }
 
-static void ExfilPresentBindPicker(UIViewController* host, UIView* source, NSInteger role, CGRect frame, void (^toast)(NSString*)) {
-    NSString* name = ExfilRoleName(role);
-    NSString* message = role == ExfilRoleScope
-        ? @"Pick what this button presses. Use the key you set for scope magnification in Tarkov's Settings → Controls."
-        : @"Pick what this button presses in Tarkov.";
+/// What a button should press. `extra` adds one more choice at the top; `canReset`
+/// adds "Reset to default", which saves nil.
+static void ExfilPresentBindSheet(UIViewController* host, UIView* source, CGRect frame, NSString* name, NSString* message, BOOL canReset,
+                                  UIAlertAction* extra, void (^save)(NSDictionary*), void (^toast)(NSString*)) {
     UIAlertController* sheet = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"BIND %@", name]
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
     __weak UIViewController* weakHost = host;
-    void (^save)(NSDictionary*) = ^(NSDictionary* binding) {
-        ExfilSetBinding(role, binding);
-        if ([source isKindOfClass:[ExfilCombatOverlay class]]) [(ExfilCombatOverlay*)source reloadBindingLabels];
-        if (toast) toast([NSString stringWithFormat:@"%@ → %@", name, ExfilBindingLabel(ExfilBinding(role))]);
-    };
     void (^askKey)(int) = ^(int mods) {
         if (weakHost) ExfilAskKey(weakHost, mods, name, save, toast);
     };
+    if (extra != nil) [sheet addAction:extra];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(0); }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Alt + key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(MODIFIER_ALT); }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Ctrl + key…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { askKey(MODIFIER_CTRL); }]];
@@ -1296,13 +1291,25 @@ static void ExfilPresentBindPicker(UIViewController* host, UIView* source, NSInt
     [sheet addAction:[UIAlertAction actionWithTitle:@"Mouse wheel up" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"wheelUp" }); }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Mouse wheel down" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"wheelDown" }); }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Middle mouse button" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { save(@{ @"type": @"mmb" }); }]];
-    if (role < kExfilCustomRoleBase) {
+    if (canReset) {
         [sheet addAction:[UIAlertAction actionWithTitle:@"Reset to default" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* a) { save(nil); }]];
     }
     [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     sheet.popoverPresentationController.sourceView = source;
     sheet.popoverPresentationController.sourceRect = frame;
     ExfilPresent(host, sheet, 0);
+}
+
+static void ExfilPresentBindPicker(UIViewController* host, UIView* source, NSInteger role, CGRect frame, void (^toast)(NSString*)) {
+    NSString* name = ExfilRoleName(role);
+    NSString* message = role == ExfilRoleScope
+        ? @"Pick what this button presses. Use the key you set for scope magnification in Tarkov's Settings → Controls."
+        : @"Pick what this button presses in Tarkov.";
+    ExfilPresentBindSheet(host, source, frame, name, message, role < kExfilCustomRoleBase, nil, ^(NSDictionary* binding) {
+        ExfilSetBinding(role, binding);
+        if ([source isKindOfClass:[ExfilCombatOverlay class]]) [(ExfilCombatOverlay*)source reloadBindingLabels];
+        if (toast) toast([NSString stringWithFormat:@"%@ → %@", name, ExfilBindingLabel(ExfilBinding(role))]);
+    }, toast);
 }
 
 /// "+ ADD BUTTON": name it, then pick what it presses
@@ -2871,6 +2878,526 @@ static BOOL ExfilIsModifierVK(short vk) { return vk == 0xA0 || vk == 0xA2 || vk 
 @end
 
 #if !TARGET_OS_TV
+#pragma mark - Exfil stash buttons
+//
+// Your own buttons over the stash: R (rotate) to start with, and any more you
+// add. In the editor every button, the scroll strip and the TAB button can be
+// moved and resized. Buttons are [{"id", "binding", "label" (optional)}]; places
+// are id -> {"x", "y" (the middle, as fractions of the screen), "s" (size)}.
+
+static NSString* const kExfilStashButtonsKey = @"ExfilStashButtons";
+static NSString* const kExfilStashLayoutKey = @"ExfilStashLayout";
+static NSString* const kExfilStashStrip = @"STRIP";   // ids of the two that aren't your buttons
+static NSString* const kExfilStashTab = @"TAB";
+static const CGFloat kExfilStashButtonSize = 64;
+
+static NSArray<NSDictionary*>* ExfilStashButtons(void) {
+    NSArray* saved = [[NSUserDefaults standardUserDefaults] arrayForKey:kExfilStashButtonsKey];
+    return saved ?: @[@{ @"id": @"stash", @"binding": ExfilBinding(ExfilRoleStash) }];
+}
+
+static NSDictionary* ExfilStashPlace(NSString* identifier) {
+    return [[NSUserDefaults standardUserDefaults] dictionaryForKey:kExfilStashLayoutKey][identifier];
+}
+
+/// The middle of something `box` big at a saved place, kept fully on screen
+static CGPoint ExfilStashCenter(NSDictionary* place, CGSize screen, CGSize box) {
+    CGFloat x = [place[@"x"] doubleValue] * screen.width, y = [place[@"y"] doubleValue] * screen.height;
+    return CGPointMake(MAX(box.width / 2, MIN(x, screen.width - box.width / 2)),
+                       MAX(box.height / 2, MIN(y, screen.height - box.height / 2)));
+}
+
+/// CTRL, SHIFT, ALT and Windows are only useful held down, so a tap keeps them held and
+/// the next tap lets go
+static BOOL ExfilStashLocks(NSDictionary* binding) {
+    return [binding[@"type"] isEqualToString:@"key"] && [binding[@"mods"] intValue] == 0 && ExfilIsModifierVK([binding[@"vk"] shortValue]);
+}
+
+@interface ExfilStashPad : UIView
+@property (nonatomic, weak) UIViewController* host;
+@property (nonatomic, weak) UIView* strip;                // the scroll strip and TAB, arranged here too
+@property (nonatomic, weak) UIView* tab;
+@property (nonatomic) CGPoint home;                       // where the first button sits until it's moved
+@property (nonatomic, readonly) BOOL editing;
+@property (nonatomic, copy) BOOL (^itemHeld)(void);       // a finger is dragging an item
+@property (nonatomic, copy) void (^onToast)(NSString* text);
+@property (nonatomic, copy) void (^onUsed)(void);
+@property (nonatomic, copy) void (^onEdit)(void);         // "Move, resize or add buttons" picked
+@property (nonatomic, copy) void (^onPlaced)(void);       // the strip or TAB has a new place
+@property (nonatomic, copy) void (^onEditDone)(void);
+- (void) startEditing;
+- (void) endEditing;
+- (void) releaseAll;
+@end
+
+@implementation ExfilStashPad {
+    NSArray<NSDictionary*>* _items;
+    NSMutableArray<UIVisualEffectView*>* _keys;    // one per item
+    NSMutableDictionary<NSString*, NSDictionary*>* _held; // id -> the locked key it holds down
+    BOOL _sent;                                    // the press being made was sent, or opened the picker
+    NSString* _selected;
+    UITouch* _touch;
+    CGPoint _grab;
+    UIView* _outline;
+    UIVisualEffectView* _bar;
+    UILabel* _hint;
+    UISlider* _size;
+    UIButton* _keyButton;
+    UIButton* _nameButton;
+    UIButton* _deleteButton;
+}
+
+- (instancetype) initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.multipleTouchEnabled = YES;
+        _held = [NSMutableDictionary dictionary];
+        _outline = [[UIView alloc] init];
+        _outline.userInteractionEnabled = NO;
+        _outline.layer.borderWidth = 2.5;
+        _outline.layer.borderColor = [Utils exfilFlare].CGColor;
+        _outline.hidden = YES;
+        [self addSubview:_outline];
+        [self reload];
+    }
+    return self;
+}
+
+/// Only the buttons take touches; everything between them goes to the game.
+/// While editing, the whole screen belongs to the editor.
+- (UIView*) hitTest:(CGPoint)point withEvent:(UIEvent*)event {
+    UIView* hit = [super hitTest:point withEvent:event];
+    return (hit == self && !_editing) ? nil : hit;
+}
+
+#pragma mark Buttons
+
+- (void) reload {
+    [self releaseAll];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    for (UIView* old in _keys) [old removeFromSuperview];
+    _items = ExfilStashButtons();
+    _keys = [NSMutableArray array];
+    for (NSUInteger i = 0; i < _items.count; i++) {
+        UIVisualEffectView* glass = ExfilGlassView(kExfilStashButtonSize / 2);
+        glass.translatesAutoresizingMaskIntoConstraints = YES;
+        glass.frame = CGRectMake(0, 0, kExfilStashButtonSize, kExfilStashButtonSize);
+        glass.userInteractionEnabled = !_editing;
+        UIButton* b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.tag = i;
+        b.frame = glass.bounds;
+        b.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        b.accessibilityLabel = [self titleOf:_items[i]];
+        b.accessibilityHint = @"Hold to change its key";
+        [b addTarget:self action:@selector(keyDown:) forControlEvents:UIControlEventTouchDown];
+        [b addTarget:self action:@selector(keyUp:) forControlEvents:UIControlEventTouchUpInside];
+        [b addTarget:self action:@selector(keyCancelled:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+        [glass.contentView addSubview:b];
+        UILabel* label = [[UILabel alloc] init];
+        label.tag = 900;
+        label.text = [self titleOf:_items[i]];
+        label.textAlignment = NSTextAlignmentCenter;
+        label.textColor = [Utils exfilBone];
+        label.adjustsFontSizeToFitWidth = YES;
+        label.minimumScaleFactor = 0.4;
+        [glass.contentView addSubview:label];
+        [self insertSubview:glass belowSubview:_outline];
+        [_keys addObject:glass];
+    }
+    [self setNeedsLayout];
+}
+
+- (NSString*) titleOf:(NSDictionary*)item {
+    NSString* label = item[@"label"];
+    return label.length > 0 ? label : ExfilBindingLabel(item[@"binding"]);
+}
+
+- (void) setHome:(CGPoint)home {
+    if (CGPointEqualToPoint(home, _home)) return;
+    _home = home;
+    [self setNeedsLayout];
+}
+
+- (void) layoutSubviews {
+    [super layoutSubviews];
+    CGSize screen = self.bounds.size;
+    if (screen.width <= 0 || screen.height <= 0) return;
+    for (NSUInteger i = 0; i < _keys.count; i++) {
+        NSDictionary* place = ExfilStashPlace(_items[i][@"id"]);
+        CGFloat d = round(kExfilStashButtonSize * (place ? [place[@"s"] doubleValue] : 1));
+        if (place == nil) {
+            // Until moved: a column from the first button, one below, one above, and so on
+            CGFloat step = ((i + 1) / 2) * (kExfilStashButtonSize + 12) * (i % 2 ? 1 : -1);
+            place = @{ @"x": @(_home.x / screen.width), @"y": @((_home.y + step) / screen.height) };
+        }
+        UIVisualEffectView* key = _keys[i];
+        key.bounds = CGRectMake(0, 0, d, d);
+        key.center = ExfilStashCenter(place, screen, CGSizeMake(d, d));
+        key.layer.cornerRadius = d / 2;
+        UILabel* label = [key.contentView viewWithTag:900];
+        label.frame = CGRectMake(d * 0.11, 0, d * 0.78, d);
+        label.font = [Utils exfilFontOfSize:22 * d / kExfilStashButtonSize];
+    }
+    CGRect target = [self frameOf:_selected];
+    _outline.hidden = !_editing || CGRectIsNull(target);
+    if (!_outline.hidden) {
+        _outline.frame = CGRectInset(target, -4, -4);
+        _outline.layer.cornerRadius = MIN(_outline.bounds.size.width, _outline.bounds.size.height) / 2;
+        if ([_selected isEqualToString:kExfilStashStrip]) _outline.layer.cornerRadius = [Utils exfilCorner] + 4;
+    }
+    if (_bar != nil) {
+        CGSize size = [_bar systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
+        CGFloat k = MIN(1, (screen.width - 16) / MAX(size.width, 1));
+        _bar.bounds = (CGRect){CGPointZero, size};
+        _bar.transform = CGAffineTransformMakeScale(k, k);
+        _bar.center = CGPointMake(screen.width / 2, self.safeAreaInsets.top + 12 + size.height * k / 2);
+        [self bringSubviewToFront:_bar];
+    }
+}
+
+- (void) style:(NSInteger)i pressed:(BOOL)pressed {
+    if (i >= (NSInteger)_keys.count) return;
+    UIVisualEffectView* key = _keys[i];
+    BOOL locked = _held[_items[i][@"id"]] != nil;
+    UILabel* label = [key.contentView viewWithTag:900];
+    key.layer.borderWidth = locked ? 2 : 0.75;
+    key.layer.borderColor = (locked ? [Utils exfilFlare] : [Utils exfilHairline]).CGColor;
+    [UIView animateWithDuration:0.08 animations:^{
+        key.transform = pressed ? CGAffineTransformMakeScale(0.93, 0.93) : CGAffineTransformIdentity;
+        label.textColor = (pressed || locked) ? [Utils exfilKhaki] : [Utils exfilBone];
+    }];
+}
+
+- (void) press:(NSInteger)i {
+    NSDictionary* item = _items[i];
+    NSDictionary* binding = item[@"binding"];
+    if (binding == nil) { [self pickKeyFor:i offerEditing:NO]; return; }
+    if (!ExfilStashLocks(binding)) { ExfilPerformBinding(binding); return; }
+    NSString* identifier = item[@"id"];
+    BOOL letGo = _held[identifier] != nil;
+    LiSendKeyboardEvent([binding[@"vk"] shortValue], letGo ? KEY_ACTION_UP : KEY_ACTION_DOWN, 0);
+    if (letGo) [_held removeObjectForKey:identifier]; else _held[identifier] = binding;
+    if (self.onToast) self.onToast([NSString stringWithFormat:letGo ? @"%@ RELEASED" : @"%@ HELD · TAP AGAIN TO RELEASE", [self titleOf:item]]);
+}
+
+- (void) keyDown:(UIButton*)b {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    if (self.onUsed) self.onUsed();
+    // Holding an item: press right away, and never open the picker mid-drag
+    _sent = self.itemHeld && self.itemHeld();
+    if (_sent) [self press:b.tag];
+    else [self performSelector:@selector(keyHeld:) withObject:b afterDelay:0.6];
+    [self style:b.tag pressed:YES];
+}
+
+- (void) keyUp:(UIButton*)b {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(keyHeld:) object:b];
+    if (!_sent) {
+        [self press:b.tag];
+        // Say once that it can be changed
+        NSUserDefaults* d = [NSUserDefaults standardUserDefaults];
+        if (_held.count == 0 && ![d boolForKey:@"ExfilStashEditExplained"]) {
+            [d setBool:YES forKey:@"ExfilStashEditExplained"];
+            if (self.onToast) self.onToast(@"HOLD A BUTTON TO CHANGE, MOVE OR ADD KEYS");
+        }
+    }
+    [self style:b.tag pressed:NO];
+}
+
+- (void) keyCancelled:(UIButton*)b {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(keyHeld:) object:b];
+    [self style:b.tag pressed:NO];
+}
+
+- (void) keyHeld:(UIButton*)b {
+    if ((self.itemHeld && self.itemHeld()) || self.host.presentedViewController != nil) return;
+    _sent = YES;
+    [self style:b.tag pressed:NO];
+    [Utils exfilImpact:UIImpactFeedbackStyleHeavy];
+    [self pickKeyFor:b.tag offerEditing:YES];
+}
+
+- (void) releaseAll {
+    NSArray<NSDictionary*>* held = _held.allValues;
+    [_held removeAllObjects];
+    for (NSDictionary* binding in held) LiSendKeyboardEvent([binding[@"vk"] shortValue], KEY_ACTION_UP, 0);
+    if (held.count > 0) for (NSUInteger i = 0; i < _keys.count; i++) [self style:i pressed:NO];
+}
+
+#pragma mark Changing buttons
+
+- (NSInteger) indexOf:(NSString*)identifier {
+    for (NSUInteger i = 0; i < _items.count; i++) if ([_items[i][@"id"] isEqualToString:identifier]) return i;
+    return NSNotFound;
+}
+
+- (void) saveItems:(NSArray*)items {
+    [[NSUserDefaults standardUserDefaults] setObject:items forKey:kExfilStashButtonsKey];
+    [self reload];
+    [self select:[self indexOf:_selected] != NSNotFound || [self isExtra:_selected] ? _selected : nil];
+}
+
+- (void) set:(id)value for:(NSString*)field on:(NSString*)identifier {
+    NSInteger i = [self indexOf:identifier];
+    if (i == NSNotFound) return;
+    NSMutableArray* items = [_items mutableCopy];
+    NSMutableDictionary* item = [items[i] mutableCopy];
+    item[field] = value;
+    items[i] = item;
+    [self saveItems:items];
+}
+
+- (void) pickKeyFor:(NSInteger)i offerEditing:(BOOL)offer {
+    if (self.host == nil || i >= (NSInteger)_items.count) return;
+    NSString* identifier = _items[i][@"id"];
+    __weak typeof(self) weakSelf = self;
+    UIAlertAction* edit = !offer ? nil : [UIAlertAction actionWithTitle:@"Move, resize or add buttons…" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        if (weakSelf.onEdit) weakSelf.onEdit();
+    }];
+    ExfilPresentBindSheet(self.host, self, _keys[i].frame, @"STASH BUTTON",
+        @"Pick what this button presses. CTRL, SHIFT or ALT on its own stays held until you tap the button again.", NO, edit, ^(NSDictionary* binding) {
+        [weakSelf set:binding for:@"binding" on:identifier];
+        if (weakSelf.onToast) weakSelf.onToast([NSString stringWithFormat:@"STASH BUTTON → %@", ExfilBindingLabel(binding)]);
+    }, self.onToast);
+}
+
+- (void) addTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    NSString* identifier = NSUUID.UUID.UUIDString;
+    _selected = identifier;
+    [self saveItems:[_items arrayByAddingObject:@{ @"id": identifier }]];
+    [self layoutIfNeeded];
+    [self pickKeyFor:_items.count - 1 offerEditing:NO];
+}
+
+- (void) keyTapped {
+    NSInteger i = [self indexOf:_selected];
+    if (i != NSNotFound) [self pickKeyFor:i offerEditing:NO];
+}
+
+- (void) nameTapped {
+    NSInteger i = [self indexOf:_selected];
+    if (i == NSNotFound || self.host == nil) return;
+    NSString* identifier = _selected;
+    NSString* current = _items[i][@"label"];
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"BUTTON NAME"
+                                                                   message:@"Up to 8 letters. Leave it empty to show the key."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
+        field.text = current;
+        field.placeholder = @"e.g. ROTATE";
+        field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    __weak typeof(self) weakSelf = self;
+    __weak UIAlertController* weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        NSString* name = [[weakAlert.textFields.firstObject.text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] uppercaseString];
+        if (name.length > 8) name = [name substringToIndex:8];
+        [weakSelf set:name for:@"label" on:identifier];
+    }]];
+    ExfilPresent(self.host, alert, 0);
+}
+
+- (void) deleteTapped {
+    NSInteger i = [self indexOf:_selected];
+    if (i == NSNotFound) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [self savePlace:nil for:_selected];
+    NSMutableArray* items = [_items mutableCopy];
+    [items removeObjectAtIndex:i];
+    [self saveItems:items];
+}
+
+/// Everything back where it started, at its usual size. Your buttons and their keys stay.
+- (void) resetTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kExfilStashLayoutKey];
+    [self select:nil];
+    if (self.onPlaced) self.onPlaced();
+}
+
+#pragma mark Moving and resizing
+
+- (BOOL) isExtra:(NSString*)identifier {
+    return [identifier isEqualToString:kExfilStashStrip] || [identifier isEqualToString:kExfilStashTab];
+}
+
+- (UIView*) viewOf:(NSString*)identifier {
+    if (identifier == nil) return nil;
+    if ([identifier isEqualToString:kExfilStashStrip]) return self.strip.hidden ? nil : self.strip;
+    if ([identifier isEqualToString:kExfilStashTab]) return self.tab;
+    NSInteger i = [self indexOf:identifier];
+    return i == NSNotFound ? nil : _keys[i];
+}
+
+- (CGRect) frameOf:(NSString*)identifier {
+    UIView* view = [self viewOf:identifier];
+    return view == nil ? CGRectNull : [self convertRect:view.bounds fromView:view];
+}
+
+- (void) savePlace:(NSDictionary*)place for:(NSString*)identifier {
+    NSUserDefaults* d = [NSUserDefaults standardUserDefaults];
+    NSMutableDictionary* all = [([d dictionaryForKey:kExfilStashLayoutKey] ?: @{}) mutableCopy];
+    if (place != nil) all[identifier] = place; else [all removeObjectForKey:identifier];
+    [d setObject:all forKey:kExfilStashLayoutKey];
+}
+
+- (CGFloat) scaleOf:(NSString*)identifier {
+    NSDictionary* place = ExfilStashPlace(identifier);
+    return place ? [place[@"s"] doubleValue] : 1;
+}
+
+- (void) place:(NSString*)identifier at:(CGPoint)center scale:(CGFloat)scale {
+    CGSize screen = self.bounds.size;
+    if (screen.width <= 0 || screen.height <= 0) return;
+    [self savePlace:@{ @"x": @(center.x / screen.width), @"y": @(center.y / screen.height), @"s": @(scale) } for:identifier];
+    if ([self isExtra:identifier] && self.onPlaced) self.onPlaced();
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+}
+
+- (void) select:(NSString*)identifier {
+    _selected = identifier;
+    BOOL mine = identifier != nil && ![self isExtra:identifier];
+    _keyButton.hidden = _nameButton.hidden = _deleteButton.hidden = !mine;
+    _size.enabled = identifier != nil;
+    _size.value = identifier != nil ? [self scaleOf:identifier] : 1;
+    NSString* name = [identifier isEqualToString:kExfilStashStrip] ? @"SCROLL" : [identifier isEqualToString:kExfilStashTab] ? @"TAB"
+        : mine ? [self titleOf:_items[[self indexOf:identifier]]] : nil;
+    _hint.text = name ? [name stringByAppendingString:@" · SIZE"] : @"DRAG TO MOVE · TAP ONE TO CHANGE IT";
+    [self setNeedsLayout];
+}
+
+- (void) sizeChanged:(UISlider*)slider {
+    CGRect frame = [self frameOf:_selected];
+    if (CGRectIsNull(frame)) return;
+    [self place:_selected at:CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame)) scale:round(slider.value * 20) / 20];
+}
+
+- (void) touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (!_editing || _touch != nil) return;
+    UITouch* t = touches.anyObject;
+    CGPoint p = [t locationInView:self];
+    NSMutableArray<NSString*>* all = [NSMutableArray arrayWithObjects:kExfilStashStrip, kExfilStashTab, nil];
+    for (NSDictionary* item in _items) [all addObject:item[@"id"]];
+    NSString* best = nil;
+    CGFloat bestDistance = CGFLOAT_MAX;
+    for (NSString* identifier in all) {
+        CGRect frame = [self frameOf:identifier];
+        if (CGRectIsNull(frame) || !CGRectContainsPoint(CGRectInset(frame, -8, -8), p)) continue;
+        CGFloat d = hypot(p.x - CGRectGetMidX(frame), p.y - CGRectGetMidY(frame));
+        if (d < bestDistance) { best = identifier; bestDistance = d; }
+    }
+    [self select:best];
+    if (best == nil) return;
+    [Utils exfilSelectionTick];
+    CGRect frame = [self frameOf:best];
+    _touch = t;
+    _grab = CGPointMake(CGRectGetMidX(frame) - p.x, CGRectGetMidY(frame) - p.y);
+}
+
+- (void) touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (_touch == nil || ![touches containsObject:_touch]) return;
+    CGRect frame = [self frameOf:_selected];
+    if (CGRectIsNull(frame)) return;
+    CGPoint p = [_touch locationInView:self];
+    CGSize screen = self.bounds.size, box = frame.size;
+    CGPoint c = CGPointMake(MAX(box.width / 2, MIN(p.x + _grab.x, screen.width - box.width / 2)),
+                            MAX(box.height / 2, MIN(p.y + _grab.y, screen.height - box.height / 2)));
+    // A tap that only wobbles selects without moving
+    if (ExfilStashPlace(_selected) == nil && hypot(c.x - CGRectGetMidX(frame), c.y - CGRectGetMidY(frame)) < 4) return;
+    [self place:_selected at:c scale:[self scaleOf:_selected]];
+}
+
+- (void) touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { if ([touches containsObject:_touch]) _touch = nil; }
+- (void) touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { if ([touches containsObject:_touch]) _touch = nil; }
+
+#pragma mark The editor's bar
+
+- (UIButton*) barButton:(NSString*)title action:(SEL)action primary:(BOOL)primary {
+    UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    b.titleLabel.font = [Utils exfilFontOfSize:18];
+    [b setTitleColor:primary ? [Utils exfilInk] : [Utils exfilBone] forState:UIControlStateNormal];
+    b.backgroundColor = primary ? [Utils exfilKhaki] : [UIColor colorWithWhite:1 alpha:0.08];
+    b.layer.cornerRadius = [Utils exfilSmallCorner];
+    b.contentEdgeInsets = UIEdgeInsetsMake(6, 14, 6, 14);
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void) buildBar {
+    _bar = ExfilPanelView();
+    _bar.translatesAutoresizingMaskIntoConstraints = YES;
+    _hint = [[UILabel alloc] init];
+    _hint.font = [Utils exfilFontOfSize:17];
+    _hint.textColor = [Utils exfilKhaki];
+    _size = [[UISlider alloc] init];
+    _size.minimumValue = 0.6;
+    _size.maximumValue = 2;
+    _size.tintColor = [Utils exfilKhaki];
+    _size.accessibilityLabel = @"Size";
+    [_size addTarget:self action:@selector(sizeChanged:) forControlEvents:UIControlEventValueChanged];
+    [_size.widthAnchor constraintEqualToConstant:170].active = YES;
+    _keyButton = [self barButton:@"KEY" action:@selector(keyTapped) primary:NO];
+    _nameButton = [self barButton:@"NAME" action:@selector(nameTapped) primary:NO];
+    _deleteButton = [self barButton:@"DELETE" action:@selector(deleteTapped) primary:NO];
+    [_deleteButton setTitleColor:[UIColor colorWithRed:0.95 green:0.45 blue:0.4 alpha:1] forState:UIControlStateNormal];
+    UIStackView* top = [[UIStackView alloc] initWithArrangedSubviews:@[_hint, _size]];
+    top.spacing = 14;
+    top.alignment = UIStackViewAlignmentCenter;
+    UIStackView* bottom = [[UIStackView alloc] initWithArrangedSubviews:@[
+        _keyButton, _nameButton, _deleteButton,
+        [self barButton:@"+ ADD BUTTON" action:@selector(addTapped) primary:NO],
+        [self barButton:@"RESET" action:@selector(resetTapped) primary:NO],
+        [self barButton:@"DONE" action:@selector(doneTapped) primary:YES],
+    ]];
+    bottom.spacing = 10;
+    bottom.alignment = UIStackViewAlignmentCenter;
+    UIStackView* rows = [[UIStackView alloc] initWithArrangedSubviews:@[top, bottom]];
+    rows.axis = UILayoutConstraintAxisVertical;
+    rows.alignment = UIStackViewAlignmentCenter;
+    rows.spacing = 8;
+    rows.translatesAutoresizingMaskIntoConstraints = NO;
+    [_bar.contentView addSubview:rows];
+    [NSLayoutConstraint activateConstraints:@[
+        [rows.topAnchor constraintEqualToAnchor:_bar.contentView.topAnchor constant:8],
+        [rows.bottomAnchor constraintEqualToAnchor:_bar.contentView.bottomAnchor constant:-8],
+        [rows.leadingAnchor constraintEqualToAnchor:_bar.contentView.leadingAnchor constant:14],
+        [rows.trailingAnchor constraintEqualToAnchor:_bar.contentView.trailingAnchor constant:-14],
+    ]];
+    [self addSubview:_bar];
+}
+
+- (void) startEditing {
+    if (_editing) return;
+    [self releaseAll];
+    _editing = YES;
+    [self buildBar];
+    for (UIView* key in _keys) key.userInteractionEnabled = NO;
+    [self select:nil];
+}
+
+- (void) doneTapped {
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [self endEditing];
+}
+
+- (void) endEditing {
+    if (!_editing) return;
+    _editing = NO;
+    _touch = nil;
+    _selected = nil;
+    [_bar removeFromSuperview];
+    _bar = nil;
+    for (UIView* key in _keys) key.userInteractionEnabled = YES;
+    [self setNeedsLayout];
+    if (self.onEditDone) self.onEditDone();
+}
+
+@end
+
 #pragma mark - Exfil connecting screen
 
 // Shown while the phone and the PC set up the stream: a dark tactical
@@ -3173,15 +3700,13 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     BOOL _exfilPanelIsVolume;         // the same panel, showing the stream volume instead
     BOOL _exfilInventory;          // combat controls set aside while the inventory is open
     UIView *_exfilBackToCombat;     // the TAB button kept on screen while the inventory is open
-    UIView *_exfilStashKey;         // your own key beside the stash (R to rotate, unless changed)
-    UIButton *_exfilStashKeyButton;
-    UILabel *_exfilStashKeyLabel;
-    BOOL _exfilStashKeySent;        // this press has already been sent or opened the picker
+    ExfilStashPad *_exfilStash;     // your own buttons over the stash (R to rotate, unless changed)
     NSLayoutConstraint *_exfilStripCenterY;
     ExfilPortraitTray *_exfilTray;             // portrait buttons under the stream
     UILayoutGuide *_exfilStreamGuide;          // the part of the screen the stream picture gets
     NSLayoutConstraint *_exfilStreamGuideBottom;
     NSLayoutConstraint *_exfilDockOnStream;    // dock's bottom against the stream area
+    NSLayoutConstraint *_exfilDockSafeBottom;  // how low the dock may go
     NSLayoutConstraint *_exfilStripTrailing;
     NSLayoutConstraint *_exfilStripLeading;      // used instead when the strip is set to the left
     NSLayoutConstraint *_exfilStripHeight;
@@ -3463,6 +3988,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
         ExfilPointerFollowEnd();
 #if !TARGET_OS_TV
         [_exfilTray releaseAll];
+        [_exfilStash releaseAll];
 #endif
         [_controllerSupport cleanup];
         [UIApplication sharedApplication].idleTimerDisabled = NO;
@@ -3561,6 +4087,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     [_exfilExternalPad releaseAll];
     [[NSNotificationCenter defaultCenter] removeObserver:self name:ExfilExternalDisplayChangedNotification object:nil];
     [_exfilCombat releaseAll];
+    [_exfilStash releaseAll];
     [_exfilFadeTimer invalidate];
     _exfilFadeTimer = nil;
     [_exfilHudTimer invalidate];
@@ -3581,6 +4108,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     // Never leave a key or mouse button held while the app isn't in front
     [_exfilCombat releaseAll];
     [_exfilTray releaseAll];
+    [_exfilStash releaseAll];
     // The controller mapper keeps steering from the last stick values it saw, and an inactive app
     // gets no new controller events, so let go of everything now
     [[ExfilGamepad shared] releaseAll];
@@ -3756,6 +4284,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     // Never leave a key or button held while the picture is in a small window
     [_exfilCombat releaseAll];
     [_exfilTray releaseAll];
+    [_exfilStash releaseAll];
     [[ExfilGamepad shared] releaseAll];
 }
 
@@ -4608,7 +5137,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [row.leadingAnchor constraintEqualToAnchor:dock.contentView.leadingAnchor constant:6],
         [row.trailingAnchor constraintEqualToAnchor:dock.contentView.trailingAnchor constant:-6],
         [dock.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
-        [dock.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-10],
+        (_exfilDockSafeBottom = [dock.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-10]),
     ]];
     // Sit just above the portrait tray when it's showing
     NSLayoutConstraint* dockOnStream = [dock.bottomAnchor constraintEqualToAnchor:_exfilStreamGuide.bottomAnchor constant:-10];
@@ -4741,12 +5270,13 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [self exfilKeyboardWillHide:note];
         return;
     }
+    if (_exfilStash.editing) return;   // naming a button: the layout stays in view
     _exfilKeyboardUp = YES;
     [_exfilFadeTimer invalidate];
     [UIView animateWithDuration:0.2 animations:^{
         self->_exfilDock.alpha = 0;
         self->_exfilScrollStrip.alpha = 0;
-        self->_exfilStashKey.alpha = 0;
+        self->_exfilStash.alpha = 0;
     }];
 }
 
@@ -5335,31 +5865,31 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
     [self.view bringSubviewToFront:_exfilGrabber];
     [self.view bringSubviewToFront:_exfilToast];
     if (_exfilBackToCombat != nil) [self.view bringSubviewToFront:_exfilBackToCombat];
-    if (_exfilStashKey != nil) [self.view bringSubviewToFront:_exfilStashKey];
+    if (_exfilStash != nil) [self.view bringSubviewToFront:_exfilStash];
 }
 
 // Full strength while in use, then fade so they don't cover the game
 - (void) wakeExfilControls {
-    if (_exfilHidden || _exfilKeyboardUp) {
+    if (_exfilHidden || _exfilKeyboardUp || _exfilStash.editing) {
         return;
     }
     [UIView animateWithDuration:0.2 animations:^{
         self->_exfilDock.alpha = [Utils exfilDockOpacity];
         self->_exfilScrollStrip.alpha = 1.0;
-        self->_exfilStashKey.alpha = 1.0;
+        self->_exfilStash.alpha = 1.0;
     }];
     [_exfilFadeTimer invalidate];
     if (![Utils exfilAutoFadeControls]) {
         return;
     }
     _exfilFadeTimer = [NSTimer scheduledTimerWithTimeInterval:4.0 repeats:NO block:^(NSTimer* timer) {
-        if (self->_exfilHidden || self->_exfilKeyboardUp || self->_exfilScrollStrip.isTracking) {
+        if (self->_exfilHidden || self->_exfilKeyboardUp || self->_exfilScrollStrip.isTracking || self->_exfilStash.editing) {
             return;
         }
         [UIView animateWithDuration:0.6 animations:^{
             self->_exfilDock.alpha = 0.45 * [Utils exfilDockOpacity];
             self->_exfilScrollStrip.alpha = 0.45;
-            self->_exfilStashKey.alpha = 0.45;
+            self->_exfilStash.alpha = 0.45;
         }];
     }];
 }
@@ -5502,8 +6032,9 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
 - (void) viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     _linkView.contentRect = [self exfilStreamRect];
+    [self exfilPlaceTab];
     [self layoutExfilTray];
-    [self exfilSyncStashKey];
+    [self exfilSyncStash];
     [self layoutExfilDockOffVideo];
     [self layoutExfilHud];
     [self layoutExfilExternalPad];
@@ -5572,7 +6103,8 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
     [_exfilTray layoutIfNeeded];
     [self exfilRefitPicture];
     CGRect slot = shown ? [self.view convertRect:_exfilTray.scrollSlot fromView:_exfilTray] : CGRectZero;
-    if (_exfilStripTrailing != nil && !_exfilInventory) {
+    NSDictionary* place = CGRectIsEmpty(slot) ? ExfilStashPlace(kExfilStashStrip) : nil;
+    if (_exfilStripTrailing != nil) {
         CGFloat trailing = -10, height = ((NSNumber*)@[@150, @210, @290][[Utils exfilStripLength]]).doubleValue, centerY = -30;
         // Not taller than the room between the top and the control bar
         height = MIN(height, MAX(120, size.height - 150));
@@ -5582,6 +6114,18 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
             height = slot.size.height;
             centerY = CGRectGetMidY(slot) - (size.height - (h + safeBottom)) / 2;
             left = NO;   // upright it lives in the tray, beside the trackpad
+        } else if (place != nil) {
+            // Where you put it, at the size you gave it
+            height = MIN(MAX(120, height * [place[@"s"] doubleValue]), size.height - 16);
+            CGPoint c = ExfilStashCenter(place, size, CGSizeMake(40, height));
+            trailing = c.x + 20 - size.width;
+            centerY = c.y - (size.height - (shown ? h + safeBottom : 0)) / 2;
+            left = NO;
+        } else if (_exfilInventory && _exfilBackToCombat != nil) {
+            // The stash: moved down clear of TAB
+            CGFloat top = CGRectGetMaxY(_exfilBackToCombat.frame) + 14;
+            height = MIN(height, MAX(120, size.height - 8 - top));
+            centerY = MAX(-30, top + height / 2 - size.height / 2);
         }
         if (_exfilStripLeading != nil && _exfilStripLeading.active != left) {
             _exfilStripTrailing.active = !left;
@@ -5687,7 +6231,9 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
 
 /// Keep the control bar off the picture when there's room: a 16:9 stream in a
 /// taller area leaves an empty band under the picture, so the bar goes there.
-/// Without room it sits at the bottom of the picture, as before.
+/// The band is only a little taller than the bar on the unfolded Duo, so there the
+/// bar may go into the home indicator's space, which is hidden while you play.
+/// Without a band it sits at the bottom of the picture, as before.
 - (void) layoutExfilDockOffVideo {
     if (_exfilDockOnStream == nil || self.streamConfig.width <= 0 || self.streamConfig.height <= 0) return;
     CGRect area = _exfilStreamGuide.layoutFrame;
@@ -5696,7 +6242,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
     CGFloat band = (area.size.height - videoH) / 2;   // the picture is centred
     CGFloat dockH = _exfilDock.bounds.size.height;
     if (dockH <= 0) dockH = [_exfilDock systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].height;
-    CGFloat dockGap = -10, grabberGap = -6, grabberX = 0;
+    CGFloat dockGap = -10, grabberGap = -6, grabberX = 0, safeGap = -10;
     if ([self exfilTrayShownForSize:self.view.bounds.size]) {
         // Upright, the show button sits at the left of the tray's top bar,
         // clear of the picture and of the bar's drag handle
@@ -5708,10 +6254,17 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         dockGap = kExfilTrayHandle + dockH;
     } else if (grabberX != 0) {
         // (tray showing, control bar hidden: nothing to place)
-    } else if (dockH > 0 && band >= dockH + 4) {
-        dockGap = -MAX(2, (band - dockH) / 2);
+    } else if (dockH > 0 && band >= dockH / 2) {
+        // As drawn: the bar's size setting scales it up from its bottom edge
+        CGFloat drawnH = dockH * [self exfilDockRestTransform].a;
+        CGFloat safeBottom = self.view.safeAreaInsets.bottom;
+        // Clear of the home indicator if that also clears the picture, else as low as it takes
+        CGFloat gap = MAX(4, MIN(safeBottom + 4, band - drawnH - 8));
+        dockGap = -gap;
+        safeGap = safeBottom - gap;
         grabberGap = -MAX(2, (band - 24) / 2);
     }
+    if (_exfilDockSafeBottom.constant != safeGap) _exfilDockSafeBottom.constant = safeGap;
     if (_exfilDockOnStream.constant != dockGap) _exfilDockOnStream.constant = dockGap;
     if (_exfilGrabberOnStream.constant != grabberGap) _exfilGrabberOnStream.constant = grabberGap;
 }
@@ -5735,7 +6288,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
 
 - (void) setExfilInventory:(BOOL)open sendTab:(BOOL)sendTab {
     if (open == _exfilInventory || _exfilCombat == nil) {
-        if (!open) { [_exfilBackToCombat removeFromSuperview]; _exfilBackToCombat = nil; _exfilInventory = NO; _exfilStripCenterY.constant = -30; [self exfilSyncStashKey]; }
+        if (!open) { [_exfilBackToCombat removeFromSuperview]; _exfilBackToCombat = nil; _exfilInventory = NO; _exfilStripCenterY.constant = -30; [self exfilSyncStash]; }
         return;
     }
     _exfilInventory = open;
@@ -5760,9 +6313,12 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         UIView* fill = [[UIView alloc] initWithFrame:tab.bounds];
         fill.backgroundColor = [Utils exfilKhaki];
         fill.userInteractionEnabled = NO;
+        fill.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [tab.contentView addSubview:fill];
         UIButton* back = [UIButton buttonWithType:UIButtonTypeCustom];
         back.frame = tab.bounds;
+        back.tag = 1;
+        back.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [back setTitle:@"TAB" forState:UIControlStateNormal];
         back.titleLabel.font = [Utils exfilFontOfSize:19];
         [back setTitleColor:[Utils exfilInk] forState:UIControlStateNormal];
@@ -5773,16 +6329,15 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         tab.alpha = 0;
         [UIView animateWithDuration:0.2 animations:^{ tab.alpha = 1; }];
         _exfilBackToCombat = tab;
-        _exfilLayoutButton.hidden = YES;
         _exfilLookButton.hidden = YES;
         if (!_exfilPanelIsVolume) [self exfilCloseLookPanel];
 
-        // Scroll strip for the stash, always shown here, moved down clear of TAB
-        CGFloat stripTop = CGRectGetMaxY(tabFrame) + 14;
-        _exfilStripCenterY.constant = MAX(-30, stripTop + 105 - self.view.bounds.size.height / 2);
+        // Scroll strip for the stash, always shown here
+        [self exfilPlaceTab];
         _exfilScrollStrip.hidden = NO;
         _exfilScrollStrip.transform = CGAffineTransformIdentity;
         _exfilScrollStrip.alpha = 1;
+        [self layoutExfilTray];
         [self.view layoutIfNeeded];
     } else {
         _exfilCombat.hidden = NO;
@@ -5795,131 +6350,127 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         _exfilBackToCombat = nil;
         [UIView animateWithDuration:0.2 animations:^{ pill.alpha = 0; } completion:^(BOOL f) { [pill removeFromSuperview]; }];
     }
-    [self exfilSyncStashKey];
+    [self exfilSyncStash];
     [self exfilUpdateZoom];
 }
 
-// One key of your choice for the stash, on the side away from the scroll strip:
-// R unless changed, to rotate an item while another finger holds it. Hold the
-// button to change what it presses. It shows wherever the strip floats over the
-// picture (the app can't tell which game screen is up), so also with the combat
-// controls off. Upright, the tray has your own buttons instead.
-- (BOOL) exfilStashKeyWanted {
+// Your own buttons for the stash: one to start with, on the side away from the
+// scroll strip, pressing R to rotate an item while another finger holds it.
+// Hold a button to change what it presses, or to move, resize and add buttons.
+// They show wherever the strip floats over the picture (the app can't tell which
+// game screen is up), so also with the combat controls off. Upright, the tray
+// has your own buttons instead.
+- (BOOL) exfilStashWanted {
     if (_exfilScrollStrip == nil || _exfilOnExternal || [self exfilTrayShownForSize:self.view.bounds.size]) return NO;
     return _exfilCombat != nil ? _exfilInventory : !_exfilHidden;
 }
 
-static const CGFloat kExfilStashKeySize = 64;
-
-- (void) exfilSyncStashKey {
-    if (![self exfilStashKeyWanted]) {
-        [self exfilRemoveStashKey];
+- (void) exfilSyncStash {
+    if (![self exfilStashWanted]) {
+        [self exfilRemoveStash];
         return;
     }
-    if (_exfilStashKey == nil) [self exfilAddStashKey];
-    CGFloat size = kExfilStashKeySize;
+    if (_exfilStash == nil) [self exfilAddStash];
+    _exfilStash.tab = _exfilBackToCombat;
+    if (!CGRectEqualToRect(_exfilStash.frame, self.view.bounds)) _exfilStash.frame = self.view.bounds;
+    CGFloat size = kExfilStashButtonSize;
     CGRect bounds = self.view.bounds;
     UIEdgeInsets safe = self.view.safeAreaInsets;
-    CGFloat x = _exfilStripLeading.active ? bounds.size.width - MAX(16, safe.right + 6) - size : MAX(16, safe.left + 6);
+    CGFloat x = [Utils exfilStripSide] == 1 ? bounds.size.width - MAX(16, safe.right + 6) - size : MAX(16, safe.left + 6);
     CGRect frame = CGRectMake(x, round(bounds.size.height / 2 - size / 2), size, size);
     CGRect tab = _exfilBackToCombat != nil ? _exfilBackToCombat.frame : CGRectNull;
     if (!CGRectIsNull(tab) && CGRectIntersectsRect(CGRectInset(tab, -12, -12), frame)) {
         frame.origin.y = CGRectGetMaxY(tab) + 14;
         if (CGRectGetMaxY(frame) > bounds.size.height - safe.bottom - 8) frame.origin.y = CGRectGetMinY(tab) - 14 - size;
     }
-    CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
-    if (!CGPointEqualToPoint(_exfilStashKey.center, center)) _exfilStashKey.center = center;
+    _exfilStash.home = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+    [self exfilUpdateLayoutButton];
 }
 
-- (void) exfilAddStashKey {
-    CGFloat size = kExfilStashKeySize;
-    UIVisualEffectView* glass = ExfilGlassView(size / 2);
-    glass.translatesAutoresizingMaskIntoConstraints = YES;
-    glass.frame = CGRectMake(0, 0, size, size);
-    UIButton* b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = glass.bounds;
-    b.accessibilityHint = @"Hold to change its key";
-    [b addTarget:self action:@selector(exfilStashKeyDown) forControlEvents:UIControlEventTouchDown];
-    [b addTarget:self action:@selector(exfilStashKeyUp) forControlEvents:UIControlEventTouchUpInside];
-    [b addTarget:self action:@selector(exfilStashKeyCancelled) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
-    [glass.contentView addSubview:b];
-    UILabel* label = [[UILabel alloc] initWithFrame:CGRectMake(7, 0, size - 14, size)];
-    label.textAlignment = NSTextAlignmentCenter;
-    label.font = [Utils exfilFontOfSize:22];
-    label.textColor = [Utils exfilBone];
-    label.adjustsFontSizeToFitWidth = YES;
-    label.minimumScaleFactor = 0.45;
-    [glass.contentView addSubview:label];
-    [self.view addSubview:glass];
-    _exfilStashKey = glass;
-    _exfilStashKeyButton = b;
-    _exfilStashKeyLabel = label;
-    [self exfilUpdateStashKey];
-    glass.alpha = 0;
+- (void) exfilAddStash {
+    ExfilStashPad* pad = [[ExfilStashPad alloc] initWithFrame:self.view.bounds];
+    pad.host = self;
+    pad.strip = _exfilScrollStrip;
+    __weak typeof(self) weakSelf = self;
+    pad.itemHeld = ^BOOL { typeof(self) me = weakSelf; return me != nil && me->_streamView.exfilDragHeld; };
+    pad.onToast = ^(NSString* text) { [weakSelf showExfilToast:text]; };
+    pad.onUsed = ^{ [weakSelf wakeExfilControls]; };
+    pad.onEdit = ^{ [weakSelf exfilEditStash]; };
+    pad.onPlaced = ^{
+        typeof(self) me = weakSelf;
+        [me exfilPlaceTab];
+        [me layoutExfilTray];
+        [me.view layoutIfNeeded];
+    };
+    pad.onEditDone = ^{ [weakSelf exfilStashEditingEnded]; };
+    [self.view addSubview:pad];
+    _exfilStash = pad;
+    pad.alpha = 0;
     CGFloat alpha = _exfilKeyboardUp ? 0 : _exfilScrollStrip.alpha;
-    [UIView animateWithDuration:0.2 animations:^{ glass.alpha = alpha; }];
+    [UIView animateWithDuration:0.2 animations:^{ pad.alpha = alpha; }];
 }
 
-- (void) exfilRemoveStashKey {
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(exfilStashKeyHeld) object:nil];
-    UIView* old = _exfilStashKey;
-    _exfilStashKey = nil;
-    _exfilStashKeyButton = nil;
-    _exfilStashKeyLabel = nil;
+- (void) exfilRemoveStash {
+    ExfilStashPad* old = _exfilStash;
     if (old == nil) return;
+    [old endEditing];
+    [old releaseAll];
+    [NSObject cancelPreviousPerformRequestsWithTarget:old];
+    old.userInteractionEnabled = NO;
+    _exfilStash = nil;
+    [self exfilUpdateLayoutButton];
     [UIView animateWithDuration:0.2 animations:^{ old.alpha = 0; } completion:^(BOOL f) { [old removeFromSuperview]; }];
 }
 
-- (void) exfilUpdateStashKey {
-    NSString* key = ExfilBindingLabel(ExfilBinding(ExfilRoleStash));
-    _exfilStashKeyLabel.text = key;
-    _exfilStashKeyButton.accessibilityLabel = key;
+/// The dock's layout button arranges whichever buttons are on screen. A narrow
+/// screen has no room for it: there, holding a stash button leads to the editor.
+- (void) exfilUpdateLayoutButton {
+    BOOL combat = _exfilCombat != nil && !_exfilInventory;
+    BOOL hidden = !combat && (_exfilStash == nil || self.view.bounds.size.width < 560);
+    if (_exfilLayoutButton.hidden != hidden) _exfilLayoutButton.hidden = hidden;
+    _exfilLayoutButton.accessibilityLabel = combat ? @"Edit combat layout" : @"Edit stash buttons";
 }
 
-- (void) exfilStashKeyPressed:(BOOL)pressed {
-    [UIView animateWithDuration:0.08 animations:^{
-        self->_exfilStashKey.transform = pressed ? CGAffineTransformMakeScale(0.93, 0.93) : CGAffineTransformIdentity;
-        self->_exfilStashKeyLabel.textColor = pressed ? [Utils exfilKhaki] : [Utils exfilBone];
-    }];
+- (void) exfilEditStash {
+    if (_exfilStash == nil || _exfilStash.editing) return;
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [_exfilFadeTimer invalidate];
+    [self exfilCloseLookPanel];
+    [_exfilStash startEditing];
+    _exitSwipeRecognizer.enabled = NO;   // dragging a button in from the edge isn't leaving
+    [self.view bringSubviewToFront:_exfilStash];
+    [UIView animateWithDuration:0.2 animations:^{
+        self->_exfilDock.alpha = 0;
+        self->_exfilHud.alpha = 0;
+        self->_exfilStash.alpha = 1;
+        self->_exfilScrollStrip.alpha = 1;
+    } completion:^(BOOL f) { if (self->_exfilStash.editing) self->_exfilDock.hidden = YES; }];
 }
 
-- (void) exfilStashKeyDown {
-    [Utils exfilImpact:UIImpactFeedbackStyleLight];
-    [self exfilStashKeyPressed:YES];
+- (void) exfilStashEditingEnded {
+    _exfilDock.hidden = _exfilHidden;
+    _exitSwipeRecognizer.enabled = (_exfilCombat == nil || _exfilInventory);
+    [self exfilBringControlsToFront];
+    [UIView animateWithDuration:0.2 animations:^{ self->_exfilHud.alpha = [Utils exfilHudOpacity]; }];
     [self wakeExfilControls];
-    // Holding an item: press right away, and never open the picker mid-drag
-    _exfilStashKeySent = _streamView.exfilDragHeld;
-    if (_exfilStashKeySent) ExfilPerformBinding(ExfilBinding(ExfilRoleStash));
-    else [self performSelector:@selector(exfilStashKeyHeld) withObject:nil afterDelay:0.6];
+    [self showExfilToast:@"STASH LAYOUT SAVED"];
 }
 
-- (void) exfilStashKeyUp {
-    [self exfilStashKeyCancelled];
-    if (_exfilStashKeySent) return;
-    ExfilPerformBinding(ExfilBinding(ExfilRoleStash));
-    // Say once that it can be changed
-    NSUserDefaults* d = [NSUserDefaults standardUserDefaults];
-    if (![d boolForKey:@"ExfilStashKeyTapExplained"]) {
-        [d setBool:YES forKey:@"ExfilStashKeyTapExplained"];
-        [self showExfilToast:@"HOLD THIS BUTTON TO CHANGE ITS KEY"];
+/// The TAB button over the open stash: where the combat one is, unless you moved it
+- (void) exfilPlaceTab {
+    if (_exfilBackToCombat == nil || _exfilCombat == nil) return;
+    CGRect frame = [self.view convertRect:[_exfilCombat tabButtonFrame] fromView:_exfilCombat];
+    NSDictionary* place = ExfilStashPlace(kExfilStashTab);
+    if (place != nil) {
+        CGFloat d = frame.size.width * [place[@"s"] doubleValue];
+        CGPoint c = ExfilStashCenter(place, self.view.bounds.size, CGSizeMake(d, d));
+        frame = CGRectMake(c.x - d / 2, c.y - d / 2, d, d);
     }
-}
-
-- (void) exfilStashKeyCancelled {
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(exfilStashKeyHeld) object:nil];
-    [self exfilStashKeyPressed:NO];
-}
-
-- (void) exfilStashKeyHeld {
-    if (_exfilStashKey == nil || _streamView.exfilDragHeld || self.presentedViewController != nil) return;
-    _exfilStashKeySent = YES;
-    [self exfilStashKeyPressed:NO];
-    [Utils exfilImpact:UIImpactFeedbackStyleHeavy];
-    __weak typeof(self) weakSelf = self;
-    ExfilPresentBindPicker(self, _exfilStashKey, ExfilRoleStash, _exfilStashKey.bounds, ^(NSString* text) {
-        [weakSelf exfilUpdateStashKey];
-        [weakSelf showExfilToast:text];
-    });
+    if (CGRectEqualToRect(_exfilBackToCombat.frame, frame)) return;
+    _exfilBackToCombat.frame = frame;
+    _exfilBackToCombat.layer.cornerRadius = frame.size.width / 2;
+    UIButton* button = [((UIVisualEffectView*)_exfilBackToCombat).contentView viewWithTag:1];
+    button.titleLabel.font = [Utils exfilFontOfSize:19 * frame.size.width / 56];
 }
 
 - (void) exfilBackToCombatTapped {
@@ -5938,8 +6489,8 @@ static const CGFloat kExfilStashKeySize = 64;
     BOOL available = [self exfilCombatAvailable];
     _exfilCombatButton.hidden = !available;
     [self updateExfilScreensButton];
-    _exfilLayoutButton.hidden = (_exfilCombat == nil || _exfilInventory);
-    _exfilLookButton.hidden = _exfilLayoutButton.hidden;
+    [self exfilUpdateLayoutButton];
+    _exfilLookButton.hidden = (_exfilCombat == nil || _exfilInventory);
     if (_exfilLookButton.hidden && !_exfilPanelIsVolume) [self exfilCloseLookPanel];
     if (!available && _exfilCombat != nil) {
         [self setExfilCombat:NO];
@@ -6091,7 +6642,7 @@ static const CGFloat kExfilStashKeySize = 64;
 }
 
 - (void) exfilEditLayoutTapped {
-    if (_exfilCombat == nil) return;
+    if (_exfilCombat == nil || _exfilInventory) { [self exfilEditStash]; return; }
     [Utils exfilImpact:UIImpactFeedbackStyleMedium];
     [_exfilFadeTimer invalidate];
     [UIView animateWithDuration:0.2 animations:^{
@@ -6140,10 +6691,11 @@ static const CGFloat kExfilStashKeySize = 64;
         _exfilCombatButton.tintColor = [Utils exfilInk];
         [self showExfilToast:@"COMBAT CONTROLS ON"];
         [self updateExfilCombatAvailability];
-        [self exfilSyncStashKey];
+        [self exfilSyncStash];
         [self exfilUpdateZoom];
     }
     else if (!on && _exfilCombat != nil) {
+        [_exfilStash endEditing];
         [_exfilCombat setEditingLayout:NO];
         _exfilDock.hidden = _exfilHidden;
         _exfilHud.alpha = [Utils exfilHudOpacity];
@@ -6158,7 +6710,7 @@ static const CGFloat kExfilStashKeySize = 64;
         _exfilCombatButton.tintColor = [Utils exfilBone];
         [self showExfilToast:@"COMBAT CONTROLS OFF"];
         [self updateExfilCombatAvailability];
-        [self exfilSyncStashKey];
+        [self exfilSyncStash];
         [self exfilUpdateZoom];
     }
 }
@@ -6207,7 +6759,7 @@ static const CGFloat kExfilStashKeySize = 64;
     // Upright, the scroll strip lives in the tray, so it stays put
     BOOL keepStrip = [self exfilStripKeptWhenHidden];
     if (keepStrip) self->_exfilScrollStrip.alpha = 1;
-    [self exfilSyncStashKey];
+    [self exfilSyncStash];
     [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:0 animations:^{
         self->_exfilDock.alpha = 0;
         self->_exfilDock.transform = CGAffineTransformConcat([self exfilDockRestTransform], CGAffineTransformMakeTranslation(0, 40));
@@ -6515,6 +7067,7 @@ static const CGFloat kExfilStashKeySize = 64;
     _exfilSoundWarned = NO;
     _exfilSoundRecovered = NO;
     if (_exfilSoundBanner != nil) [self hideExfilSoundBanner];
+    [_exfilStash releaseAll];   // a locked key isn't held in the new session
 
     [_statsUpdateTimer invalidate];
     _statsUpdateTimer = nil;
