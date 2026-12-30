@@ -113,9 +113,9 @@ private struct PadBody: Shape {
 
 struct ControllerMapView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var family = PadFamily.connected
-    @State private var mode = 0
-    @State private var selected: String?
+    @SwiftUI.State private var family = PadFamily.connected
+    @SwiftUI.State private var mode = 0
+    @SwiftUI.State private var selected: String?
 
     private var controls: [PadControl] { PadControl.all(family) }
     private var map: [String: (action: String, key: String)] {

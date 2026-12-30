@@ -78,11 +78,11 @@ enum TailscaleProbe {
 
 struct SetupWalkthrough: View, ExfilGuideBlocks {
     @Environment(\.dismiss) private var dismiss
-    @State private var page = 0
-    @State private var manual = false   // setting up Apollo/Sunshine and Tailscale by hand, no Exfil PC
-    @State private var copied = false
-    @State private var sharing = false
-    @State private var tailscaleUp = TailscaleProbe.isConnected()
+    @SwiftUI.State private var page = 0
+    @SwiftUI.State private var manual = false   // setting up Apollo/Sunshine and Tailscale by hand, no Exfil PC
+    @SwiftUI.State private var copied = false
+    @SwiftUI.State private var sharing = false
+    @SwiftUI.State private var tailscaleUp = TailscaleProbe.isConnected()
     private let isPad = UIDevice.current.userInterfaceIdiom == .pad
     private var device: String { isPad ? "iPad" : "iPhone" }
     private var pages: [GuidePage] {
