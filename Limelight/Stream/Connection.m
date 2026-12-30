@@ -66,6 +66,7 @@ static int activeVideoFormat;
 static video_stats_t currentVideoStats;
 static video_stats_t lastVideoStats;
 static NSLock* videoStatsLock;
+static ExfilFrameWindow exfilFrames;   // under videoStatsLock
 
 static SDL_AudioDeviceID audioDevice;
 static SDL_AudioSpec exfilAudioWant;
@@ -92,7 +93,27 @@ int DrDecoderSetup(int videoFormat, int width, int height, int redrawRate, void*
     activeVideoFormat = videoFormat;
     memset(&currentVideoStats, 0, sizeof(currentVideoStats));
     memset(&lastVideoStats, 0, sizeof(lastVideoStats));
+    [videoStatsLock lock];
+    memset(&exfilFrames, 0, sizeof(exfilFrames));
+    [videoStatsLock unlock];
     return 0;
+}
+
+ExfilFrameWindow ExfilTakeFrameWindow(void)
+{
+    [videoStatsLock lock];
+    ExfilFrameWindow window = ExfilWindowTake(&exfilFrames);
+    [videoStatsLock unlock];
+    return window;
+}
+
+double ExfilSecondsSinceLastFrame(void)
+{
+    [videoStatsLock lock];
+    uint64_t last = exfilFrames.lastReceiveUs;
+    [videoStatsLock unlock];
+    uint64_t now = LiGetMicroseconds();
+    return last > 0 && now > last ? (now - last) / 1000000.0 : 0;
 }
 
 void DrStart(void)
@@ -219,6 +240,13 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
         return DR_NEED_IDR;
     }
     
+    if (decodeUnit->receiveTimeUs != 0) {
+        [videoStatsLock lock];
+        ExfilWindowAdd(&exfilFrames, decodeUnit->receiveTimeUs, decodeUnit->presentationTimeUs, decodeUnit->fullLength,
+                       lastFrameNumber ? decodeUnit->frameNumber - (lastFrameNumber + 1) : 0);
+        [videoStatsLock unlock];
+    }
+
     CFTimeInterval now = CACurrentMediaTime();
     if (!lastFrameNumber) {
         currentVideoStats.startTime = now;

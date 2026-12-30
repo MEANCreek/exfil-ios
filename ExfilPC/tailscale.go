@@ -44,6 +44,8 @@ type tsPeer struct {
 	HostName string `json:"HostName"`
 	DNSName  string `json:"DNSName"`
 	OS       string `json:"OS"`
+	// TailscaleIPs are the peer's own addresses, to tell which one is asking.
+	TailscaleIPs []string `json:"TailscaleIPs"`
 	// CurAddr is the ip:port of the direct path; empty while traffic goes through
 	// a relay.
 	CurAddr string `json:"CurAddr"`

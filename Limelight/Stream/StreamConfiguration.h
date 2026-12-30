@@ -9,6 +9,8 @@
 @interface StreamConfiguration : NSObject
 
 @property NSString* host;
+// Exfil: the PC's other addresses (home, Tailscale), for when the phone changes network mid-stream
+@property NSArray<NSString*>* exfilOtherHosts;
 @property unsigned short httpsPort;
 @property NSString* appVersion;
 @property NSString* gfeVersion;

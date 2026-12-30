@@ -226,6 +226,10 @@ func doSpeedTestRule(logf func(string, ...any)) error {
 //                                                {"id", "name"}}: another of the mixer's outputs
 //                                               that has sound while "from" is silent. The phone
 //                                               asks the person; nothing switches by itself
+//   GET /exfil/link                           → {"path": "home" | "direct" | "relay" | "peer-relay" |
+//                                                "unknown", "relay": "New York (nyc)", "wireless": bool}:
+//                                               how the asking phone reaches this PC, and whether
+//                                               the PC itself is on Wi-Fi, for its lag report
 //   POST /exfil/sound {"use": id}             → 204 after switching to what's on offer,
 //                                               409 when that isn't on offer (any more)
 // No auth: it sends random bytes and this PC's Tailscale and home addresses, which
@@ -269,6 +273,14 @@ func newSpeedTest() *speedTest {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(phoneSound())
+	})
+	st.mux.HandleFunc("GET /exfil/link", func(w http.ResponseWriter, r *http.Request) {
+		if fromWebPage(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(phoneLink(r.RemoteAddr))
 	})
 	st.mux.HandleFunc("POST /exfil/sound", func(w http.ResponseWriter, r *http.Request) {
 		if fromWebPage(w, r) {

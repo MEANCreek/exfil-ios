@@ -802,6 +802,8 @@ static BOOL ExfilIsHomeAddress(const struct sockaddr* sa) {
     if (sExfilAway) return [self exfilAwayMode];
     return 0;
 }
++ (BOOL) exfilAutoQuality { return [ExfilDefault(@"ExfilAutoQuality", @YES) boolValue]; }
++ (void) setExfilAutoQuality:(BOOL)on { [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"ExfilAutoQuality"]; }
 + (BOOL) exfilLightModeActive { return [self exfilLightMode] > 0; }
 + (int) exfilLightBitrateKbps {
     // Cellular gets lower caps than Wi-Fi away from home: a phone's uplink and the carrier's

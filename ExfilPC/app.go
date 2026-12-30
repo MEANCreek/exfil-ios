@@ -219,6 +219,7 @@ func (a *App) refreshSlow() {
 	a.gpus, a.gpuErr, a.firewall, a.firewallErr = gpus, gerr, fw, ferr
 	a.vdisplayPnP, a.sleepMin, a.sleepErr, a.regCount = vd, sm, serr, rc
 	a.latency = lat
+	pcWireless.Store(lat.adapterErr == nil && lat.adapter.Wireless)
 	a.slowAt = time.Now()
 	a.slowMu.Unlock()
 }

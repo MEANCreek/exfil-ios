@@ -1275,6 +1275,8 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils matchScreenEnabled] ? 1 : 0 action:@selector(exfilMatchScreenChanged:)],
         [self exfilHeading:@"SHARPNESS"],
         [self exfilSegments:@[@"720p", @"1080p", @"Native"] selected:[Utils exfilResolutionChoice] action:@selector(exfilResolutionChoiceChanged:)],
+        [self exfilHeading:@"LOWER QUALITY WHEN THE CONNECTION FALLS BEHIND"],
+        [self exfilSegments:@[@"Ask me", @"Automatic"] selected:[Utils exfilAutoQuality] ? 1 : 0 action:@selector(exfilAutoQualityChanged:)],
         [self exfilHeading:@"ON CELLULAR"],
         [self exfilSegments:@[@"Full", @"Balanced", @"Light"] selected:[Utils exfilCellularMode] action:@selector(exfilCellularChanged:)],
         [self exfilHeading:@"AWAY FROM HOME (OTHER WI-FI)"],
@@ -1583,6 +1585,7 @@ BOOL isCustomResolution(CGSize res) {
 - (void) exfilAccelerationChanged:(UISegmentedControl*)c { [Utils setExfilPointerAcceleration:c.selectedSegmentIndex == 1]; }
 - (void) exfilScrollSpeedChanged:(UISegmentedControl*)c { [Utils setExfilScrollSpeedIndex:c.selectedSegmentIndex]; }
 - (void) exfilMonitorChanged:(UISegmentedControl*)c { [Utils setExfilConnectionMonitor:c.selectedSegmentIndex]; }
+- (void) exfilAutoQualityChanged:(UISegmentedControl*)c { [Utils setExfilAutoQuality:c.selectedSegmentIndex == 1]; }
 - (void) exfilCellularChanged:(UISegmentedControl*)c { [Utils setExfilCellularMode:c.selectedSegmentIndex]; }
 - (void) exfilAwayChanged:(UISegmentedControl*)c { [Utils setExfilAwayMode:c.selectedSegmentIndex]; }
 - (void) exfilShapeChanged:(UISegmentedControl*)c {

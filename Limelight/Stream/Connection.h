@@ -8,6 +8,7 @@
 
 #import "VideoDecoderRenderer.h"
 #import "StreamConfiguration.h"
+#include "ExfilLink.h"
 
 #define CONN_TEST_SERVER "ios.conntest.moonlight-stream.org"
 
@@ -36,6 +37,11 @@ typedef struct {
 -(NSString*) getActiveCodecName;
 
 @end
+
+// Exfil: the frames that arrived since the last call, for judging the connection
+ExfilFrameWindow ExfilTakeFrameWindow(void);
+// Seconds since the last video frame arrived in this stream, 0 before the first
+double ExfilSecondsSinceLastFrame(void);
 
 // Exfil: sound health, for spotting a PC that isn't sending any
 double ExfilAudioSecondsSinceLastPacket(void);

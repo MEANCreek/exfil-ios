@@ -1034,6 +1034,12 @@ static NSMutableSet* hostList;
         _streamConfig.host = home;
         app.host.activeAddress = home;
     }
+    // The PC's other addresses, in case the phone leaves this network mid-stream
+    NSMutableArray<NSString*>* others = [NSMutableArray array];
+    for (NSString* a in @[app.host.localAddress ?: @"", app.host.address ?: @"", app.host.externalAddress ?: @"", app.host.ipv6Address ?: @""]) {
+        if (a.length > 0 && ![a isEqualToString:_streamConfig.host] && ![others containsObject:a]) [others addObject:a];
+    }
+    _streamConfig.exfilOtherHosts = others;
     [Utils exfilSetStreamAddress:_streamConfig.host];   // home or away, before sizing the stream
 #endif
     _streamConfig.httpsPort = app.host.httpsPort;

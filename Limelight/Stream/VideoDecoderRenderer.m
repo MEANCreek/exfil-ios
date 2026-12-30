@@ -9,6 +9,7 @@
 #import "VideoDecoderRenderer.h"
 #import "StreamView.h"
 #include <pthread.h>
+#include "ExfilLink.h"
 
 #include <libavcodec/avcodec.h>
 #include <libavcodec/cbs.h>
@@ -50,6 +51,7 @@ NSNotificationName const ExfilDisplayLayerChangedNotification = @"ExfilDisplayLa
     dispatch_semaphore_t _videoThreadDone;
     volatile BOOL _videoThreadStop;
     volatile BOOL _reinitPending;
+    int _exfilHiddenFrames;   // late frames in a row decoded without being shown
 }
 
 - (void)reinitializeDisplayLayer
@@ -754,6 +756,11 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
     if (attachments != NULL && CFArrayGetCount(attachments) > 0) {
         CFMutableDictionaryRef dict = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
         CFDictionarySetValue(dict, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
+        // Exfil: after a network hiccup the late frames arrive all at once. Decode the old
+        // ones (later frames build on them) but jump straight to the newest picture
+        if (ExfilHideStaleFrame(LiGetPendingVideoFrames(), du->frameType == FRAME_TYPE_IDR, &_exfilHiddenFrames)) {
+            CFDictionarySetValue(dict, kCMSampleAttachmentKey_DoNotDisplay, kCFBooleanTrue);
+        }
     }
 
     // Enqueue the next frame (AVSampleBufferDisplayLayer accepts frames from any thread)

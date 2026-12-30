@@ -3200,6 +3200,13 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     BOOL _exfilTrayOnlyChange;                 // the pending resize check comes from the tray's bar alone
     NSString* _exfilRestartText;
     BOOL _exfilResumeOnRestart;
+    BOOL _exfilLastStartResumed;               // the current start only picks the stream back up: its retries must too
+    BOOL _exfilReconnecting;                   // looking for a way back to the PC
+    BOOL _exfilReconnectSure;                  // the stream has ended, so reconnect whatever the search finds
+    ExfilLink _exfilLink;                      // the connection, second by second
+    NSInteger _exfilLinkQuiet;                 // seconds left to not judge it (a speed test fills the link)
+    int _exfilFullKbps;                        // the bitrate before quality was lowered by itself, 0 if it wasn't
+    NSInteger _exfilStallTicks;
     UIButton* _exfilOutputButton;
     UIButton* _exfilClipboardButton;
     BOOL _exfilSpeedTestRunning;              // while the bar is being dragged, else 0
@@ -4105,6 +4112,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     NSInteger mode = sender.tag;
     [Utils exfilImpact:UIImpactFeedbackStyleMedium];
     [Utils setExfilSessionMode:mode];
+    _exfilFullKbps = 0;
     self.streamConfig.bitRate = MIN(self.streamConfig.bitRate, [Utils exfilLightBitrateKbps]);
     if ([Utils exfilSpeedCapKbps] > 0) self.streamConfig.bitRate = MIN(self.streamConfig.bitRate, [Utils exfilSpeedCapKbps]);
     self.streamConfig.frameRate = MIN(self.streamConfig.frameRate, 60);
@@ -4115,6 +4123,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         ? [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width]
         : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
     _exfilRestartText = mode == 2 ? @"Switching to a light stream..." : @"Switching to a balanced stream...";
+    _exfilResumeOnRestart = (int)size.width == self.streamConfig.width && (int)size.height == self.streamConfig.height;
     [self restartStreamWithSize:size];
 }
 
@@ -4306,10 +4315,14 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 /// Asks Exfil PC about its sound, or with a body, answers it. Completes on the main
 /// queue; status 0 means no answer.
 - (void) exfilPCSoundRequest:(NSDictionary*)body completion:(void (^)(NSInteger status, NSDictionary* reply))completion {
+    [self exfilPCRequest:@"sound" body:body completion:completion];
+}
+
+- (void) exfilPCRequest:(NSString*)what body:(NSDictionary*)body completion:(void (^)(NSInteger status, NSDictionary* reply))completion {
     NSString* host = self.streamConfig.host != nil ? [Utils addressPortStringToAddress:self.streamConfig.host] : nil;
     if (host == nil) return;
     if ([host containsString:@":"] && ![host hasPrefix:@"["]) host = [NSString stringWithFormat:@"[%@]", host];
-    NSURL* url = [NSURL URLWithString:[NSString stringWithFormat:@"http://%@:47920/exfil/sound", host]];
+    NSURL* url = [NSURL URLWithString:[NSString stringWithFormat:@"http://%@:47920/exfil/%@", host, what]];
     if (url == nil) return;
     static NSURLSession* session;
     static dispatch_once_t once;
@@ -4841,6 +4854,8 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         [parts addObject:[NSString stringWithFormat:@"%@×%@", stats[@"width"], stats[@"height"]]];
         if (stats[@"rttMs"] != nil) [parts addObject:[NSString stringWithFormat:@"network %.0f ms", rtt]];
         if (stats[@"jitterMs"] != nil) [parts addObject:[NSString stringWithFormat:@"jitter %@ ms", stats[@"jitterMs"]]];
+        const ExfilLinkSample* last = ExfilLinkBack(&_exfilLink, 0);
+        if (last != NULL && last->queueMs >= 20) [parts addObject:[NSString stringWithFormat:@"queued %.0f ms", last->queueMs]];
         if (stats[@"hostMs"] != nil) [parts addObject:[NSString stringWithFormat:@"PC %.1f ms", [stats[@"hostMs"] doubleValue]]];
         if (stats[@"receiveMs"] != nil) [parts addObject:[NSString stringWithFormat:@"receive %.1f ms", [stats[@"receiveMs"] doubleValue]]];
         if (stats[@"phoneMs"] != nil) [parts addObject:[NSString stringWithFormat:@"phone %.1f ms", [stats[@"phoneMs"] doubleValue]]];
@@ -4867,8 +4882,172 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     if (_exfilJitterySeconds >= 3) {
         Log(LOG_W, @"Unsteady link: rtt %u ms, variance %u ms", rtt, variance);
         _exfilJitterySeconds = 0;
-        [self exfilMaybeShowWeakBanner];
+        if (![self exfilLowersByItself]) [self exfilMaybeShowWeakBanner];
     }
+}
+
+/// Quality still has room to come down by itself, so there's no need to ask
+- (BOOL) exfilLowersByItself {
+    return [Utils exfilAutoQuality] && _exfilLink.steps < EXFIL_LINK_MAX_STEPS
+        && self.streamConfig.bitRate > EXFIL_LINK_FLOOR_KBPS * 4 / 3;
+}
+
+/// Once a second: reads how long frames are queueing on the way, lowers the bitrate if the
+/// connection has fallen behind, and gets a stream that went dead back quickly.
+- (void) exfilCheckLink {
+    ExfilFrameWindow window = ExfilTakeFrameWindow();
+    if (_restarting || _streamMan == nil || _exfilAwaitingPicture || _exfilPictureSince == 0 || _exfilReconnecting ||
+        _exfilPipActive || _exfilPipStarting || _exfilHoldTimer != nil ||
+        UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        _exfilStallTicks = 0;
+        return;
+    }
+    if (_exfilSpeedTestRunning) _exfilLinkQuiet = 5;
+    if (_exfilLinkQuiet > 0) {
+        _exfilLinkQuiet--;
+        return;
+    }
+    NSDictionary* stats = [_streamMan exfilConnectionStats];
+    uint32_t rtt = 0, variance = 0;
+    BOOL haveRtt = LiGetEstimatedRttInfo(&rtt, &variance);
+    ExfilLinkSample sample = ExfilLinkTick(&_exfilLink, window, haveRtt ? (float)rtt : -1.0f,
+                                           [stats[@"hostMs"] floatValue], [stats[@"phoneMs"] floatValue]);
+
+    // Nothing for 3 seconds. The PC always sends some frames, so either the signal is gone or
+    // the phone changed network and the old path is dead, which used to take 10 s to notice
+    _exfilStallTicks = sample.stalled ? _exfilStallTicks + 1 : 0;
+    if (_exfilStallTicks >= 3 && ExfilSecondsSinceLastFrame() >= 3) {
+        _exfilStallTicks = 0;
+        [self exfilReconnectIfDead];
+        return;
+    }
+
+    if (![Utils exfilAutoQuality]) return;
+    int lower = ExfilLinkLowerTo(&_exfilLink, self.streamConfig.bitRate);
+    if (lower == 0) return;
+    Log(LOG_W, @"Connection behind (queue %.0f ms, rtt %u ms, loss %.0f%%, %.0f kbps arriving): %d -> %d kbps",
+        sample.queueMs, rtt, sample.lossPct, sample.kbps, self.streamConfig.bitRate, lower);
+    ExfilLinkStepped(&_exfilLink);
+    if (_exfilFullKbps == 0) _exfilFullKbps = self.streamConfig.bitRate;
+    [self exfilRestartAtKbps:lower text:[NSString stringWithFormat:@"Slow connection, lowering to %d Mbps...", MAX(1, lower / 1000)]];
+}
+
+/// Apollo can't change a running stream's bitrate, so this picks the same session back up
+/// at the new one. The game and the PC's screen aren't touched.
+- (void) exfilRestartAtKbps:(int)kbps text:(NSString*)text {
+    if (_exfilWeakBanner != nil) [self hideExfilWeakBanner];
+    self.streamConfig.bitRate = kbps;
+    _exfilRestartText = text;
+    _exfilResumeOnRestart = YES;
+    [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
+}
+
+- (void) exfilRestoreQuality {
+    if (_exfilFullKbps == 0 || ![self exfilCanRestartNow]) return;
+    int kbps = _exfilFullKbps;
+    _exfilFullKbps = 0;
+    _exfilLink.steps = 0;
+    [Utils exfilImpact:UIImpactFeedbackStyleMedium];
+    [self exfilRestartAtKbps:kbps text:[NSString stringWithFormat:@"Back to %d Mbps...", kbps / 1000]];
+}
+
+/// At most 3 quiet reconnects in 2 minutes, then the stream ends with an explanation.
+- (BOOL) exfilTakeDropReconnect {
+    if (_exfilDropWindowStart == nil || [[NSDate date] timeIntervalSinceDate:_exfilDropWindowStart] > 120) {
+        _exfilDropWindowStart = [NSDate date];
+        _exfilDropReconnects = 0;
+    }
+    if (_exfilDropReconnects >= 3) return NO;
+    _exfilDropReconnects++;
+    return YES;
+}
+
+/// The first of the PC's addresses that answers, the current one first. Blocks: not on the main thread.
+static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
+    for (NSString* address in [@[current ?: @""] arrayByAddingObjectsFromArray:others ?: @[]]) {
+        if ([Utils exfilCanReach:address timeoutMs:1000]) return address;
+    }
+    return nil;
+}
+
+/// No frames are arriving. If the PC answers a new connection and frames still don't come,
+/// the old path is dead: reconnect. If the PC doesn't answer either, there's no signal, and
+/// waiting for it beats a reconnect that would fail.
+- (void) exfilReconnectIfDead {
+    if (_exfilReconnecting || _restarting) return;
+    _exfilReconnecting = YES;
+    _exfilReconnectSure = NO;
+    NSString* current = self.streamConfig.host;
+    NSArray* others = self.streamConfig.exfilOtherHosts;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString* found = ExfilFindPC(current, others);
+        // Signal coming back answers this too: give the stream a second to resume by itself
+        if (found != nil) [NSThread sleepForTimeInterval:1.0];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_exfilReconnecting = NO;
+            BOOL sure = self->_exfilReconnectSure;   // it ended while we looked
+            if (!sure && (found == nil || ExfilSecondsSinceLastFrame() < 3 || ![self exfilTakeDropReconnect])) return;
+            [self exfilResumeAt:found];
+        });
+    });
+}
+
+/// The stream has ended by itself: pick it back up, at whichever address answers now.
+- (void) exfilReconnectAfterDrop {
+    if (_restarting || self.navigationController == nil) return;
+    if (_exfilReconnecting) {
+        _exfilReconnectSure = YES;   // already looking: go ahead when that's done
+        return;
+    }
+    _exfilReconnecting = YES;
+    NSString* current = self.streamConfig.host;
+    NSArray* others = self.streamConfig.exfilOtherHosts;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString* found = ExfilFindPC(current, others);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_exfilReconnecting = NO;
+            [self exfilResumeAt:found];
+        });
+    });
+}
+
+- (void) exfilResumeAt:(NSString*)address {
+    if (_restarting || self.navigationController == nil) return;
+    if (address != nil && ![address isEqualToString:self.streamConfig.host]) {
+        Log(LOG_W, @"The PC answers at %@ now, not %@", address, self.streamConfig.host);
+        NSMutableArray* others = [NSMutableArray arrayWithArray:self.streamConfig.exfilOtherHosts ?: @[]];
+        [others removeObject:address];
+        if (self.streamConfig.host != nil) [others insertObject:self.streamConfig.host atIndex:0];
+        self.streamConfig.exfilOtherHosts = others;
+        self.streamConfig.host = address;
+        [Utils exfilSetStreamAddress:address];
+        // Another network: start within what it's allowed, as a new stream would. The size stays,
+        // so the PC's screen and the game are left alone
+        int cap = [Utils exfilLightBitrateKbps], tested = [Utils exfilSpeedCapKbps];
+        if (cap > 0) self.streamConfig.bitRate = MIN(self.streamConfig.bitRate, cap);
+        if (tested > 0) self.streamConfig.bitRate = MIN(self.streamConfig.bitRate, tested);
+        // What was normal on the old network says nothing about this one
+        memset(&_exfilLink, 0, sizeof(_exfilLink));
+        _exfilFullKbps = 0;
+    }
+    _exfilRestartText = @"Connection dropped, reconnecting...";
+    _exfilResumeOnRestart = YES;   // same game, same screen: just pick it back up
+    [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
+}
+
+/// A reconnect that failed to start. On a bad connection the first try often does, so try a
+/// few more times before ending the stream. NO when there are no tries left.
+- (BOOL) exfilRetryFailedResume {
+    __block BOOL retrying = NO;
+    void (^check)(void) = ^{
+        if (self->_restarting || !self->_exfilAwaitingPicture || !self->_exfilLastStartResumed ||
+            self->_exfilRestartRetries >= 4 || self.navigationController == nil) return;
+        self->_exfilRestartRetries++;
+        retrying = YES;
+    };
+    if (NSThread.isMainThread) check(); else dispatch_sync(dispatch_get_main_queue(), check);
+    if (retrying) dispatch_async(dispatch_get_main_queue(), ^{ [self exfilReconnectAfterDrop]; });
+    return retrying;
 }
 
 // Moved onto cellular mid-stream: the stream is still sized for the old network, so offer a
@@ -4884,6 +5063,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
 }
 
 - (void) updateExfilHud {
+    [self exfilCheckLink];
     [self exfilCheckLinkSteadiness];
     [self exfilCheckSound];
     [self exfilCheckPCSound];
@@ -4927,6 +5107,19 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     }];
     speed.subtitle = @"Checks this connection to your PC";
     if (_exfilSpeedTestRunning) speed.attributes = UIMenuElementAttributesDisabled;
+    UIAction* report = [UIAction actionWithTitle:@"Why is it lagging?" image:[UIImage systemImageNamed:@"stethoscope"] identifier:nil handler:^(UIAction* a) {
+        [weakSelf exfilShowLinkReport];
+    }];
+    report.subtitle = @"The last 2 minutes, and what to do";
+    NSMutableArray* fixes = [NSMutableArray arrayWithObjects:report, speed, nil];
+    if (_exfilFullKbps > self.streamConfig.bitRate) {
+        UIAction* restore = [UIAction actionWithTitle:[NSString stringWithFormat:@"Back to %d Mbps", _exfilFullKbps / 1000]
+                                                image:[UIImage systemImageNamed:@"arrow.up.circle"] identifier:nil handler:^(UIAction* a) {
+            [weakSelf exfilRestoreQuality];
+        }];
+        restore.subtitle = [NSString stringWithFormat:@"Lowered to %d Mbps for a slow connection", self.streamConfig.bitRate / 1000];
+        [fixes insertObject:restore atIndex:0];
+    }
     UIAction* off = [UIAction actionWithTitle:@"Hide monitor" image:[UIImage systemImageNamed:@"eye.slash"] identifier:nil handler:^(UIAction* a) {
         [Utils setExfilConnectionMonitor:0];
         [weakSelf updateExfilHud];
@@ -4937,9 +5130,91 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     reset.subtitle = @"Drag the monitor to move it";
     return @[
         [UIMenu menuWithTitle:@"MONITOR" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[compact, detailed]],
-        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[speed]],
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:fixes],
         [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[reset, off]],
     ];
+}
+
+#pragma mark Connection report
+
+/// What the last 2 minutes looked like, the likely cause, and what to do about it. Exfil PC
+/// adds whether Tailscale is relaying and whether the PC is on Wi-Fi.
+- (void) exfilShowLinkReport {
+    ExfilLinkReport r = ExfilLinkSummary(&_exfilLink);
+    if (r.seconds < 5) {
+        [self showExfilToast:@"JUST STARTED, TRY AGAIN IN A MOMENT"];
+        return;
+    }
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [self showExfilToast:@"CHECKING THE CONNECTION"];
+    __weak typeof(self) weakSelf = self;
+    [self exfilPCRequest:@"link" body:nil completion:^(NSInteger status, NSDictionary* reply) {
+        [weakSelf exfilPresentLinkReport:r pc:status == 200 ? reply : nil];
+    }];
+}
+
+- (void) exfilPresentLinkReport:(ExfilLinkReport)r pc:(NSDictionary*)pc {
+    if (self.navigationController == nil || self.presentedViewController != nil) return;
+    BOOL relayed = [pc[@"path"] isEqual:@"relay"];
+    BOOL pcWireless = [pc[@"wireless"] isEqual:@YES];
+    NSString* relay = [pc[@"relay"] isKindOfClass:[NSString class]] ? pc[@"relay"] : @"";
+    NSString* title = @"CONNECTION LOOKS GOOD";
+    NSString* advice = @"Nothing stood out in the last 2 minutes.";
+    switch (r.cause) {
+        case ExfilCauseNone: break;
+        case ExfilCauseStalls:
+            title = @"THE SIGNAL CUTS OUT";
+            advice = @"Nothing arrived for whole seconds. Move closer to the router or to better signal. A smaller stream won't fix this one.";
+            break;
+        case ExfilCauseFull:
+            title = @"MORE STREAM THAN THE LINK CARRIES";
+            advice = [Utils exfilAutoQuality]
+                ? @"Frames are queueing on the way. Quality lowers by itself when this lasts. A download on the same network can cause it too."
+                : @"Frames are queueing on the way. Run the speed test for a bitrate that fits, or turn on automatic quality in Settings → Connection.";
+            break;
+        case ExfilCauseLoss:
+            title = @"PACKETS ARE GETTING LOST";
+            advice = @"Usually weak or crowded Wi-Fi, or weak cellular signal. Use 5 GHz Wi-Fi and get closer to the router. In Exfil PC, the Mobile data profile sends extra repair data.";
+            break;
+        case ExfilCauseUpload:
+            title = @"SLOW FROM THE PHONE TO THE PC";
+            advice = @"The picture arrives on time but your presses are held up. Something on the phone's network may be uploading, such as a photo backup.";
+            break;
+        case ExfilCausePC:
+            title = @"THE PC IS SLOW TO SEND";
+            advice = @"The network is fine. The PC's graphics card is busy: cap the game's frame rate or lower its graphics settings.";
+            break;
+        case ExfilCausePhone:
+            title = @"THE PHONE IS FALLING BEHIND";
+            advice = @"The network is fine. Let the phone cool down, turn off Low Power Mode, or lower the resolution.";
+            break;
+        case ExfilCauseJitter:
+            title = @"SHORT LAG SPIKES";
+            advice = @"The connection keeps pausing for a moment. On Wi-Fi, use 5 GHz and turn off AirDrop. On cellular, it's the signal.";
+            break;
+        case ExfilCauseFar:
+            title = @"STEADY, BUT A LONG WAY";
+            advice = @"Every press takes this long to get to the PC and back. A smaller stream won't change it.";
+            break;
+    }
+    NSMutableArray<NSString*>* lines = [NSMutableArray arrayWithObject:advice];
+    if (relayed) {
+        // Whatever else is going on, this is the thing to fix
+        title = @"GOING THROUGH A TAILSCALE RELAY";
+        [lines insertObject:[NSString stringWithFormat:@"Tailscale couldn't connect straight to your PC, so the stream goes through its relay%@, which is slow. Turn on UPnP on the PC's router, or forward UDP port 41641 to the PC.",
+                             relay.length > 0 ? [@" in " stringByAppendingString:relay] : @""] atIndex:0];
+    }
+    if (pcWireless && r.cause != ExfilCauseNone && r.cause != ExfilCausePC && r.cause != ExfilCausePhone) {
+        [lines addObject:@"Your PC is on Wi-Fi. A cable from the PC to the router is the biggest single improvement."];
+    }
+    NSMutableArray<NSString*>* facts = [NSMutableArray array];
+    if (r.rttMs >= 0) [facts addObject:[NSString stringWithFormat:@"Round trip %.0f ms", r.rttMs]];
+    [facts addObject:[NSString stringWithFormat:@"Worst spike %.0f ms", r.worstSpikeMs]];
+    [facts addObject:[NSString stringWithFormat:@"Loss %.1f%%", r.lossPct]];
+    [facts addObject:[NSString stringWithFormat:@"%d of %d s backed up, %d s with nothing arriving", r.congestedSeconds, r.seconds, r.stalledSeconds]];
+    [facts addObject:[NSString stringWithFormat:@"Stream set to %d Mbps", self.streamConfig.bitRate / 1000]];
+    [lines addObject:[facts componentsJoinedByString:@"\n"]];
+    [self exfilPresentSpeedAlert:title message:[lines componentsJoinedByString:@"\n\n"]];
 }
 
 #pragma mark Speed test
@@ -5032,7 +5307,9 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     if (![self exfilCanRestartNow]) return;
     [Utils exfilImpact:UIImpactFeedbackStyleMedium];
     self.streamConfig.bitRate = MIN(self.streamConfig.bitRate, kbps);
+    _exfilFullKbps = 0;
     _exfilRestartText = [NSString stringWithFormat:@"Switching to %d Mbps...", kbps / 1000];
+    _exfilResumeOnRestart = YES;   // same size, so there's no need to end the session on the PC
     [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
 }
 
@@ -6270,8 +6547,10 @@ static const CGFloat kExfilStashKeySize = 64;
     [self.view bringSubviewToFront:_stageLabel];
     [self.view bringSubviewToFront:_spinner];
 
-    // Give the PC a moment to end the old session before resuming at the new size
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // Give the PC a moment to end the old session before resuming at the new size. Picking the
+    // same stream back up has no screen to rebuild, so it can start sooner
+    double wait = _exfilResumeOnRestart ? 0.5 : 1.5;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self startStreamAfterResize];
     });
 }
@@ -6312,6 +6591,9 @@ static const CGFloat kExfilStashKeySize = 64;
                                    connectionCallbacks:self];
     // Rebuild the PC's screen at the new size; a sound change just resumes
     _streamMan.freshSession = !_exfilResumeOnRestart;
+    _streamMan.exfilResumeOnly = _exfilResumeOnRestart;
+    _exfilLastStartResumed = _exfilResumeOnRestart;
+    ExfilLinkNewStream(&_exfilLink);
     _exfilResumeOnRestart = NO;
     NSOperationQueue* opQueue = [[NSOperationQueue alloc] init];
     [opQueue addOperation:_streamMan];
@@ -6330,9 +6612,11 @@ static const CGFloat kExfilStashKeySize = 64;
     // and sometimes drops the new session (error -1). Before any picture has
     // shown, try again quietly a couple of times instead of ending the stream.
     if (errorCode != ML_ERROR_GRACEFUL_TERMINATION) {
+        // Picking a stream back up must never quit what's running on the PC, retries included
+        if ([self exfilRetryFailedResume]) return;
         __block BOOL retrying = NO;
         void (^check)(void) = ^{
-            if (self->_exfilAwaitingPicture && self->_exfilRestartRetries < 2 && !self->_restarting) {
+            if (self->_exfilAwaitingPicture && !self->_exfilLastStartResumed && self->_exfilRestartRetries < 2 && !self->_restarting) {
                 self->_exfilRestartRetries++;
                 retrying = YES;
             }
@@ -6356,24 +6640,12 @@ static const CGFloat kExfilStashKeySize = 64;
         void (^check)(void) = ^{
             if (self->_exfilAwaitingPicture || self->_restarting || self.navigationController == nil ||
                 UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
-            if (self->_exfilDropWindowStart == nil || [[NSDate date] timeIntervalSinceDate:self->_exfilDropWindowStart] > 120) {
-                self->_exfilDropWindowStart = [NSDate date];
-                self->_exfilDropReconnects = 0;
-            }
-            if (self->_exfilDropReconnects < 3) {
-                self->_exfilDropReconnects++;
-                reconnect = YES;
-            }
+            reconnect = [self exfilTakeDropReconnect];
         };
         if (NSThread.isMainThread) check(); else dispatch_sync(dispatch_get_main_queue(), check);
         if (reconnect) {
             Log(LOG_W, @"Stream dropped (%d) while playing; reconnect %ld", errorCode, (long)_exfilDropReconnects);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (self->_restarting || self.navigationController == nil) return;
-                self->_exfilRestartText = @"Connection dropped, reconnecting...";
-                self->_exfilResumeOnRestart = YES;   // same game, same screen: just pick it back up
-                [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
-            });
+            dispatch_async(dispatch_get_main_queue(), ^{ [self exfilReconnectAfterDrop]; });
             return;
         }
     }
@@ -6485,6 +6757,9 @@ static const CGFloat kExfilStashKeySize = 64;
         // A leftover from the session we're replacing
         return;
     }
+#if !TARGET_OS_TV
+    if ([self exfilRetryFailedResume]) return;
+#endif
 
     unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portTestFlags);
 
@@ -6517,6 +6792,10 @@ static const CGFloat kExfilStashKeySize = 64;
 
 - (void) launchFailed:(NSString*)message {
     Log(LOG_I, @"Launch failed: %@", message);
+#if !TARGET_OS_TV
+    if ([message rangeOfString:@"Permission denied" options:NSCaseInsensitiveSearch].location == NSNotFound &&
+        [self exfilRetryFailedResume]) return;
+#endif
     // Apollo gives only the first device paired full control; others can only watch
     // until they're allowed more, and launching then fails with "Permission denied"
     if ([message rangeOfString:@"Permission denied" options:NSCaseInsensitiveSearch].location != NSNotFound) {
@@ -6568,7 +6847,7 @@ static const CGFloat kExfilStashKeySize = 64;
     Log(LOG_W, @"Connection status update: %d", status);
 #if !TARGET_OS_TV
     if (status == CONN_STATUS_POOR) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [self exfilMaybeShowWeakBanner]; });
+        dispatch_async(dispatch_get_main_queue(), ^{ if (![self exfilLowersByItself]) [self exfilMaybeShowWeakBanner]; });
     }
 #endif
 

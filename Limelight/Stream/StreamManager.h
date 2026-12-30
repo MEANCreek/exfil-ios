@@ -18,6 +18,9 @@
 // Exfil: quit the session running on the PC and launch a new one instead of
 // resuming it, so the PC's (virtual) screen is rebuilt at the new size.
 @property (nonatomic) BOOL freshSession;
+// Exfil: never quit what's running on the PC, whatever size it was opened at: this is
+// only picking the same stream back up, and quitting could close the game
+@property (nonatomic) BOOL exfilResumeOnly;
 
 - (NSString*) getStatsOverlayText;
 

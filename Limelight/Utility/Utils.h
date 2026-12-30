@@ -170,6 +170,8 @@ extern NSString* const ExfilSkinChangedNotification;
 // else the cellular choice on cellular, else the away choice away from home
 + (NSInteger) exfilLightMode;
 + (void) setExfilSessionMode:(NSInteger)mode;
++ (BOOL) exfilAutoQuality;                 // lower the bitrate by itself when the connection falls behind; default YES
++ (void) setExfilAutoQuality:(BOOL)on;
 + (BOOL) exfilLightModeActive;            // a lighter mode is in effect
 + (int) exfilLightBitrateKbps;            // cap for that mode (0 = no cap)
 + (int) exfilSpeedCapKbps;                // cap picked from a speed test for this kind of network (0 = none)

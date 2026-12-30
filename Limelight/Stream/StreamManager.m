@@ -86,7 +86,7 @@
     NSString* sizeKey = [NSString stringWithFormat:@"ExfilSessionSize-%@", _config.host ?: @""];
     NSString* wantSize = [NSString stringWithFormat:@"%dx%d", _config.width, _config.height];
     NSString* lastSize = [[NSUserDefaults standardUserDefaults] stringForKey:sizeKey];
-    if (lastSize != nil && ![lastSize isEqualToString:wantSize]) {
+    if (!self.exfilResumeOnly && lastSize != nil && ![lastSize isEqualToString:wantSize]) {
         self.freshSession = YES;
     }
     if (self.freshSession && [serverState hasSuffix:@"_SERVER_BUSY"]) {
