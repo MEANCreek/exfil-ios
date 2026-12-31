@@ -329,6 +329,9 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
     
     Log(LOG_D, @"Touch down");
+#if !TARGET_OS_TV
+    self.exfilTouchCount++;
+#endif
     
     // Notify of user interaction and start expiration timer
     [self startInteractionTimer];

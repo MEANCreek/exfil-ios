@@ -901,6 +901,17 @@ static NSInteger ExfilClampedInteger(NSString* key, NSInteger fallback, NSIntege
 + (void) setExfilDockSize:(NSInteger)v { ExfilSetInteger(@"ExfilDockSize", v); }
 + (NSInteger) exfilHudTextSize { return ExfilClampedInteger(@"ExfilHudTextSize", 1, 0, 2); }
 + (void) setExfilHudTextSize:(NSInteger)v { ExfilSetInteger(@"ExfilHudTextSize", v); }
++ (double) exfilStashOpacity { return ExfilClampedDouble(@"ExfilStashOpacity", 1.0, 0.15, 1.0); }
++ (void) setExfilStashOpacity:(double)v { ExfilSetDouble(@"ExfilStashOpacity", v); }
++ (BOOL) exfilStashOpacityChosen { return [[NSUserDefaults standardUserDefaults] objectForKey:@"ExfilStashOpacity"] != nil; }
++ (double) exfilStripOpacity { return ExfilClampedDouble(@"ExfilStripOpacity", 1.0, 0.15, 1.0); }
++ (void) setExfilStripOpacity:(double)v { ExfilSetDouble(@"ExfilStripOpacity", v); }
++ (BOOL) exfilStripOpacityChosen { return [[NSUserDefaults standardUserDefaults] objectForKey:@"ExfilStripOpacity"] != nil; }
++ (void) resetExfilStashOpacities {
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"ExfilStashOpacity"];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"ExfilStripOpacity"];
+    ExfilLookChanged();
+}
 + (double) exfilHudOpacity { return ExfilClampedDouble(@"ExfilHudOpacity", 1.0, 0.35, 1.0); }
 + (void) setExfilHudOpacity:(double)v { ExfilSetDouble(@"ExfilHudOpacity", v); }
 + (NSInteger) exfilHudCorner { return ExfilClampedInteger(@"ExfilHudCorner", 0, 0, 2); }
@@ -963,6 +974,7 @@ static BOOL sExfilTrackpadImageLoaded;
 + (void) resetExfilLook {
     for (NSString* key in @[@"ExfilCustomAccent", @"ExfilPadOpacity", @"ExfilPadScale", @"ExfilPadStyle",
                             @"ExfilDockOpacity", @"ExfilDockSize", @"ExfilHudTextSize", @"ExfilHudOpacity",
+                            @"ExfilStashOpacity", @"ExfilStripOpacity",
                             @"ExfilHudCorner", @"ExfilStripSide", @"ExfilStripLength", @"ExfilMacroStyle",
                             @"ExfilMacroTextSize", @"ExfilTrackpadDim", @"ExfilTrackpadLabels"]) {
         [[NSUserDefaults standardUserDefaults] removeObjectForKey:key];

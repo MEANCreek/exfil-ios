@@ -41,6 +41,10 @@
 @property (nonatomic, copy) void (^exfilOnDragHeld)(void);
 /// The fingers on the picture itself, not ones on the buttons or scroll strip
 - (NSSet<UITouch*>*) exfilFingers:(UIEvent*)event;
+/// How often the picture has been touched, and when the click being sent for a tap is
+/// over: a key held on a button is let go after it
+@property (nonatomic) NSUInteger exfilTouchCount;
+@property (nonatomic) CFTimeInterval exfilClickEnds;
 #endif
 
 #if !TARGET_OS_TV

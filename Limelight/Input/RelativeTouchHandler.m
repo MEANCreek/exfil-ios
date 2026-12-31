@@ -260,6 +260,9 @@ static const int REFERENCE_HEIGHT = 720;
         [self setDragHeld:NO];
         LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
     } else if (!touchMoved) {
+#if !TARGET_OS_TV
+        view.exfilClickEnds = CACurrentMediaTime() + 0.13;   // the 100 ms click below, and a little
+#endif
         if (peakTouchCount == 2) {
 #if !TARGET_OS_TV
             [Utils exfilImpact:UIImpactFeedbackStyleLight];

@@ -207,6 +207,13 @@ extern NSString* const ExfilSkinChangedNotification;
 + (void) setExfilHudTextSize:(NSInteger)size;
 + (double) exfilHudOpacity;          // connection monitor, 0.35 ... 1, default 1
 + (void) setExfilHudOpacity:(double)value;
++ (double) exfilStashOpacity;        // your buttons over the stash, 0.15 ... 1, default 1
++ (void) setExfilStashOpacity:(double)value;
++ (BOOL) exfilStashOpacityChosen;    // chosen: they stay at it. Not: they fade when idle
++ (double) exfilStripOpacity;        // scroll strip, likewise
++ (void) setExfilStripOpacity:(double)value;
++ (BOOL) exfilStripOpacityChosen;
++ (void) resetExfilStashOpacities;
 + (NSInteger) exfilHudCorner;        // where it starts: 0 top left, 1 top middle, 2 top right
 + (void) setExfilHudCorner:(NSInteger)corner;  // also forgets where it was dragged to
 + (NSInteger) exfilStripSide;        // scroll strip: 0 right, 1 left

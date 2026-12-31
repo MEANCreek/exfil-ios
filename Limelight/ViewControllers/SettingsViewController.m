@@ -1227,6 +1227,12 @@ BOOL isCustomResolution(CGSize res) {
         [self exfilSegments:@[@"Right", @"Left"] selected:[Utils exfilStripSide] action:@selector(exfilStripSideChanged:)],
         [self exfilHeading:@"SCROLL STRIP LENGTH (SIDEWAYS)"],
         [self exfilSegments:@[@"Short", @"Regular", @"Tall"] selected:[Utils exfilStripLength] action:@selector(exfilStripLengthChanged:)],
+        [self exfilValueSliderNamed:@"SCROLL STRIP OPACITY" min:0.15 max:1.0 value:[Utils exfilStripOpacity] step:0.05
+                             format:^NSString*(double v) { return [NSString stringWithFormat:@"%d%%", (int)round(v * 100)]; }
+                           onChange:^(double v) { [Utils setExfilStripOpacity:v]; }],
+        [self exfilValueSliderNamed:@"STASH BUTTONS OPACITY" min:0.15 max:1.0 value:[Utils exfilStashOpacity] step:0.05
+                             format:^NSString*(double v) { return [NSString stringWithFormat:@"%d%%", (int)round(v * 100)]; }
+                           onChange:^(double v) { [Utils setExfilStashOpacity:v]; }],
         [self exfilHeading:@"SCROLL STRIP SPEED"],
         [self exfilSegments:@[@"½×", @"1×", @"2×", @"3×"] selected:[Utils exfilScrollSpeedIndex] action:@selector(exfilScrollSpeedChanged:)],
         [self exfilSection:@"MOUSE & KEYBOARD"],
