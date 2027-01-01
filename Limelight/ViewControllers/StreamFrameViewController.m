@@ -129,7 +129,7 @@ static UIImageSymbolConfiguration* ExfilSymbolConfig(CGFloat size) {
 @implementation ExfilPaddedLabel
 - (CGSize) intrinsicContentSize {
     CGSize size = [super intrinsicContentSize];
-    return CGSizeMake(size.width + 44, size.height);
+    return CGSizeMake(size.width + 44, size.height + (self.numberOfLines == 1 ? 0 : 12));
 }
 @end
 
@@ -3505,22 +3505,48 @@ static const NSInteger kExfilLinkSteps = 6;
     NSInteger _step;
 }
 
-static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
+static UILabel* ExfilLinkLabel(UIColor* color) {
     UILabel* l = [[UILabel alloc] init];
-    l.font = font;
     l.textColor = color;
     l.textAlignment = NSTextAlignmentCenter;
-    l.adjustsFontSizeToFitWidth = YES;
-    l.minimumScaleFactor = 0.6;
+    l.numberOfLines = 0;
     l.userInteractionEnabled = NO;
-    l.tag = (NSInteger)(kern * 10);
     return l;
 }
 
 - (void) setText:(NSString*)text on:(UILabel*)label {
-    label.attributedText = [[NSAttributedString alloc] initWithString:(text ?: @"").uppercaseString attributes:@{
-        NSFontAttributeName: label.font, NSForegroundColorAttributeName: label.textColor,
-        NSKernAttributeName: @(label.tag / 10.0) }];
+    label.text = (text ?: @"").uppercaseString;
+    [self setNeedsLayout];   // sized to fit there
+}
+
+/// Shows all of a label's text within `width`: on one line, a little smaller if that's enough,
+/// else on two, shrinking only as far as it must. Never cuts it off. Returns the height it takes.
+- (CGFloat) fit:(UILabel*)label font:(UIFont*)font kern:(CGFloat)kern width:(CGFloat)width {
+    NSString* text = label.text ?: @"";
+    if (text.length == 0 || width <= 0) return 0;
+    NSMutableParagraphStyle* centered = [[NSMutableParagraphStyle alloc] init];
+    centered.alignment = NSTextAlignmentCenter;
+    NSDictionary* (^style)(CGFloat) = ^NSDictionary*(CGFloat k) {
+        return @{ NSFontAttributeName: [font fontWithSize:font.pointSize * k], NSKernAttributeName: @(kern * k),
+                  NSForegroundColorAttributeName: label.textColor, NSParagraphStyleAttributeName: centered };
+    };
+    CGFloat (^line)(NSString*, CGFloat) = ^CGFloat(NSString* t, CGFloat k) { return ceil([t sizeWithAttributes:style(k)].width); };
+    CGFloat k = 1;
+    while (k > 0.75 && line(text, k) > width) k -= 0.05;
+    if (line(text, k) > width) {
+        CGFloat (^longestWord)(CGFloat) = ^CGFloat(CGFloat at) {
+            CGFloat most = 0;
+            for (NSString* word in [text componentsSeparatedByString:@" "]) most = MAX(most, line(word, at));
+            return most;
+        };
+        for (k = 1; k > 0.4; k -= 0.05) {
+            CGFloat h = [text boundingRectWithSize:CGSizeMake(width, CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin
+                                        attributes:style(k) context:nil].size.height;
+            if (longestWord(k) <= width && h <= 2.2 * [text sizeWithAttributes:style(k)].height) break;
+        }
+    }
+    label.attributedText = [[NSAttributedString alloc] initWithString:text attributes:style(k)];
+    return ceil([label sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height);
 }
 
 - (instancetype) initWithFrame:(CGRect)frame {
@@ -3535,12 +3561,13 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
         _brackets.lineWidth = 1.5;
         [self.layer addSublayer:_brackets];
 
-        _eyebrow = ExfilLinkLabel([Utils exfilFontOfSize:12], [[Utils exfilKhaki] colorWithAlphaComponent:0.75], 5);
-        _title = ExfilLinkLabel([Utils exfilFontOfSize:30], [Utils exfilBone], 3);
-        _detail = ExfilLinkLabel([Utils exfilBodyFontOfSize:14], [[Utils exfilKhaki] colorWithAlphaComponent:0.85], 1.5);
-        _status = ExfilLinkLabel([Utils exfilFontOfSize:15], [Utils exfilBone], 2);
-        _timer = ExfilLinkLabel([UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold], [[Utils exfilKhaki] colorWithAlphaComponent:0.7], 1);
-        _tip = ExfilLinkLabel([Utils exfilBodyFontOfSize:12], [[Utils exfilKhaki] colorWithAlphaComponent:0.55], 1.5);
+        _eyebrow = ExfilLinkLabel([[Utils exfilKhaki] colorWithAlphaComponent:0.75]);
+        _title = ExfilLinkLabel([Utils exfilBone]);
+        _detail = ExfilLinkLabel([[Utils exfilKhaki] colorWithAlphaComponent:0.85]);
+        _status = ExfilLinkLabel([Utils exfilBone]);
+        _timer = ExfilLinkLabel([[Utils exfilKhaki] colorWithAlphaComponent:0.7]);
+        _timer.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
+        _tip = ExfilLinkLabel([[Utils exfilKhaki] colorWithAlphaComponent:0.55]);
         for (UILabel* l in @[_eyebrow, _title, _detail, _status, _timer, _tip]) [self addSubview:l];
 
         NSMutableArray* segs = [NSMutableArray array];
@@ -3663,20 +3690,27 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     _brackets.path = p.CGPath;
     _brackets.frame = b;
 
-    // Compact (folded, upright): no eyebrow or tip, a smaller title, tighter rows
-    _eyebrow.hidden = compact;
-    _tip.hidden = compact || frame.size.height < 360;
-    _title.font = [Utils exfilFontOfSize:compact ? 22 : 30];
-    _title.attributedText = _title.attributedText.string.length > 0 ? [[NSAttributedString alloc] initWithString:_title.attributedText.string attributes:@{
-        NSFontAttributeName: _title.font, NSForegroundColorAttributeName: _title.textColor, NSKernAttributeName: @(compact ? 2 : 3) }] : nil;
-    CGFloat eyebrowH = compact ? 0 : 22, titleH = compact ? 28 : 36, titleGap = 4;
-    CGFloat detailH = compact ? 18 : 20, detailGap = compact ? 14 : 22, barH = 10, barGap = compact ? 8 : 10, statusH = 20, timerH = 16;
-    CGFloat total = eyebrowH + titleH + titleGap + detailH + detailGap + barH + barGap + statusH + timerH;
-
+    // Compact (folded, upright): no eyebrow or tip, a smaller title, tighter rows.
+    // Rows are as tall as their text, so nothing is ever cut off.
     CGFloat w = MIN(360, frame.size.width - 24);
     CGFloat left = floor(CGRectGetMidX(frame) - w / 2);
+    CGFloat titleGap = 4, detailGap = compact ? 14 : 22, barH = 10, barGap = compact ? 8 : 10, statusGap = 3, timerH = 16;
+    CGFloat eyebrowH = 0, titleH = 0, detailH = 0, statusH = 0, total = 0;
+    BOOL eyebrow = !compact;
+    for (CGFloat size = compact ? 22 : 30; ; size -= 2) {
+        eyebrowH = eyebrow ? [self fit:_eyebrow font:[Utils exfilFontOfSize:12] kern:5 width:w] + 6 : 0;
+        titleH = [self fit:_title font:[Utils exfilFontOfSize:size] kern:size / 10 width:w];
+        detailH = [self fit:_detail font:[Utils exfilBodyFontOfSize:14] kern:1.5 width:w];
+        statusH = [self fit:_status font:[Utils exfilFontOfSize:15] kern:2 width:w];
+        total = eyebrowH + titleH + titleGap + detailH + detailGap + barH + barGap + statusH + statusGap + timerH;
+        if (total <= frame.size.height || size <= 14) break;
+        eyebrow = NO;   // short of room: this goes first, then the title shrinks
+    }
+    _eyebrow.hidden = !eyebrow;
+    CGFloat tipH = [self fit:_tip font:[Utils exfilBodyFontOfSize:12] kern:1.5 width:w];
     CGFloat y = floor(CGRectGetMidY(frame) - total / 2);
-    if (!compact) { _eyebrow.frame = CGRectMake(left, y, w, 16); }
+    _tip.hidden = compact || frame.size.height < 360 || y + total + 12 > y1 - 12 - tipH;
+    if (eyebrow) _eyebrow.frame = CGRectMake(left, y, w, eyebrowH - 6);
     y += eyebrowH;
     _title.frame = CGRectMake(left, y, w, titleH); y += titleH + titleGap;
     _detail.frame = CGRectMake(left, y, w, detailH); y += detailH + detailGap;
@@ -3687,10 +3721,10 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     }
     y += barH + barGap;
     // Status and timer centered under the bar, like everything else
-    _status.frame = CGRectMake(left, y, w, statusH); y += statusH;
+    _status.frame = CGRectMake(left, y, w, statusH); y += statusH + statusGap;
     _timer.frame = CGRectMake(left, y, w, timerH);
 
-    _tip.frame = CGRectMake(left, y1 - 30, w, 18);
+    _tip.frame = CGRectMake(left, y1 - 12 - tipH, w, tipH);
     if (_sweep.superview != nil && _sweep.layer.animationKeys.count == 0) [self startSweep];
 }
 
@@ -3745,6 +3779,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     // Exfil: restarting the stream to follow a screen size change
     BOOL _restarting;
     BOOL _exfilAwaitingPicture;    // a resize restart hasn't shown a picture yet
+    CFTimeInterval _exfilStartedAt; // when the current start began talking to the PC
     NSInteger _exfilRestartRetries; // quiet retries used for the current restart
     NSInteger _exfilDropReconnects; // reconnects after a mid-stream drop, in the current window
     NSDate* _exfilDropWindowStart;
@@ -3966,6 +4001,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
     NSOperationQueue* opQueue = [[NSOperationQueue alloc] init];
     [opQueue addOperation:_streamMan];
 #if !TARGET_OS_TV
+    _exfilStartedAt = CACurrentMediaTime();
     // A monitor plugged in or out mid-stream: move the picture (resizes the PC's display)
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(scheduleResizeCheck)
                                                  name:ExfilExternalDisplayChangedNotification object:nil];
@@ -4540,7 +4576,7 @@ static UILabel* ExfilLinkLabel(UIFont* font, UIColor* color, CGFloat kern) {
         : [Utils matchScreenEnabled] && window != nil
         ? [Utils streamSizeForBounds:[Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom] scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width]
         : CGSizeMake(self.streamConfig.width, self.streamConfig.height);
-    _exfilRestartText = mirror ? @"Switching to your PC's screen..." : @"Giving the phone its own screen...";
+    _exfilRestartText = mirror ? @"Switching to your PC's screen..." : @"Back to the phone's screen...";
     [self restartStreamWithSize:size];
 }
 
@@ -5278,6 +5314,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     _exfilToast.textColor = [Utils exfilBone];
     _exfilToast.backgroundColor = [Utils exfilSurfaceWithAlpha:0.88];
     _exfilToast.textAlignment = NSTextAlignmentCenter;
+    _exfilToast.numberOfLines = 0;   // wraps on a narrow screen
     _exfilToast.layer.cornerRadius = [Utils exfilCorner];
     _exfilToast.layer.cornerCurve = kCACornerCurveContinuous;
     _exfilToast.layer.borderWidth = 0.75;
@@ -5290,7 +5327,8 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     [NSLayoutConstraint activateConstraints:@[
         [_exfilToast.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [_exfilToast.topAnchor constraintEqualToAnchor:safe.topAnchor constant:16],
-        [_exfilToast.heightAnchor constraintEqualToConstant:34],
+        [_exfilToast.heightAnchor constraintGreaterThanOrEqualToConstant:34],
+        [_exfilToast.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-24],
     ]];
 
     // Connection monitor, top left (the Duo's camera is top right)
@@ -5469,11 +5507,21 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         if (stats[@"hostMs"] != nil) [parts addObject:[NSString stringWithFormat:@"PC %.1f ms", [stats[@"hostMs"] doubleValue]]];
         if (stats[@"receiveMs"] != nil) [parts addObject:[NSString stringWithFormat:@"receive %.1f ms", [stats[@"receiveMs"] doubleValue]]];
         if (stats[@"phoneMs"] != nil) [parts addObject:[NSString stringWithFormat:@"phone %.1f ms", [stats[@"phoneMs"] doubleValue]]];
+        // Sound that arrives with the picture is heard this much later
+        double waiting = ExfilAudioBufferedMs();
+        if (waiting > 0) [parts addObject:[NSString stringWithFormat:@"sound %.0f ms + %.0f ms %@", waiting, ExfilAudioOutputMs(), [self exfilOnBluetoothSound] ? @"Bluetooth" : @"speaker"]];
         [parts addObject:[NSString stringWithFormat:@"target %d Mbps", self.streamConfig.bitRate / 1000]];
         NSString* line = [@"\n" stringByAppendingString:[parts componentsJoinedByString:@"  ·  "]];
         [text appendAttributedString:[[NSAttributedString alloc] initWithString:line attributes:@{ NSFontAttributeName: small, NSForegroundColorAttributeName: [[Utils exfilBone] colorWithAlphaComponent:0.7] }]];
     }
     return text;
+}
+
+- (BOOL) exfilOnBluetoothSound {
+    for (AVAudioSessionPortDescription* port in [AVAudioSession sharedInstance].currentRoute.outputs) {
+        if ([@[AVAudioSessionPortBluetoothA2DP, AVAudioSessionPortBluetoothLE, AVAudioSessionPortBluetoothHFP] containsObject:port.portType]) return YES;
+    }
+    return NO;
 }
 
 // Frame loss alone (CONN_STATUS_POOR) misses the lag that hurts most on cellular: a round trip
@@ -5539,7 +5587,7 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
         sample.queueMs, rtt, sample.lossPct, sample.kbps, self.streamConfig.bitRate, lower);
     ExfilLinkStepped(&_exfilLink);
     if (_exfilFullKbps == 0) _exfilFullKbps = self.streamConfig.bitRate;
-    [self exfilRestartAtKbps:lower text:[NSString stringWithFormat:@"Slow connection, lowering to %d Mbps...", MAX(1, lower / 1000)]];
+    [self exfilRestartAtKbps:lower text:[NSString stringWithFormat:@"Lowering to %d Mbps...", MAX(1, lower / 1000)]];
 }
 
 /// Apollo can't change a running stream's bitrate, so this picks the same session back up
@@ -5640,23 +5688,34 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         memset(&_exfilLink, 0, sizeof(_exfilLink));
         _exfilFullKbps = 0;
     }
-    _exfilRestartText = @"Connection dropped, reconnecting...";
+    _exfilRestartText = @"Reconnecting...";
     _exfilResumeOnRestart = YES;   // same game, same screen: just pick it back up
     [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
 }
 
-/// A reconnect that failed to start. On a bad connection the first try often does, so try a
-/// few more times before ending the stream. NO when there are no tries left.
-- (BOOL) exfilRetryFailedResume {
-    __block BOOL retrying = NO;
+/// A restart that failed before showing a picture, at whatever step: the launch, the handshake,
+/// or a drop right after. Right after a resize the PC may still be tearing down its old screen,
+/// and on a bad connection the first try often fails, so try a few more times before ending the
+/// stream. NO when there are no tries left, or for the first start (that error is worth seeing).
+- (BOOL) exfilRetryFailedStart {
+    __block BOOL retrying = NO, resumed = NO;
     void (^check)(void) = ^{
-        if (self->_restarting || !self->_exfilAwaitingPicture || !self->_exfilLastStartResumed ||
-            self->_exfilRestartRetries >= 4 || self.navigationController == nil) return;
+        resumed = self->_exfilLastStartResumed;
+        if (self->_restarting || !self->_exfilAwaitingPicture || self.navigationController == nil ||
+            self->_exfilRestartRetries >= (resumed ? 4 : 3)) return;
         self->_exfilRestartRetries++;
         retrying = YES;
+        Log(LOG_W, @"Restart failed before the picture came back; retry %ld", (long)self->_exfilRestartRetries);
     };
     if (NSThread.isMainThread) check(); else dispatch_sync(dispatch_get_main_queue(), check);
-    if (retrying) dispatch_async(dispatch_get_main_queue(), ^{ [self exfilReconnectAfterDrop]; });
+    if (retrying) dispatch_async(dispatch_get_main_queue(), ^{
+        // Picking a stream back up must never quit what's running on the PC, retries included
+        if (resumed) { [self exfilReconnectAfterDrop]; return; }
+        if (self->_restarting || self.navigationController == nil) return;
+        self->_exfilRestartText = @"Trying again...";
+        self->_exfilResumeOnRestart = NO;
+        [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
+    });
     return retrying;
 }
 
@@ -5982,6 +6041,8 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
                                                                  attributes:@{ NSKernAttributeName: @1.5,
                                                                                NSFontAttributeName: [Utils exfilFontOfSize:18],
                                                                                NSForegroundColorAttributeName: [Utils exfilBone] }];
+    _exfilToast.preferredMaxLayoutWidth = self.view.safeAreaLayoutGuide.layoutFrame.size.width - 24 - 44;
+    [_exfilToast invalidateIntrinsicContentSize];
     [self.view bringSubviewToFront:_exfilToast];
     [_exfilToast.layer removeAllAnimations];
     _exfilToast.alpha = 0;
@@ -7052,13 +7113,20 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         _exfilTrayOnlyChange = trayOnly;
         return;
     }
+    if (_exfilPictureSince == 0 && _exfilStartedAt > 0 && CACurrentMediaTime() - _exfilStartedAt < 12) {
+        // A start is under way. Ending it halfway leaves the PC cleaning up one session while
+        // it's asked for the next, and that handshake fails: let it finish first
+        [self scheduleResizeCheck];
+        _exfilTrayOnlyChange = trayOnly;
+        return;
+    }
 
     // Match the screen (minus the portrait tray), or keep the chosen
     // resolution and only rebuild the picture for its new space
     CGSize area = [Utils exfilStreamAreaForWindowSize:window.bounds.size safeBottom:window.safeAreaInsets.bottom];
     BOOL external = [ExfilExternalDisplay renderHost] != nil;
     if (external != _exfilOnExternal) {
-        _exfilRestartText = external ? @"Moving the picture to your display..." : @"Moving the picture back to this screen...";
+        _exfilRestartText = external ? @"Moving to your display..." : @"Back to this screen...";
         CGSize size = external ? [ExfilExternalDisplay streamSize]
             : [Utils exfilMirrorPCScreen] ? [Utils exfilMirrorStreamSize]
             : [Utils matchScreenEnabled] ? [Utils streamSizeForBounds:area scale:window.screen.scale portrait:window.bounds.size.height > window.bounds.size.width]
@@ -7074,12 +7142,25 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         [self exfilRefitPicture];
         return;
     }
-    if ((int)want.width == self.streamConfig.width && (int)want.height == self.streamConfig.height) {
-        // Same picture from the PC: just fit it to its new space, no reconnect
+    if ([self exfilPictureSuits:want area:area scale:window.screen.scale]) {
+        // The PC's picture still works here: just fit it to its new space, no reconnect
         [self exfilRefitPicture];
         return;
     }
     [self restartStreamWithSize:want];
+}
+
+/// Whether the PC's current picture can stay for a screen that would ask for `want`: it's the
+/// same shape, with at least as many pixels as the screen can show of it. Most turns only
+/// change the pixel count, and keeping the stream beats several seconds of reconnecting.
+- (BOOL) exfilPictureSuits:(CGSize)want area:(CGSize)area scale:(CGFloat)scale {
+    CGFloat w = self.streamConfig.width, h = self.streamConfig.height;
+    if (w <= 0 || h <= 0 || want.width <= 0 || want.height <= 0) return NO;
+    if ((int)want.width == (int)w && (int)want.height == (int)h) return YES;
+    CGFloat shape = w / h;
+    if (fabs(shape - want.width / want.height) > 0.01 * shape) return NO;
+    CGFloat shown = MIN(area.width, area.height * shape) * scale;   // pixels across, on this screen
+    return w >= MIN(want.width, shown) * 0.95;
 }
 
 /// After the tray's bar moved: does the tray now cover part of the PC's current
@@ -7191,7 +7272,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
 
     // Give the PC a moment to end the old session before resuming at the new size. Picking the
     // same stream back up has no screen to rebuild, so it can start sooner
-    double wait = _exfilResumeOnRestart ? 0.5 : 1.5;
+    double wait = _exfilResumeOnRestart ? 0.5 : 1.5 + _exfilRestartRetries;   // longer each time it fails
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self startStreamAfterResize];
     });
@@ -7202,6 +7283,13 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         // The person left the stream while we were waiting
         _restarting = NO;
         return;
+    }
+
+    // Turned or folded again while waiting: start at that size right away, not once more after
+    if (_resizeTimer != nil && !_exfilTrayOnlyChange && !_exfilResumeOnRestart && [ExfilExternalDisplay renderHost] == nil) {
+        CGSize want = [self exfilWantedStreamSize];
+        self.streamConfig.width = (int)want.width;
+        self.streamConfig.height = (int)want.height;
     }
 
     CGRect streamRect = [self exfilStreamRect];
@@ -7227,6 +7315,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
     // From here on, callbacks belong to the new session
     _restarting = NO;
     _exfilAwaitingPicture = YES;
+    _exfilStartedAt = CACurrentMediaTime();
 
     _streamMan = [[StreamManager alloc] initWithConfig:self.streamConfig
                                             renderView:[self exfilRenderView]
@@ -7250,30 +7339,8 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         return;
     }
 #if !TARGET_OS_TV
-    // Exfil: right after a resize the PC is still tearing down its old screen
-    // and sometimes drops the new session (error -1). Before any picture has
-    // shown, try again quietly a couple of times instead of ending the stream.
     if (errorCode != ML_ERROR_GRACEFUL_TERMINATION) {
-        // Picking a stream back up must never quit what's running on the PC, retries included
-        if ([self exfilRetryFailedResume]) return;
-        __block BOOL retrying = NO;
-        void (^check)(void) = ^{
-            if (self->_exfilAwaitingPicture && !self->_exfilLastStartResumed && self->_exfilRestartRetries < 2 && !self->_restarting) {
-                self->_exfilRestartRetries++;
-                retrying = YES;
-            }
-        };
-        if (NSThread.isMainThread) check(); else dispatch_sync(dispatch_get_main_queue(), check);
-        if (retrying) {
-            Log(LOG_W, @"Session dropped (%d) before the picture came back; retry %ld", errorCode, (long)_exfilRestartRetries);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (self->_restarting || self.navigationController == nil) return;
-                self->_exfilRestartText = @"Reconnecting...";
-                self->_exfilResumeOnRestart = NO;
-                [self restartStreamWithSize:CGSizeMake(self.streamConfig.width, self.streamConfig.height)];
-            });
-            return;
-        }
+        if ([self exfilRetryFailedStart]) return;
     }
     // A stream that was playing and dropped (a cellular dead spot, a tower handoff, Wi-Fi to
     // cellular): reconnect to the same game quietly, up to 3 times in 2 minutes, before giving up
@@ -7400,7 +7467,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         return;
     }
 #if !TARGET_OS_TV
-    if ([self exfilRetryFailedResume]) return;
+    if ([self exfilRetryFailedStart]) return;
 #endif
 
     unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portTestFlags);
@@ -7436,7 +7503,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
     Log(LOG_I, @"Launch failed: %@", message);
 #if !TARGET_OS_TV
     if ([message rangeOfString:@"Permission denied" options:NSCaseInsensitiveSearch].location == NSNotFound &&
-        [self exfilRetryFailedResume]) return;
+        [self exfilRetryFailedStart]) return;
 #endif
     // Apollo gives only the first device paired full control; others can only watch
     // until they're allowed more, and launching then fails with "Permission denied"

@@ -20,9 +20,10 @@
 #import <UIKit/UIKit.h>
 #include "opus_multistream.h"
 #include "ExfilVolume.h"
+#include "ExfilPlayout.h"
+#import <AudioToolbox/AudioToolbox.h>
 #import <QuartzCore/QuartzCore.h>
 
-static void ExfilAudioResetBuffer(void);
 static void ExfilAudioWatchSession(void);
 
 @implementation Connection {
@@ -68,10 +69,17 @@ static video_stats_t lastVideoStats;
 static NSLock* videoStatsLock;
 static ExfilFrameWindow exfilFrames;   // under videoStatsLock
 
+// Exfil: what plays the sound waiting in exfilPlayout. Stereo goes straight to iOS's
+// output unit, which asks for sound right when the speaker needs it. SDL keeps 30 ms
+// of its own on top, so it's only for surround (it knows the channel orders) and for
+// when the output unit won't open.
+static AudioUnit exfilOutput;
 static SDL_AudioDeviceID audioDevice;
-static SDL_AudioSpec exfilAudioWant;
-// Exfil: the audio device is used by the audio thread (every 5 ms) and, rarely,
-// rebuilt from the main thread after iOS resets or interrupts the audio session
+static ExfilPlayout exfilPlayout;
+static float exfilAudioGain = 1;   // in use right now, moving towards ExfilPhoneVolume
+// Guards the two above being opened, kicked and closed: by the connection and, rarely,
+// the main thread after iOS resets or interrupts the audio session. The audio threads
+// never take it
 static pthread_mutex_t exfilAudioLock = PTHREAD_MUTEX_INITIALIZER;
 static volatile CFTimeInterval exfilLastAudioSample = 0;
 static volatile CFTimeInterval exfilAudioOpenedAt = 0;
@@ -325,47 +333,143 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
                              decodeUnit:decodeUnit];
 }
 
+// Exfil: 5 ms at a time from iOS, or 10 ms once 5 turned out too tight on this phone
+static BOOL exfilSlowOutput = NO;
+static _Atomic int exfilOutputMisses;
+static double exfilOutputNext;     // where the next turn should start; the output's thread only
+
+static OSStatus ExfilOutputTurn(void* context, AudioUnitRenderActionFlags* flags, const AudioTimeStamp* time,
+                                UInt32 bus, UInt32 frames, AudioBufferList* out)
+{
+    // A jump in the output's clock means a turn came too late and was heard as a crackle
+    if (time->mFlags & kAudioTimeStampSampleTimeValid) {
+        if (exfilOutputNext > 0 && time->mSampleTime > exfilOutputNext + 1) atomic_fetch_add(&exfilOutputMisses, 1);
+        exfilOutputNext = time->mSampleTime + frames;
+    }
+    ExfilPlayoutPull(&exfilPlayout, (short*)out->mBuffers[0].mData, (int)frames);
+    return noErr;
+}
+
+static void ExfilSDLTurn(void* context, Uint8* out, int bytes)
+{
+    ExfilPlayoutPull(&exfilPlayout, (short*)out, bytes / (int)(sizeof(short) * exfilPlayout.channels));
+}
+
+static BOOL ExfilAudioActivate(NSString* why)
+{
+    AVAudioSession* session = [AVAudioSession sharedInstance];
+    // Mixes with other apps' sound without lowering it
+    [session setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+    [session setPreferredSampleRate:audioConfig.sampleRate error:nil];
+    [session setPreferredIOBufferDuration:exfilSlowOutput || exfilOutput == NULL ? 0.010 : 0.005 error:nil];
+    // Changing the category can leave the session inactive on some routes: make sure
+    NSError* error = nil;
+    if (![session setActive:YES error:&error]) {
+        Log(LOG_W, @"Audio session didn't activate (%@): %@", why, error);
+        return NO;
+    }
+    return YES;
+}
+
+static void ExfilOutputClose(void)
+{
+    if (exfilOutput != NULL) {
+        AudioOutputUnitStop(exfilOutput);
+        AudioUnitUninitialize(exfilOutput);
+        AudioComponentInstanceDispose(exfilOutput);
+        exfilOutput = NULL;
+    }
+    if (audioDevice != 0) {
+        SDL_CloseAudioDevice(audioDevice);
+        audioDevice = 0;
+    }
+}
+
+static BOOL ExfilOutputOpenUnit(void)
+{
+    AudioComponentDescription what = {
+        .componentType = kAudioUnitType_Output,
+        .componentSubType = kAudioUnitSubType_RemoteIO,
+        .componentManufacturer = kAudioUnitManufacturer_Apple,
+    };
+    AudioComponent component = AudioComponentFindNext(NULL, &what);
+    if (component == NULL || AudioComponentInstanceNew(component, &exfilOutput) != noErr) {
+        exfilOutput = NULL;
+        return NO;
+    }
+    UInt32 frameBytes = (UInt32)(sizeof(short) * audioConfig.channelCount);
+    AudioStreamBasicDescription format = {
+        .mSampleRate = audioConfig.sampleRate,
+        .mFormatID = kAudioFormatLinearPCM,
+        .mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+        .mBytesPerPacket = frameBytes,
+        .mFramesPerPacket = 1,
+        .mBytesPerFrame = frameBytes,
+        .mChannelsPerFrame = (UInt32)audioConfig.channelCount,
+        .mBitsPerChannel = 16,
+    };
+    AURenderCallbackStruct callback = { .inputProc = ExfilOutputTurn };
+    UInt32 most = 4096;   // what iOS asks for at once while the phone is locked
+    exfilOutputNext = 0;
+    OSStatus status = AudioUnitSetProperty(exfilOutput, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &format, sizeof(format));
+    if (status == noErr) status = AudioUnitSetProperty(exfilOutput, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &callback, sizeof(callback));
+    if (status == noErr) status = AudioUnitSetProperty(exfilOutput, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &most, sizeof(most));
+    if (status == noErr) status = AudioUnitInitialize(exfilOutput);
+    ExfilAudioActivate(@"opening the output");
+    if (status == noErr) status = AudioOutputUnitStart(exfilOutput);
+    if (status != noErr) {
+        Log(LOG_W, @"The output unit didn't open (%d), using SDL", (int)status);
+        ExfilOutputClose();
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL ExfilOutputOpen(void)
+{
+    if (audioConfig.channelCount <= 2 && ExfilOutputOpenUnit()) return YES;
+    // SDL otherwise uses the "ambient" audio category, which the Mute toggle silences
+    // (iPads are often left muted in Control Center) and which SDL puts back whenever
+    // it reopens the session
+    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
+    if (SDL_WasInit(SDL_INIT_AUDIO) == 0 && SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
+        Log(LOG_E, @"Failed to initialize audio subsystem: %s\n", SDL_GetError());
+        return NO;
+    }
+    SDL_AudioSpec want, have;
+    SDL_zero(want);
+    want.freq = audioConfig.sampleRate;
+    want.format = AUDIO_S16;
+    want.channels = audioConfig.channelCount;
+    want.samples = audioConfig.samplesPerFrame;
+    want.callback = ExfilSDLTurn;
+    audioDevice = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (audioDevice == 0) {
+        Log(LOG_E, @"Failed to open audio device: %s\n", SDL_GetError());
+        return NO;
+    }
+    SDL_PauseAudioDevice(audioDevice, 0);
+    ExfilAudioActivate(@"opening SDL");   // SDL sets the category to lower other apps' sound
+    return YES;
+}
+
 int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, void* context, int flags)
 {
     int err;
-    SDL_AudioSpec want, have;
 
-    // Exfil: SDL otherwise uses the "ambient" audio category, which the Mute toggle
-    // silences (iPads are often left muted in Control Center) and which SDL puts back
-    // whenever it reopens the session, undoing the setCategory call below
-    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
-
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
-        Log(LOG_E, @"Failed to initialize audio subsystem: %s\n", SDL_GetError());
-        return -1;
-    }
-        
-    [[AVAudioSession sharedInstance] setPreferredIOBufferDuration:0.010 error:nil];
-    ExfilAudioResetBuffer();
     // Exfil: a new stream is never held. The picture-in-picture hold drops all
     // sound while it lasts, and if a stream ended mid-hold the flag stayed set,
     // so every later stream was silent with no warning until the app restarted.
     ExfilAudioHeld = NO;
-    SDL_zero(want);
-    want.freq = opusConfig->sampleRate;
-    want.format = AUDIO_S16;
-    want.channels = opusConfig->channelCount;
-    want.samples = opusConfig->samplesPerFrame;
-
-    exfilAudioWant = want;
-    pthread_mutex_lock(&exfilAudioLock);
-    audioDevice = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    pthread_mutex_unlock(&exfilAudioLock);
-    if (audioDevice == 0) {
-        Log(LOG_E, @"Failed to open audio device: %s\n", SDL_GetError());
-        ArCleanup();
-        return -1;
-    }
-    
     audioConfig = *opusConfig;
+    exfilLastAudioSample = 0;
+    exfilAudioTroubleSince = 0;
+    exfilAudioStuckSince = 0;
+    atomic_store(&exfilOutputMisses, 0);
+
     audioFrameSize = opusConfig->samplesPerFrame * sizeof(short) * opusConfig->channelCount;
     audioBuffer = SDL_malloc(audioFrameSize);
-    if (audioBuffer == NULL) {
+    if (audioBuffer == NULL || !ExfilPlayoutInit(&exfilPlayout, opusConfig->sampleRate, opusConfig->channelCount)) {
         Log(LOG_E, @"Failed to allocate audio frame buffer");
         ArCleanup();
         return -1;
@@ -384,25 +488,19 @@ int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, v
     }
     
     // Start playback
-    SDL_PauseAudioDevice(audioDevice, 0);
-    
-    // Disable lowering volume of other audio streams (SDL sets AVAudioSessionCategoryOptionDuckOthers by default)
-    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
-    // Exfil: ask iOS for a 10 ms output buffer instead of its default (about 20 ms), so
-    // footsteps and shots reach the ears sooner. 5 ms crackled when the phone was busy.
-    [[AVAudioSession sharedInstance] setPreferredIOBufferDuration:0.010 error:nil];
-    // Changing the category can leave the session inactive on some routes: make sure
-    NSError* activeError = nil;
-    if (![[AVAudioSession sharedInstance] setActive:YES error:&activeError]) {
-        Log(LOG_W, @"Audio session didn't activate at stream start: %@", activeError);
+    pthread_mutex_lock(&exfilAudioLock);
+    BOOL opened = ExfilOutputOpen();
+    if (opened) exfilAudioOpenedAt = CACurrentMediaTime();
+    pthread_mutex_unlock(&exfilAudioLock);
+    if (!opened) {
+        ArCleanup();
+        return -1;
     }
     ExfilAudioWatchSession();
-    exfilLastAudioSample = 0;
-    exfilAudioTroubleSince = 0;
-    exfilAudioStuckSince = 0;
-    exfilAudioOpenedAt = CACurrentMediaTime();
-    Log(LOG_I, @"Audio open: %d Hz, %d channels, route %@", have.freq, have.channels,
-        [[AVAudioSession sharedInstance].currentRoute.outputs valueForKey:@"portType"]);
+    AVAudioSession* session = [AVAudioSession sharedInstance];
+    Log(LOG_I, @"Audio open (%@): %d Hz, %d channels, route %@, %.1f ms at a time, %.0f ms to the ear",
+        exfilOutput != NULL ? @"direct" : @"SDL", opusConfig->sampleRate, opusConfig->channelCount,
+        [session.currentRoute.outputs valueForKey:@"portType"], session.IOBufferDuration * 1000, session.outputLatency * 1000);
     
     return 0;
 }
@@ -413,16 +511,19 @@ int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, v
 static void ExfilAudioKick(NSString* why)
 {
     pthread_mutex_lock(&exfilAudioLock);
-    if (audioDevice != 0) {
-        NSError* error = nil;
-        [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
-        if (![[AVAudioSession sharedInstance] setActive:YES error:&error]) {
-            Log(LOG_W, @"Audio session didn't reactivate (%@): %@", why, error);
+    if (exfilOutput != NULL || audioDevice != 0) {
+        ExfilAudioActivate(why);
+        OSStatus status = noErr;
+        if (exfilOutput != NULL) {
+            AudioOutputUnitStop(exfilOutput);   // it may think it's still running
+            exfilOutputNext = 0;
+            status = AudioOutputUnitStart(exfilOutput);
         }
-        SDL_ClearQueuedAudio(audioDevice);
-        SDL_PauseAudioDevice(audioDevice, 0);
-        ExfilAudioResetBuffer();
-        Log(LOG_I, @"Audio resumed (%@)", why);
+        else {
+            SDL_PauseAudioDevice(audioDevice, 0);
+        }
+        ExfilPlayoutReset(&exfilPlayout);
+        Log(LOG_I, @"Audio resumed (%@): %d", why, (int)status);
     }
     pthread_mutex_unlock(&exfilAudioLock);
 }
@@ -431,22 +532,36 @@ static void ExfilAudioKick(NSString* why)
 static void ExfilAudioReopen(NSString* why)
 {
     pthread_mutex_lock(&exfilAudioLock);
-    if (audioDevice != 0 || exfilAudioOpenedAt > 0) {
-        if (audioDevice != 0) SDL_CloseAudioDevice(audioDevice);
-        SDL_AudioSpec have;
-        audioDevice = SDL_OpenAudioDevice(NULL, 0, &exfilAudioWant, &have, 0);
-        if (audioDevice != 0) {
-            SDL_PauseAudioDevice(audioDevice, 0);
-            [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
-            [[AVAudioSession sharedInstance] setActive:YES error:nil];
-            ExfilAudioResetBuffer();
-            Log(LOG_I, @"Audio device reopened (%@)", why);
-        }
-        else {
-            Log(LOG_E, @"Audio device didn't reopen (%@): %s", why, SDL_GetError());
-        }
+    if (exfilAudioOpenedAt > 0) {
+        ExfilOutputClose();
+        ExfilPlayoutReset(&exfilPlayout);
+        BOOL opened = ExfilOutputOpen();
+        Log(opened ? LOG_I : LOG_E, @"Audio device %@ (%@)", opened ? @"reopened" : @"didn't reopen", why);
     }
     pthread_mutex_unlock(&exfilAudioLock);
+}
+
+// 5 ms at a time crackles when a phone is too busy to keep up: settle for 10
+static void ExfilOutputEase(void)
+{
+    exfilSlowOutput = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        pthread_mutex_lock(&exfilAudioLock);
+        if (exfilOutput != NULL) [[AVAudioSession sharedInstance] setPreferredIOBufferDuration:0.010 error:nil];
+        pthread_mutex_unlock(&exfilAudioLock);
+        Log(LOG_I, @"Audio output missed its turn a few times: 10 ms at a time from now on");
+    });
+}
+
+double ExfilAudioBufferedMs(void)
+{
+    return exfilAudioOpenedAt > 0 ? atomic_load(&exfilPlayout.waitingMs) : 0;
+}
+
+double ExfilAudioOutputMs(void)
+{
+    AVAudioSession* session = [AVAudioSession sharedInstance];
+    return (session.IOBufferDuration + session.outputLatency) * 1000;
 }
 
 static void ExfilAudioWatchSession(void)
@@ -524,12 +639,11 @@ void ArCleanup(void)
     }
     
     pthread_mutex_lock(&exfilAudioLock);
-    if (audioDevice != 0) {
-        SDL_CloseAudioDevice(audioDevice);
-        audioDevice = 0;
-    }
-    pthread_mutex_unlock(&exfilAudioLock);
     exfilAudioOpenedAt = 0;
+    BOOL direct = exfilOutput != NULL;
+    ExfilOutputClose();
+    pthread_mutex_unlock(&exfilAudioLock);
+    ExfilPlayoutFree(&exfilPlayout);   // the output is closed, so nothing pulls any more
     ExfilAudioHeld = NO;
     
     if (audioBuffer != NULL) {
@@ -537,42 +651,8 @@ void ArCleanup(void)
         audioBuffer = NULL;
     }
     
-    SDL_QuitSubSystem(SDL_INIT_AUDIO);
-}
-
-// Exfil: a small jitter buffer that sizes itself to the connection. It starts at
-// 20 ms (good Wi-Fi). Each time the phone runs out of sound (packets came late,
-// which is what cuts the audio in and out on cellular), it holds 10 ms more, up to
-// 80 ms. After 10 s with no dropouts it gives 5 ms back. It never blocks the
-// receive thread and only drops sound when far behind, so there are no gaps from that.
-static double exfilAudioTargetMs = 20;
-static CFTimeInterval exfilAudioLastUnderrun = 0;
-static CFTimeInterval exfilAudioLastShrink = 0;
-static BOOL exfilAudioStarted = NO;
-static float exfilAudioGain = 1;   // in use right now, moving towards ExfilPhoneVolume
-
-static void ExfilAudioResetBuffer(void)
-{
-    exfilAudioTargetMs = 20;
-    exfilAudioLastUnderrun = exfilAudioLastShrink = CACurrentMediaTime();
-    exfilAudioStarted = NO;
-}
-
-static double ExfilAudioQueuedMs(void)
-{
-    int bytesPerMs = audioConfig.sampleRate / 1000 * (int)sizeof(short) * audioConfig.channelCount;
-    return bytesPerMs > 0 ? (double)SDL_GetQueuedAudioSize(audioDevice) / bytesPerMs : 0;
-}
-
-static void ExfilAudioQueueSilence(double ms)
-{
-    int bytesPerMs = audioConfig.sampleRate / 1000 * (int)sizeof(short) * audioConfig.channelCount;
-    int bytes = (int)ms * bytesPerMs;
-    if (bytes <= 0) return;
-    void* silence = SDL_calloc(1, bytes);
-    if (silence == NULL) return;
-    SDL_QueueAudio(audioDevice, silence, bytes);
-    SDL_free(silence);
+    if (SDL_WasInit(SDL_INIT_AUDIO) != 0) SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    if (direct) [[AVAudioSession sharedInstance] setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
 }
 
 void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
@@ -597,59 +677,41 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
                                         (short*)audioBuffer, audioConfig.samplesPerFrame, 0);
     if (decodeLen <= 0) {
         ExfilAudioTrouble(arrived);
+        return;
     }
-    if (decodeLen > 0) {
-        // try: never make the network thread wait on a device being rebuilt
-        if (pthread_mutex_trylock(&exfilAudioLock) != 0) {
-            return;
-        }
-        if (audioDevice == 0) {
-            pthread_mutex_unlock(&exfilAudioLock);
-            ExfilAudioTrouble(arrived);
-            return;
-        }
-        CFTimeInterval now = CACurrentMediaTime();
-        double queued = ExfilAudioQueuedMs();
-        if (queued <= 0.5) {
-            // Ran dry: hold more from now on, and refill to the target before
-            // playing on, so one late packet doesn't turn into a run of dropouts
-            if (exfilAudioStarted) {
-                exfilAudioTargetMs = MIN(80, exfilAudioTargetMs + 10);
-                exfilAudioLastUnderrun = now;
-            }
-            exfilAudioStarted = YES;
-            ExfilAudioQueueSilence(exfilAudioTargetMs);
-        } else if (now - exfilAudioLastUnderrun > 10 && now - exfilAudioLastShrink > 10 && exfilAudioTargetMs > 20) {
-            exfilAudioTargetMs = MAX(20, exfilAudioTargetMs - 5);
-            exfilAudioLastShrink = now;
-        }
+    ExfilApplyVolume((short*)audioBuffer, decodeLen, audioConfig.channelCount, ExfilPhoneVolume, &exfilAudioGain);
+    ExfilPlayoutPush(&exfilPlayout, (short*)audioBuffer, decodeLen, arrived * 1000);
 
-        // Too much waiting (a burst arrived): drop this frame to catch up.
-        // Still too much two seconds on, the device has stopped playing.
-        if (queued > exfilAudioTargetMs + 40) {
-            if (exfilAudioStuckSince == 0) exfilAudioStuckSince = now;
-            else if (now - exfilAudioStuckSince > 2) ExfilAudioTrouble(exfilAudioStuckSince);
-            pthread_mutex_unlock(&exfilAudioLock);
-            return;
-        }
+    // The output asks for sound all the time, even with none waiting. If it hasn't
+    // for two seconds, it has stopped playing.
+    static uint32_t pullsSeen;
+    uint32_t pulls = atomic_load(&exfilPlayout.pulls);
+    if (pulls != pullsSeen) {
+        pullsSeen = pulls;
         exfilAudioStuckSince = 0;
-        ExfilApplyVolume((short*)audioBuffer, decodeLen, audioConfig.channelCount, ExfilPhoneVolume, &exfilAudioGain);
-        
-        if (SDL_QueueAudio(audioDevice,
-                           audioBuffer,
-                           sizeof(short) * decodeLen * audioConfig.channelCount) < 0) {
-            Log(LOG_E, @"Failed to queue audio sample: %s\n", SDL_GetError());
-            ExfilAudioTrouble(arrived);
-        }
-        else {
-            exfilAudioTroubleSince = 0;
-        }
-        pthread_mutex_unlock(&exfilAudioLock);
+        exfilAudioTroubleSince = 0;
     }
+    else if (exfilAudioStuckSince == 0) {
+        exfilAudioStuckSince = arrived;
+    }
+    else if (arrived - exfilAudioStuckSince > 2) {
+        ExfilAudioTrouble(exfilAudioStuckSince);
+    }
+    if (!exfilSlowOutput && atomic_load(&exfilOutputMisses) >= 3) ExfilOutputEase();
+}
+
+// Exfil: a connection that was stopped has nothing more to say. Without this, one that was
+// replaced (the phone folded or turned mid-connect) reports its failure as the new one's.
+static __weak Connection* exfilCurrent;
+static BOOL ExfilStale(void)
+{
+    Connection* current = exfilCurrent;
+    return current == nil || current.isCancelled;
 }
 
 void ClStageStarting(int stage)
 {
+    if (ExfilStale()) return;
     [_callbacks stageStarting:LiGetStageName(stage)];
 }
 
@@ -660,16 +722,19 @@ void ClStageComplete(int stage)
 
 void ClStageFailed(int stage, int errorCode)
 {
+    if (ExfilStale()) return;
     [_callbacks stageFailed:LiGetStageName(stage) withError:errorCode portTestFlags:LiGetPortFlagsFromStage(stage)];
 }
 
 void ClConnectionStarted(void)
 {
+    if (ExfilStale()) return;
     [_callbacks connectionStarted];
 }
 
 void ClConnectionTerminated(int errorCode)
 {
+    if (ExfilStale()) return;
     [_callbacks connectionTerminated: errorCode];
 }
 
@@ -714,6 +779,7 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
 
 -(void) terminate
 {
+    [self cancel];   // at once: the rest waits its turn on the queue
     // Interrupt any action blocking LiStartConnection(). This is
     // thread-safe and done outside initLock on purpose, since we
     // won't be able to acquire it if LiStartConnection is in
@@ -848,13 +914,14 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
 {
     dispatch_sync(ExfilConnectionQueue(), ^{
         [initLock lock];
-        if (self->_stopped) {
+        if (self->_stopped || self.isCancelled) {
             // Stopped before it got to start: nothing to do
             [initLock unlock];
             return;
         }
         renderer = self->_myRenderer;
         _callbacks = self->_myCallbacks;
+        exfilCurrent = self;
         self->_started = YES;
         LiStartConnection(&self->_serverInfo,
                           &self->_streamConfig,

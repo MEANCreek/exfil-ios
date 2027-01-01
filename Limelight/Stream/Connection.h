@@ -49,5 +49,9 @@ double ExfilAudioSecondsSinceOpen(void);
 // Seconds the PC's sound has been arriving but not playing on this phone, else 0.
 // Silence from the PC is never counted: no sound playing isn't sound broken.
 double ExfilAudioSecondsPlaybackBroken(void);
+// How long sound waits on this phone before the output takes it, and then until it's
+// heard (which is most of it on Bluetooth), in ms
+double ExfilAudioBufferedMs(void);
+double ExfilAudioOutputMs(void);
 // Rebuild this phone's audio output without restarting the stream
 void ExfilAudioRecover(void);
