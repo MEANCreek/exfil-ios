@@ -559,20 +559,24 @@ const (
 	relayRate     = 48000
 	relayChannels = 2
 	relayMS       = relayRate / 1000
-	relayQueue    = 25 * relayMS // kept waiting in the output, so a late turn doesn't click
-	relayPrime    = 20 * relayMS // a source starts once it has this much
-	relayLow      = 10 * relayMS // below this a source is stretched a little
-	relayHigh     = 40 * relayMS // above this it's squeezed a little
-	relayMax      = 100 * relayMS
+	relayQueue    = 20 * relayMS // kept waiting in the output, so a late turn doesn't click
+	relayPrime    = 12 * relayMS // a source starts once it has this much
+	relaySpare    = 4 * relayMS  // the least a source should have left after a turn
+	relayMax      = 60 * relayMS
+	relayLook     = relayRate / 2 // how long it looks before judging what's left over
 )
 
-// relayBuffer holds one source's sound until the output wants it. The two
-// devices' clocks run at slightly different speeds, so over a long stream it
-// would slowly fill up or run dry; one frame more or less a turn, which nobody
-// hears, keeps it level.
+// relayBuffer holds one source's sound until the output wants it. Everything in
+// it is delay the phone hears, so what counts is the least it had left lately:
+// more than relaySpare there is never needed and is played off, one frame more a
+// turn, which nobody hears. The same keeps it level while the two devices' clocks
+// run at slightly different speeds, which would slowly fill it up or run it dry.
 type relayBuffer struct {
 	samples []float32 // interleaved
 	playing bool
+	least   int // fewest frames left after a turn, since it last judged
+	looked  int // frames played since then
+	adjust  int // frames still to play off (or, below zero, to stretch)
 }
 
 func (b *relayBuffer) frames() int { return len(b.samples) / relayChannels }
@@ -604,14 +608,18 @@ func (b *relayBuffer) mixInto(dst []float32) {
 			return
 		}
 		b.playing = true
+		b.least, b.looked, b.adjust = relayMax, 0, 0
 	}
 	want := len(dst) / relayChannels
 	if want < 2 {
 		return
 	}
-	stretch := b.frames() < relayLow && b.frames() >= want
-	if b.frames() > relayHigh {
+	stretch := b.adjust < 0 && b.frames() >= want
+	if stretch {
+		b.adjust++
+	} else if b.adjust > 0 && b.frames() > want {
 		b.drop(1)
+		b.adjust--
 	}
 	n := min(want, b.frames())
 	for i, v := range b.samples[:n*relayChannels] {
@@ -623,6 +631,14 @@ func (b *relayBuffer) mixInto(dst []float32) {
 	b.drop(n)
 	if b.frames() == 0 {
 		b.playing = false
+	}
+	b.least = min(b.least, b.frames())
+	if b.looked += want; b.looked >= relayLook {
+		b.adjust = 0
+		if extra := b.least - relaySpare; extra > relayMS || extra < -relaySpare/2 {
+			b.adjust = extra
+		}
+		b.least, b.looked = relayMax, 0
 	}
 }
 

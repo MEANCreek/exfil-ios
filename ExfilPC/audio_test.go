@@ -219,9 +219,34 @@ func TestRelayDrift(t *testing.T) {
 			}
 			most = max(most, b.frames())
 		}
-		if gaps > 0 || most > relayHigh+480 {
+		if gaps > 0 || most > 20*relayMS {
 			t.Errorf("clock off by %d: %d gaps, up to %d frames waiting", off, gaps, most)
 		}
+	}
+}
+
+// Sound that piled up in a hiccup is delay the phone keeps hearing, unless it's played off.
+func TestRelayCatchesUp(t *testing.T) {
+	var b relayBuffer
+	dst := make([]float32, 240*relayChannels)
+	b.addSilence(relayPrime)
+	b.mixInto(dst)
+	b.addSilence(45 * relayMS) // under relayMax, so it isn't skipped
+	most := 0
+	for i := 0; i < 4000; i++ { // 20 s
+		if i%2 == 0 {
+			b.addSilence(480)
+		}
+		b.mixInto(dst)
+		if !b.playing {
+			t.Fatalf("ran dry at turn %d", i)
+		}
+		if i >= 3000 {
+			most = max(most, b.frames())
+		}
+	}
+	if most > 15*relayMS {
+		t.Errorf("still %d ms waiting after 15 s", most/relayMS)
 	}
 }
 
