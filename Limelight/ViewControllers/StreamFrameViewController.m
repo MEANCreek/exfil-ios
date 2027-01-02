@@ -4598,7 +4598,8 @@ static UILabel* ExfilLinkLabel(UIColor* color) {
     if (_exfilScreenPicker != nil) { [self exfilCloseScreenPicker]; return; }
     [self exfilCloseLookPanel];
     [Utils exfilImpact:UIImpactFeedbackStyleLight];
-    [_exfilFadeTimer invalidate];
+    [self wakeExfilControls];
+    [_exfilFadeTimer invalidate];   // and they stay lit while the panel is open
 
     _exfilScreenPickerDismiss = [UIButton buttonWithType:UIButtonTypeCustom];
     _exfilScreenPickerDismiss.frame = self.view.bounds;
@@ -4615,27 +4616,34 @@ static UILabel* ExfilLinkLabel(UIColor* color) {
     picker.onMoveWindow = ^{ [weakSelf exfilMoveWindowToNextScreen]; };
     [self.view addSubview:picker];
     UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
-    NSLayoutConstraint* aboveDock = [picker.bottomAnchor constraintEqualToAnchor:_exfilDock.topAnchor constant:-10];
-    aboveDock.priority = UILayoutPriorityDefaultHigh;   // over the bar if there's no room above it
+    // Above the bar, or below it when the bar sits too high for that (upright, over the trackpad)
+    CGRect dock = [_exfilDock convertRect:_exfilDock.bounds toView:self.view];
+    CGFloat height = [picker systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].height + 30;   // and a line of text
+    BOOL above = CGRectGetMinY(dock) - 10 - height >= CGRectGetMinY(safe.layoutFrame) + 8;
+    NSLayoutConstraint* byDock = above
+        ? [picker.bottomAnchor constraintEqualToAnchor:_exfilDock.topAnchor constant:-10]
+        : [picker.topAnchor constraintEqualToAnchor:_exfilDock.bottomAnchor constant:10];
+    byDock.priority = UILayoutPriorityDefaultLow;   // never squeezes the panel
     [NSLayoutConstraint activateConstraints:@[
-        aboveDock,
+        byDock,
+        [picker.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-8],
         [picker.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:8],
         [picker.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
         [picker.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-24],
     ]];
     _exfilScreenPicker = picker;
-    picker.alpha = 0;
-    [UIView animateWithDuration:0.18 animations:^{ picker.alpha = 1; }];
+    [self.view layoutIfNeeded];
+    [picker appearFrom:_exfilScreensButton.hidden ? _exfilOutputButton : _exfilScreensButton below:!above];
     [self exfilLoadScreensFor:picker];
 }
 
 - (void) exfilCloseScreenPicker {
     if (_exfilScreenPicker == nil) return;
-    UIView* picker = _exfilScreenPicker;
+    ExfilScreenPicker* picker = _exfilScreenPicker;
     _exfilScreenPicker = nil;
     [_exfilScreenPickerDismiss removeFromSuperview];
     _exfilScreenPickerDismiss = nil;
-    [UIView animateWithDuration:0.15 animations:^{ picker.alpha = 0; } completion:^(BOOL f) { [picker removeFromSuperview]; }];
+    [picker disappear];
     [self wakeExfilControls];
 }
 
@@ -5810,7 +5818,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
     [self exfilCheckSound];
     [self exfilCheckPCSound];
     NSInteger mode = [Utils exfilConnectionMonitor];
-    _exfilHud.hidden = (mode == 0);
+    _exfilHud.hidden = mode == 0 || _exfilPictureSince == 0;   // the connecting screen says it better
     _exfilMonitorButton.tintColor = (mode == 0) ? [[Utils exfilBone] colorWithAlphaComponent:0.45] : [Utils exfilKhaki];
     if (mode != 0) {
         NSAttributedString* text = [self exfilHudText];
@@ -7339,6 +7347,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
     [_linkView resetWithTitle:restartTitle detail:[self exfilLinkDetail]];
     _linkView.contentRect = [self exfilStreamRect];
     [self.view bringSubviewToFront:_linkView];
+    _exfilHud.hidden = YES;   // back with the picture
     [self exfilBringControlsToFront];
 #endif
     [_stageLabel setText:_exfilRestartText ?: [NSString stringWithFormat:@"Resizing to %d×%d...", (int)size.width, (int)size.height]];
@@ -7724,7 +7733,10 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
     });
     [_spinner stopAnimating];
 #if !TARGET_OS_TV
-    dispatch_async(dispatch_get_main_queue(), ^{ [self->_linkView finish]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self->_linkView finish];
+        self->_exfilHud.hidden = [Utils exfilConnectionMonitor] == 0;
+    });
 #endif
     [self.view setBackgroundColor:[UIColor blackColor]];
 }

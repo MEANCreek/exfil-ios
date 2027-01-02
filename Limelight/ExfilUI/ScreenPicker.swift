@@ -24,11 +24,14 @@ final class ExfilScreenPicker: UIView {
 
     private let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
     private let cards = UIStackView()
+    private let scroll = UIScrollView()
     private let note = UILabel()
     private var screens: [Screen] = []
     private var pictures: [String: UIImage] = [:]
     private var cardViews: [ScreenCard] = []
     private var shown: (id: String?, number: Int) = (nil, 0)
+    private var grow = CGAffineTransform.identity
+    private var revealed = false   // scrolled to the shown screen once; after that the person scrolls
     private var unlisted = 2   // how many numbers to offer without a list
 
     @objc init(shownID: String?, number: Int) {
@@ -36,7 +39,36 @@ final class ExfilScreenPicker: UIView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         buildPanel()
-        say("Asking your PC…")
+        // Empty cards hold the panel's size, so it doesn't jump when the answer arrives
+        for _ in 0..<2 {
+            let card = ScreenCard(id: nil, title: " ", detail: " ", selected: false)
+            card.setPicture(nil, loading: true)
+            card.isEnabled = false
+            card.accessibilityLabel = "Asking your PC for its screens"
+            cards.addArrangedSubview(card)
+        }
+    }
+
+    /// Grows out of the button it was opened from
+    @objc func appear(from button: UIView, below: Bool) {
+        layoutIfNeeded()
+        let x = button.convert(CGPoint(x: button.bounds.midX, y: 0), to: self).x
+        grow = CGAffineTransform(translationX: (x - bounds.midX) * 0.08, y: below ? -14 : 14).scaledBy(x: 0.94, y: 0.94)
+        alpha = 0
+        if !UIAccessibility.isReduceMotionEnabled { transform = grow }
+        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0.4,
+                       options: [.allowUserInteraction]) {
+            self.alpha = 1
+            self.transform = .identity
+        }
+    }
+
+    @objc func disappear() {
+        isUserInteractionEnabled = false
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+            self.alpha = 0
+            if !UIAccessibility.isReduceMotionEnabled { self.transform = self.grow }
+        } completion: { _ in self.removeFromSuperview() }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) isn't used") }
@@ -90,7 +122,7 @@ final class ExfilScreenPicker: UIView {
             let card = ScreenCard(id: s.id, title: s.title, detail: s.detail,
                                   selected: s.id != nil && shown.id != nil ? s.id == shown.id : s.number == shown.number)
             if let id = s.id { card.setPicture(pictures[id], loading: pictures[id] == nil) }
-            card.addAction(UIAction { [weak self] _ in self?.onPick?(s.number, s.id, s.title) }, for: .touchUpInside)
+            card.addAction(UIAction { [weak self] _ in self?.pick(s) }, for: .touchUpInside)
             return card
         }
         cardViews.forEach(cards.addArrangedSubview)
@@ -104,6 +136,19 @@ final class ExfilScreenPicker: UIView {
             }, for: .touchUpInside)
             cards.addArrangedSubview(more)
         }
+        if !revealed, let card = cardViews.first(where: { $0.isShown }) {
+            revealed = true
+            layoutIfNeeded()
+            scroll.scrollRectToVisible(card.frame.insetBy(dx: -24, dy: 0), animated: false)
+        }
+    }
+
+    /// Marks the card at once, then lets the panel go, so a tap is seen to land
+    private func pick(_ s: Screen) {
+        isUserInteractionEnabled = false
+        shown = (s.id, s.number)
+        for (card, screen) in zip(cardViews, screens) { card.setShown(screen == s) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in self?.onPick?(s.number, s.id, s.title) }
     }
 
     private func buildPanel() {
@@ -127,7 +172,6 @@ final class ExfilScreenPicker: UIView {
         cards.spacing = 10
         cards.alignment = .top
         cards.translatesAutoresizingMaskIntoConstraints = false
-        let scroll = UIScrollView()
         scroll.showsHorizontalScrollIndicator = false
         scroll.addSubview(cards)
 
@@ -176,16 +220,16 @@ private final class ScreenCard: UIControl {
     private let picture = UIImageView()
     private let symbol = UIImageView()
     private let spinner = UIActivityIndicatorView(style: .medium)
+    private let box = UIView()
+    private let name = UILabel()
+    private(set) var isShown = false
 
     init(id: String?, title: String, detail: String, selected: Bool, symbol symbolName: String = "display") {
         screenID = id
         super.init(frame: .zero)
-        let box = UIView()
         box.backgroundColor = UIColor.black.withAlphaComponent(0.45)
         box.layer.cornerRadius = Utils.exfilSmallCorner()
         box.layer.cornerCurve = .continuous
-        box.layer.borderWidth = selected ? 2 : 0.75
-        box.layer.borderColor = (selected ? Utils.exfilKhaki() : Utils.exfilHairline()).cgColor
         box.clipsToBounds = true
         picture.contentMode = .scaleAspectFit   // upright and ultrawide screens keep their shape
         symbol.image = UIImage(systemName: symbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 24))
@@ -193,10 +237,8 @@ private final class ScreenCard: UIControl {
         symbol.contentMode = .center
         spinner.color = Utils.exfilBone()
 
-        let name = UILabel()
         name.text = title
         name.font = .systemFont(ofSize: 13, weight: .semibold)
-        name.textColor = selected ? Utils.exfilKhaki() : Utils.exfilBone()
         name.lineBreakMode = .byTruncatingTail
         let size = UILabel()
         size.text = detail
@@ -220,22 +262,43 @@ private final class ScreenCard: UIControl {
             ])
         }
         NSLayoutConstraint.activate([
-            box.widthAnchor.constraint(equalToConstant: 160), box.heightAnchor.constraint(equalToConstant: 90),
+            box.widthAnchor.constraint(equalToConstant: 144), box.heightAnchor.constraint(equalToConstant: 81),
             column.topAnchor.constraint(equalTo: topAnchor), column.bottomAnchor.constraint(equalTo: bottomAnchor),
             column.leadingAnchor.constraint(equalTo: leadingAnchor), column.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
         isAccessibilityElement = true
-        accessibilityTraits = selected ? [.button, .selected] : .button
         accessibilityLabel = detail.isEmpty ? title : "\(title), \(detail)"
+        setShown(selected)
+    }
+
+    func setShown(_ on: Bool) {
+        isShown = on
+        box.layer.borderWidth = on ? 2 : 0.75
+        box.layer.borderColor = (on ? Utils.exfilKhaki() : Utils.exfilHairline()).cgColor
+        name.textColor = on ? Utils.exfilKhaki() : Utils.exfilBone()
+        accessibilityTraits = on ? [.button, .selected] : .button
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) isn't used") }
 
     func setPicture(_ image: UIImage?, loading: Bool) {
-        picture.image = image
+        if image != nil, window != nil {   // a soft change, not a flicker every few seconds
+            UIView.transition(with: picture, duration: 0.25, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.picture.image = image
+            }
+        } else {
+            picture.image = image
+        }
         symbol.isHidden = image != nil || loading
         if loading { spinner.startAnimating() } else { spinner.stopAnimating() }
     }
 
-    override var isHighlighted: Bool { didSet { alpha = isHighlighted ? 0.6 : 1 } }
+    override var isHighlighted: Bool { 
+        didSet {
+            UIView.animate(withDuration: 0.15, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                self.alpha = self.isHighlighted ? 0.75 : 1
+                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.97, y: 0.97) : .identity
+            }
+        }
+    }
 }
