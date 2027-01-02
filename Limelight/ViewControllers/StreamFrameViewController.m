@@ -4419,7 +4419,11 @@ static UILabel* ExfilLinkLabel(UIColor* color) {
     [_statsUpdateTimer invalidate];
     _statsUpdateTimer = nil;
     
-    [self.navigationController popToRootViewControllerAnimated:YES];
+    // Away from the app, leave at once: iOS can freeze it partway through an
+    // animation, and this screen would still be there, dead, on the way back
+    BOOL animated = [UIApplication sharedApplication].applicationState == UIApplicationStateActive;
+    [self.navigationController popToRootViewControllerAnimated:animated];
+    if (!animated) [self.navigationController.view layoutIfNeeded];
 }
 
 // This will fire if the user opens control center or gets a low battery message
@@ -4581,9 +4585,18 @@ static UILabel* ExfilLinkLabel(UIColor* color) {
         return;
     }
     Log(LOG_I, @"Ending the held stream: the app stayed in the background");
+    // Keep the background time until the stream is closed and its screen is
+    // gone: giving it back first lets iOS freeze the app halfway through
+    UIBackgroundTaskIdentifier task = _exfilHoldTask;
+    _exfilHoldTask = UIBackgroundTaskInvalid;
     [self exfilEndHold];
     [[NSNotificationCenter defaultCenter] postNotificationName:ExfilStreamHoldEndedNotification object:nil];
     [self returnToMainFrame];
+    if (task != UIBackgroundTaskInvalid) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            [[UIApplication sharedApplication] endBackgroundTask:task];
+        });
+    }
 }
 
 - (void) exfilEndHold {

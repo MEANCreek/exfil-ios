@@ -1734,6 +1734,25 @@ static NSMutableSet* hostList;
     }
 }
 
+#if !TARGET_OS_TV
+/// Back into the held stream, once the old stream's screen has fully gone.
+/// Opening the new one while the old is still leaving keeps the dead one on top.
+- (void)exfilRejoin:(TemporaryApp*)app tries:(NSInteger)tries
+{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!self->_exfilOnScreen || self->_background || self.presentedViewController != nil) return;
+        UINavigationController* nav = self.navigationController;
+        if (nav.transitionCoordinator != nil || nav.topViewController != self || self.view.window == nil) {
+            if (tries > 0) [self exfilRejoin:app tries:tries - 1];
+            return;
+        }
+        Log(LOG_I, @"Rejoining %@ after the app came back", app.name);
+        [self prepareToStreamApp:app];
+        [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
+    });
+}
+#endif
+
 -(void)handleReturnToForeground
 {
     _background = NO;
@@ -1743,12 +1762,7 @@ static NSMutableSet* hostList;
     if (_exfilRejoinUntil != nil && [_exfilRejoinUntil timeIntervalSinceNow] > 0 && _exfilLastApp != nil) {
         TemporaryApp* app = _exfilLastApp;
         _exfilRejoinUntil = nil;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (!self->_exfilOnScreen || self->_background || self.presentedViewController != nil) return;
-            Log(LOG_I, @"Rejoining %@ after the app came back", app.name);
-            [self prepareToStreamApp:app];
-            [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
-        });
+        [self exfilRejoin:app tries:10];
     }
 #endif
     
