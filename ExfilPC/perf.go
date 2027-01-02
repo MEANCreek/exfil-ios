@@ -232,7 +232,13 @@ func doSpeedTestRule(logf func(string, ...any)) error {
 //                                               the PC itself is on Wi-Fi, for its lag report
 //   POST /exfil/sound {"use": id}             → 204 after switching to what's on offer,
 //                                               409 when that isn't on offer (any more)
-// No auth: it sends random bytes and this PC's Tailscale and home addresses, which
+//   GET /exfil/screens                        → {"screens": [{"id", "number", "name", "width",
+//                                                "height", "primary", "virtual"}]}
+//   GET /exfil/screens/picture?id=ID          → a small JPEG of that screen, 404 when it's gone,
+//                                               503 while Windows gives no picture (locked)
+// The screens are private: they answer only over TLS, and only to phones paired with
+// Apollo (403 for anyone else, see screens.go).
+// No auth for the rest: it sends random bytes and this PC's Tailscale and home addresses, which
 // only the home network and the tailnet can reach (see sysAddPortRule). The one
 // thing that can be changed is which of the mixer's own outputs a running stream
 // carries, and only to the one on offer. Requests from web pages are refused.
@@ -296,6 +302,8 @@ func newSpeedTest() *speedTest {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	st.mux.HandleFunc("GET /exfil/screens", handleScreens)
+	st.mux.HandleFunc("GET /exfil/screens/picture", handleScreenPicture)
 	return st
 }
 
@@ -367,7 +375,7 @@ func startSpeedTest() {
 		IdleTimeout:       30 * time.Second,
 	}
 	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(newPhoneListener(ln)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			speedTestMu.Lock()
 			speedTestErr = err
 			speedTestMu.Unlock()

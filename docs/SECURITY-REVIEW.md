@@ -24,6 +24,7 @@ Nothing found lets a stranger reach your PC or your data, and no personal info i
 - Apollo is reached only on `localhost`. The config changes are encoder and bitrate settings only; no security setting is loosened.
 - Pairing still needs the 4-digit PIN typed on the PC.
 - The port 47920 speed test and info service sends only random bytes, the version and the PC's LAN and Tailscale IPs. It is firewalled to the local subnet (Private networks) and Tailscale ranges, and capped at 64 MB and 4 concurrent requests.
+- The same port also answers `/exfil/screens` (the PC's screens and small pictures of them), but only over TLS with a client certificate that Apollo has saved for a paired phone with the view permission. It's checked on every request, so unpairing takes effect at once. The phone checks that the PC shows the Apollo certificate it pinned when pairing. Plain HTTP, web pages and unpaired devices get 403.
 - Updates are user-initiated, HTTPS from GitHub, and checked against SHA256SUMS.
 
 ## Exfil PC: fixed in this pass (unreleased)

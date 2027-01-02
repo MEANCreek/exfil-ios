@@ -3851,6 +3851,9 @@ static UILabel* ExfilLinkLabel(UIColor* color) {
     BOOL _exfilSpeedTestRunning;              // while the bar is being dragged, else 0
     UIButton* _exfilScreensButton;             // pick which PC monitor the stream shows
     NSInteger _exfilShownScreen;               // 1-based monitor picked this session, 0 = Apollo's default
+    NSString* _exfilShownScreenID;             // the same one's name on the PC, when Exfil PC told us
+    ExfilScreenPicker* _exfilScreenPicker;     // the PC screens panel, while it's open
+    UIButton* _exfilScreenPickerDismiss;
     UIView* _exfilWeakBanner;                  // "Weak connection" with lighter-stream choices
     UIView* _exfilSoundBanner;                 // "No sound from your PC" with a retry
     CFTimeInterval _exfilPictureSince;         // when this stream's first picture showed, 0 before
@@ -4531,7 +4534,7 @@ static UILabel* ExfilLinkLabel(UIColor* color) {
         [UIMenu menuWithTitle:@"SOUND PLAYS ON" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:soundItems],
         [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[volume]],
         [UIMenu menuWithTitle:@"SCREEN" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[own, mirrorAction]],
-        [UIMenu menuWithTitle:@"PC screens" image:[UIImage systemImageNamed:@"display.2"] identifier:nil options:0 children:[self exfilScreensMenuItems]],
+        [UIAction actionWithTitle:@"PC screens" image:[UIImage systemImageNamed:@"display.2"] identifier:nil handler:^(UIAction* x) { [weakSelf exfilScreensTapped]; }],
         [UIMenu menuWithTitle:@"Clipboard" image:[UIImage systemImageNamed:@"doc.on.clipboard"] identifier:nil options:0 children:[self exfilClipboardMenuItems]],
     ]];
     NSString* symbol = audio == 1 ? @"desktopcomputer" : audio == 2 ? @"hifispeaker.2" : @"speaker.wave.2";
@@ -4585,42 +4588,109 @@ static UILabel* ExfilLinkLabel(UIColor* color) {
 /// PC screens: for PCs with more than one monitor. Apollo switches which
 /// monitor it streams on Ctrl+Alt+Shift+F1…F13 (F1 = its first display), and
 /// Windows moves the active window to the next monitor on Win+Shift+Right.
+/// Also in Sound and screen, for when the bar is too narrow to show this button.
 - (UIButton*) exfilScreensButton {
     _exfilScreensButton = [self exfilButtonWithSymbol:@"display.2" label:@"PC screens" action:@selector(exfilScreensTapped)];
-    _exfilScreensButton.showsMenuAsPrimaryAction = YES;
-    _exfilScreensButton.menu = [UIMenu menuWithTitle:@"" children:[self exfilScreensMenuItems]];
     return _exfilScreensButton;
 }
 
 - (void) exfilScreensTapped {
+    if (_exfilScreenPicker != nil) { [self exfilCloseScreenPicker]; return; }
+    [self exfilCloseLookPanel];
+    [Utils exfilImpact:UIImpactFeedbackStyleLight];
+    [_exfilFadeTimer invalidate];
+
+    _exfilScreenPickerDismiss = [UIButton buttonWithType:UIButtonTypeCustom];
+    _exfilScreenPickerDismiss.frame = self.view.bounds;
+    _exfilScreenPickerDismiss.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _exfilScreenPickerDismiss.accessibilityLabel = @"Close PC screens";
+    [_exfilScreenPickerDismiss addTarget:self action:@selector(exfilCloseScreenPicker) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:_exfilScreenPickerDismiss];
+
+    ExfilScreenPicker* picker = [[ExfilScreenPicker alloc] initWithShownID:_exfilShownScreenID number:_exfilShownScreen];
+    __weak typeof(self) weakSelf = self;
+    picker.onPick = ^(NSInteger number, NSString* ident, NSString* name) {
+        [weakSelf exfilShowScreen:number ident:ident name:name];
+    };
+    picker.onMoveWindow = ^{ [weakSelf exfilMoveWindowToNextScreen]; };
+    [self.view addSubview:picker];
+    UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
+    NSLayoutConstraint* aboveDock = [picker.bottomAnchor constraintEqualToAnchor:_exfilDock.topAnchor constant:-10];
+    aboveDock.priority = UILayoutPriorityDefaultHigh;   // over the bar if there's no room above it
+    [NSLayoutConstraint activateConstraints:@[
+        aboveDock,
+        [picker.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:8],
+        [picker.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [picker.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-24],
+    ]];
+    _exfilScreenPicker = picker;
+    picker.alpha = 0;
+    [UIView animateWithDuration:0.18 animations:^{ picker.alpha = 1; }];
+    [self exfilLoadScreensFor:picker];
+}
+
+- (void) exfilCloseScreenPicker {
+    if (_exfilScreenPicker == nil) return;
+    UIView* picker = _exfilScreenPicker;
+    _exfilScreenPicker = nil;
+    [_exfilScreenPickerDismiss removeFromSuperview];
+    _exfilScreenPickerDismiss = nil;
+    [UIView animateWithDuration:0.15 animations:^{ picker.alpha = 0; } completion:^(BOOL f) { [picker removeFromSuperview]; }];
     [self wakeExfilControls];
 }
 
-// The screen picker's items; also a submenu of Sound and screen, for when the
-// bar is too narrow to show the PC screens button
-- (NSArray<UIMenuElement*>*) exfilScreensMenuItems {
+/// Asks Exfil PC which screens there are and what's on each, and again every few
+/// seconds for as long as the panel is open.
+- (void) exfilLoadScreensFor:(ExfilScreenPicker*)picker {
+    if (_exfilScreenPicker != picker) return;
+    HttpManager* hMan = [self exfilHttpManager];
     __weak typeof(self) weakSelf = self;
-    NSMutableArray* screens = [NSMutableArray array];
-    for (NSInteger i = 1; i <= 4; i++) {
-        UIAction* a = [UIAction actionWithTitle:[NSString stringWithFormat:@"Screen %ld", (long)i]
-                                          image:[UIImage systemImageNamed:[NSString stringWithFormat:@"%ld.square", (long)i]]
-                                     identifier:nil handler:^(UIAction* x) { [weakSelf exfilShowScreen:i]; }];
-        a.state = _exfilShownScreen == i ? UIMenuElementStateOn : UIMenuElementStateOff;
-        [screens addObject:a];
+    __weak ExfilScreenPicker* weakPicker = picker;
+    void (^again)(void) = ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            ExfilScreenPicker* p = weakPicker;
+            if (p != nil) [weakSelf exfilLoadScreensFor:p];
+        });
+    };
+    if (hMan == nil || [UIApplication sharedApplication].applicationState != UIApplicationStateActive) {
+        if (hMan == nil) [picker showNumbersOnly:@"Still connecting to your PC"];
+        again();
+        return;
     }
-    UIAction* move = [UIAction actionWithTitle:@"Move window to next screen" image:[UIImage systemImageNamed:@"macwindow.on.rectangle"] identifier:nil handler:^(UIAction* x) {
-        [weakSelf exfilMoveWindowToNextScreen];
-    }];
-    move.subtitle = @"Brings the window you're using onto another monitor";
-    return @[
-        [UIMenu menuWithTitle:@"SHOW PC SCREEN" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:screens],
-        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[move]],
-    ];
-}
-
-- (void) refreshExfilScreensMenu {
-    _exfilScreensButton.menu = [UIMenu menuWithTitle:@"" children:[self exfilScreensMenuItems]];
-    [self refreshExfilOutputMenu];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSInteger status = 0;
+        NSData* data = [hMan exfilPCGet:@"screens" status:&status];
+        id reply = data != nil ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        NSArray* list = [reply isKindOfClass:[NSDictionary class]] ? reply[@"screens"] : nil;
+        NSMutableArray<NSDictionary*>* screens = [NSMutableArray array];
+        if ([list isKindOfClass:[NSArray class]]) {
+            for (id s in list) {
+                if ([s isKindOfClass:[NSDictionary class]] && [s[@"id"] isKindOfClass:[NSString class]]) [screens addObject:s];
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (screens.count > 0) {
+                [weakPicker showScreens:screens];
+            } else {
+                [weakPicker showNumbersOnly:status == 403 ? @"Your PC doesn't let this phone view its screens. Allow it in Exfil PC."
+                    : status >= 400 || status == 200 ? @"Your PC couldn't list its screens"
+                    : @"To see your screens here, open the latest Exfil PC on your PC"];
+            }
+        });
+        for (NSDictionary* s in screens) {
+            if (weakPicker == nil) break;   // closed meanwhile
+            NSString* ident = s[@"id"];
+            NSString* query = [ident stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet];
+            NSInteger got = 0;
+            NSData* jpeg = [hMan exfilPCGet:[@"screens/picture?id=" stringByAppendingString:query] status:&got];
+            UIImage* image = jpeg != nil ? [UIImage imageWithData:jpeg] : nil;
+            // An answer without a picture (the PC is locked) clears the old one; no answer leaves it
+            if (image != nil || got > 0) {
+                dispatch_async(dispatch_get_main_queue(), ^{ [weakPicker showPicture:image forScreen:ident]; });
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), again);
+    });
 }
 
 - (void) updateExfilScreensButton {
@@ -4639,13 +4709,14 @@ static void ExfilSendChord(NSArray<NSNumber*>* held, short vk, char mods) {
     });
 }
 
-- (void) exfilShowScreen:(NSInteger)screen {
+- (void) exfilShowScreen:(NSInteger)screen ident:(NSString*)ident name:(NSString*)name {
     [Utils exfilImpact:UIImpactFeedbackStyleLight];
     // Ctrl+Alt+Shift+F<n>: Apollo's shortcut, it never reaches Windows
     ExfilSendChord(@[@0xA2, @0xA4, @0xA0], (short)(0x70 + screen - 1), MODIFIER_CTRL | MODIFIER_ALT | MODIFIER_SHIFT);
     _exfilShownScreen = screen;
-    [self refreshExfilScreensMenu];
-    [self showExfilToast:[NSString stringWithFormat:@"SHOWING PC SCREEN %ld", (long)screen]];
+    _exfilShownScreenID = ident;
+    [self exfilCloseScreenPicker];
+    [self showExfilToast:[@"SHOWING " stringByAppendingString:name.uppercaseString]];
 }
 
 - (void) exfilMoveWindowToNextScreen {
@@ -6999,7 +7070,8 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         [self startExfilHudTimer];
         // A new session starts on Apollo's default monitor again
         self->_exfilShownScreen = 0;
-        [self refreshExfilScreensMenu];
+        self->_exfilShownScreenID = nil;
+        [self exfilCloseScreenPicker];
         self->_exfilWeakShownAt = [NSDate date];   // give a new stream a moment to settle
 #endif
         if (self->_settings.statsOverlay) {
@@ -7246,6 +7318,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
     _exfilSoundWarned = NO;
     _exfilSoundRecovered = NO;
     if (_exfilSoundBanner != nil) [self hideExfilSoundBanner];
+    [self exfilCloseScreenPicker];
     [_exfilStash releaseAll];   // a locked key isn't held in the new session
 
     [_statsUpdateTimer invalidate];

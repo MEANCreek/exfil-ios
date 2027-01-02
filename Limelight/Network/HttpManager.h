@@ -34,6 +34,9 @@
 /// Read/Set permissions). Pass text to set the PC clipboard, nil to read it.
 /// Blocks; status is the HTTP status, or a negative NSURLError code.
 - (NSInteger) exfilClipboardSetText:(NSString*)text result:(NSString**)result;
+/// Asks Exfil PC (port 47920) for something only paired phones may see: both sides
+/// show the certificates they paired with. Blocks; status is as above.
+- (NSData*) exfilPCGet:(NSString*)path status:(NSInteger*)status;
 
 @end
 
