@@ -55,3 +55,5 @@ double ExfilAudioBufferedMs(void);
 double ExfilAudioOutputMs(void);
 // Rebuild this phone's audio output without restarting the stream
 void ExfilAudioRecover(void);
+// What iOS says about this phone's sound right now, for reports
+NSString* ExfilAudioSessionState(void);

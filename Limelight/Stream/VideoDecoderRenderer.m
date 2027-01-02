@@ -27,6 +27,8 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
 static volatile int64_t exfilVideoThreadGeneration;
 NSNotificationName const ExfilDisplayLayerChangedNotification = @"ExfilDisplayLayerChanged";
 
+#define Log LogForReport   // these lines go in the reports people send
+
 @implementation VideoDecoderRenderer {
     StreamView* _view;
     id<ConnectionCallbacks> _callbacks;

@@ -19,6 +19,8 @@
 
 #include <Limelight.h>
 
+#define Log LogForReport   // these lines go in the reports people send
+
 @implementation StreamManager {
     StreamConfiguration* _config;
 

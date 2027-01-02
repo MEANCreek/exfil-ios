@@ -38,7 +38,10 @@ FOUNDATION_EXPORT NSString *const deviceName;
 + (NSData*) randomBytes:(NSInteger)length;
 + (NSString*) bytesToHex:(NSData*)data;
 + (NSData*) hexToBytes:(NSString*) hex;
-+ (void) addHelpOptionToDialog:(UIAlertController*)dialog;
+// Exfil: a Report button that gathers what's needed to fix the error `dialog` shows, and
+// opens the share sheet with it. `details` adds lines about the stream. `done` runs
+// when they're finished, as the dialog's OK would.
++ (void) addReportOptionToDialog:(UIAlertController*)dialog details:(NSString*)details done:(void (^)(void))done;
 + (BOOL) isActiveNetworkVPN;
 + (BOOL) parseAddressPortString:(NSString*)addressPort address:(NSRange*)address port:(NSRange*)port;
 + (NSString*) addressPortStringToAddress:(NSString*)addressPort;

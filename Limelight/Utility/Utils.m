@@ -16,6 +16,7 @@
 #include <poll.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sys/utsname.h>
 
 volatile BOOL ExfilPhoneAudioMuted = NO;
 volatile float ExfilPhoneVolume = 1;
@@ -989,11 +990,74 @@ static BOOL sExfilTrackpadImageLoaded;
 }
 #endif
 
-+ (void) addHelpOptionToDialog:(UIAlertController*)dialog {
 #if !TARGET_OS_TV
-    // tvOS doesn't have a browser
-    [dialog addAction:[UIAlertAction actionWithTitle:@"Help" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
-        [Utils launchUrl:@"https://github.com/moonlight-stream/moonlight-docs/wiki/Troubleshooting"];
+static UIViewController* ExfilTopController(void) {
+    UIWindow* found = nil;
+    for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+        // Not the external monitor's. By content: a restored session's role is another string object
+        if (![scene isKindOfClass:[UIWindowScene class]] ||
+            ![scene.session.role isEqualToString:UIWindowSceneSessionRoleApplication]) continue;
+        for (UIWindow* window in ((UIWindowScene*)scene).windows) {
+            if (window.rootViewController == nil || window.hidden || window.windowLevel != UIWindowLevelNormal) continue;
+            if (found == nil || window.isKeyWindow) found = window;
+        }
+    }
+    UIViewController* top = found.rootViewController;
+    for (UIViewController* next; (next = top.presentedViewController) != nil && !next.isBeingDismissed; ) top = next;
+    return top;
+}
+
+/// What goes above the log
++ (NSString*) exfilReportHeader:(NSString*)title message:(NSString*)message details:(NSString*)details {
+    NSDictionary* info = [NSBundle mainBundle].infoDictionary;
+    struct utsname machine;
+    uname(&machine);
+    CGSize window = ExfilTopController().view.bounds.size;
+    NSMutableArray<NSString*>* lines = [NSMutableArray array];
+    [lines addObject:[NSString stringWithFormat:@"%@: %@", title, message]];
+    [lines addObject:@""];
+    [lines addObject:[NSString stringWithFormat:@"Exfil %@ (%@)", info[@"CFBundleShortVersionString"], info[@"CFBundleVersion"]]];
+    [lines addObject:[NSString stringWithFormat:@"%s, %@ %@, app at %.0f×%.0f", machine.machine,
+                      [UIDevice currentDevice].systemName, [UIDevice currentDevice].systemVersion, window.width, window.height]];
+    [lines addObject:[NSString stringWithFormat:@"Network: %@%@", [Utils exfilOnCellular] ? @"cellular" : @"Wi-Fi or cable",
+                      [Utils isActiveNetworkVPN] ? @", VPN on" : @""]];
+    if (details.length > 0) [lines addObject:details];
+    return ExfilReportRedact([lines componentsJoinedByString:@"\n"]);
+}
+
+/// The share sheet with the report as a text file
++ (void) exfilShareReport:(NSString*)header done:(void (^)(void))done {
+    void (^finish)(void) = ^{ if (done != nil) done(); };
+    UIViewController* from = ExfilTopController();
+    NSURL* file = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:@"Exfil report.txt"];
+    NSString* text = [NSString stringWithFormat:@"%@\n\n%@\n", header, [ExfilReportLines() componentsJoinedByString:@"\n"]];
+    NSError* error = nil;
+    if (from == nil || ![text writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
+        Log(LOG_E, @"Couldn't offer the report: %@", from == nil ? @"no screen to show it on" : error);
+        finish();
+        return;
+    }
+    UIActivityViewController* share = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+    share.popoverPresentationController.sourceView = from.view;
+    share.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(from.view.bounds), CGRectGetMidY(from.view.bounds), 1, 1);
+    share.popoverPresentationController.permittedArrowDirections = 0;
+    __weak UIActivityViewController* weakShare = share;
+    share.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray* items, NSError* shareError) {
+        // Backing out of one app leaves the sheet up
+        if (type == nil || completed || weakShare.presentingViewController == nil) finish();
+    };
+    [from presentViewController:share animated:YES completion:nil];
+}
+#endif
+
++ (void) addReportOptionToDialog:(UIAlertController*)dialog details:(NSString*)details done:(void (^)(void))done {
+#if !TARGET_OS_TV
+    // tvOS has nowhere to share to
+    NSString* title = dialog.title ?: @"";
+    NSString* message = dialog.message ?: @"";
+    [dialog addAction:[UIAlertAction actionWithTitle:@"Report" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
+        NSString* header = [Utils exfilReportHeader:title message:message details:details];
+        [Utils exfilShareReport:header done:done];
     }]];
 #endif
 }

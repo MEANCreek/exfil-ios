@@ -17,6 +17,8 @@
 #import "Utils.h"
 #import "Connection.h"
 
+#define Log LogForReport   // these lines go in the reports people send
+
 #if !TARGET_OS_TV
 #include <Limelight.h>
 // On-screen combat controls for the unfolded, landscape screen: a floating
@@ -7107,6 +7109,13 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
     if (window == nil) {
         return;
     }
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        // Folded shut, locked or away: iOS may refuse the new stream its sound and video, and
+        // the screen may change again on the way back. Restart once the app is in front
+        [self scheduleResizeCheck];
+        _exfilTrayOnlyChange = trayOnly;
+        return;
+    }
     if (_restarting) {
         // Still reconnecting from the last change: look again once that's done
         [self scheduleResizeCheck];
@@ -7331,6 +7340,21 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
 }
 #endif
 
+/// The stream's part of a report
+- (NSString*) exfilReportDetails {
+    NSMutableArray<NSString*>* lines = [NSMutableArray array];
+    StreamConfiguration* c = self.streamConfig;
+    [lines addObject:[NSString stringWithFormat:@"Stream: %d×%d at %d FPS, %d kbps", c.width, c.height, c.frameRate, c.bitRate]];
+    NSString* codec = [_streamMan exfilConnectionStats][@"codec"];
+    if (codec.length > 0) [lines addObject:[@"Codec: " stringByAppendingString:codec]];
+    [lines addObject:[@"Sound: " stringByAppendingString:ExfilAudioSessionState()]];
+#if !TARGET_OS_TV
+    [lines addObject:[NSString stringWithFormat:@"Restart: %@, %ld tries, %ld drops", _exfilAwaitingPicture ? @"under way" : @"no",
+                      (long)_exfilRestartRetries, (long)_exfilDropReconnects]];
+#endif
+    return [lines componentsJoinedByString:@"\n"];
+}
+
 - (void)connectionTerminated:(int)errorCode {
     Log(LOG_I, @"Connection terminated: %d", errorCode);
 
@@ -7428,7 +7452,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         UIAlertController* conTermAlert = [UIAlertController alertControllerWithTitle:title
                                                                               message:message
                                                                        preferredStyle:UIAlertControllerStyleAlert];
-        [Utils addHelpOptionToDialog:conTermAlert];
+        [Utils addReportOptionToDialog:conTermAlert details:[self exfilReportDetails] done:^{ [self returnToMainFrame]; }];
         [conTermAlert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
             [self returnToMainFrame];
         }]];
@@ -7489,7 +7513,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Connection Failed"
                                                                        message:message
                                                                 preferredStyle:UIAlertControllerStyleAlert];
-        [Utils addHelpOptionToDialog:alert];
+        [Utils addReportOptionToDialog:alert details:[self exfilReportDetails] done:^{ [self returnToMainFrame]; }];
         [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
             [self returnToMainFrame];
         }]];
@@ -7520,7 +7544,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Connection Error"
                                                                        message:message
                                                                 preferredStyle:UIAlertControllerStyleAlert];
-        [Utils addHelpOptionToDialog:alert];
+        [Utils addReportOptionToDialog:alert details:[self exfilReportDetails] done:^{ [self returnToMainFrame]; }];
         [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
             [self returnToMainFrame];
         }]];

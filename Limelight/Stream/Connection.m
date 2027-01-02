@@ -24,6 +24,8 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <QuartzCore/QuartzCore.h>
 
+#define Log LogForReport   // these lines go in the reports people send
+
 static void ExfilAudioWatchSession(void);
 
 @implementation Connection {
@@ -82,7 +84,9 @@ static float exfilAudioGain = 1;   // in use right now, moving towards ExfilPhon
 // never take it
 static pthread_mutex_t exfilAudioLock = PTHREAD_MUTEX_INITIALIZER;
 static volatile CFTimeInterval exfilLastAudioSample = 0;
-static volatile CFTimeInterval exfilAudioOpenedAt = 0;
+static volatile CFTimeInterval exfilAudioOpenedAt = 0;   // a stream wants sound since, else 0
+// When to try the output again after iOS refused it, else 0. Under exfilAudioLock to write
+static volatile CFTimeInterval exfilAudioRetryAt = 0;
 // Exfil: since when sound has been arriving from the PC but this phone can't
 // play it (no device, it won't decode, or the device stopped taking it), else 0.
 // A quiet PC sends nothing, which is fine and never counts.
@@ -414,11 +418,12 @@ static BOOL ExfilOutputOpenUnit(void)
     OSStatus status = AudioUnitSetProperty(exfilOutput, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &format, sizeof(format));
     if (status == noErr) status = AudioUnitSetProperty(exfilOutput, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &callback, sizeof(callback));
     if (status == noErr) status = AudioUnitSetProperty(exfilOutput, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &most, sizeof(most));
-    if (status == noErr) status = AudioUnitInitialize(exfilOutput);
-    ExfilAudioActivate(@"opening the output");
-    if (status == noErr) status = AudioOutputUnitStart(exfilOutput);
+    const char* step = "setup";
+    ExfilAudioActivate(@"opening the output");   // first: the unit takes its shape from the session
+    if (status == noErr) { step = "initialize"; status = AudioUnitInitialize(exfilOutput); }
+    if (status == noErr) { step = "start"; status = AudioOutputUnitStart(exfilOutput); }
     if (status != noErr) {
-        Log(LOG_W, @"The output unit didn't open (%d), using SDL", (int)status);
+        Log(LOG_W, @"The output unit didn't open (%s: %d), using SDL", step, (int)status);
         ExfilOutputClose();
         return NO;
     }
@@ -451,6 +456,17 @@ static BOOL ExfilOutputOpen(void)
     SDL_PauseAudioDevice(audioDevice, 0);
     ExfilAudioActivate(@"opening SDL");   // SDL sets the category to lower other apps' sound
     return YES;
+}
+
+#define EXFIL_AUDIO_RETRY 0.7   // seconds between tries while iOS refuses the output
+
+/// What iOS says about sound right now, for the log
+NSString* ExfilAudioSessionState(void)
+{
+    AVAudioSession* session = [AVAudioSession sharedInstance];
+    return [NSString stringWithFormat:@"%@, %.0f Hz, %ld channels, route %@", session.category, session.sampleRate,
+            (long)session.outputNumberOfChannels,
+            [[session.currentRoute.outputs valueForKey:@"portType"] componentsJoinedByString:@"+"]];
 }
 
 int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, void* context, int flags)
@@ -490,17 +506,21 @@ int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, v
     // Start playback
     pthread_mutex_lock(&exfilAudioLock);
     BOOL opened = ExfilOutputOpen();
-    if (opened) exfilAudioOpenedAt = CACurrentMediaTime();
+    exfilAudioOpenedAt = CACurrentMediaTime();
+    exfilAudioRetryAt = opened ? 0 : exfilAudioOpenedAt + EXFIL_AUDIO_RETRY;
     pthread_mutex_unlock(&exfilAudioLock);
-    if (!opened) {
-        ArCleanup();
-        return -1;
-    }
     ExfilAudioWatchSession();
+    if (!opened) {
+        // iOS can refuse sound for a moment, such as while the phone is being closed. The
+        // picture doesn't need it, so that must not end the stream: it's tried again as
+        // sound arrives and when the app comes back to the front
+        Log(LOG_W, @"No audio output yet, starting without sound (session %@)", ExfilAudioSessionState());
+        return 0;
+    }
     AVAudioSession* session = [AVAudioSession sharedInstance];
     Log(LOG_I, @"Audio open (%@): %d Hz, %d channels, route %@, %.1f ms at a time, %.0f ms to the ear",
         exfilOutput != NULL ? @"direct" : @"SDL", opusConfig->sampleRate, opusConfig->channelCount,
-        [session.currentRoute.outputs valueForKey:@"portType"], session.IOBufferDuration * 1000, session.outputLatency * 1000);
+        [[session.currentRoute.outputs valueForKey:@"portType"] componentsJoinedByString:@"+"], session.IOBufferDuration * 1000, session.outputLatency * 1000);
     
     return 0;
 }
@@ -508,10 +528,22 @@ int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, v
 // Exfil: sound that stops for good after a phone call, Siri, an alarm, AirPods
 // connecting, or iOS restarting its audio service, was one way a stream ended up
 // silent. These bring it back without restarting the stream.
+static void ExfilAudioReopenLocked(NSString* why)
+{
+    ExfilOutputClose();
+    ExfilPlayoutReset(&exfilPlayout);
+    BOOL opened = ExfilOutputOpen();
+    exfilAudioRetryAt = opened ? 0 : CACurrentMediaTime() + EXFIL_AUDIO_RETRY;
+    Log(opened ? LOG_I : LOG_E, @"Audio device %@ (%@; %@)", opened ? @"reopened" : @"didn't reopen", why, ExfilAudioSessionState());
+}
+
 static void ExfilAudioKick(NSString* why)
 {
     pthread_mutex_lock(&exfilAudioLock);
-    if (exfilOutput != NULL || audioDevice != 0) {
+    if (exfilAudioOpenedAt > 0 && exfilOutput == NULL && audioDevice == 0) {
+        ExfilAudioReopenLocked(why);   // it never opened
+    }
+    else if (exfilOutput != NULL || audioDevice != 0) {
         ExfilAudioActivate(why);
         OSStatus status = noErr;
         if (exfilOutput != NULL) {
@@ -524,6 +556,7 @@ static void ExfilAudioKick(NSString* why)
         }
         ExfilPlayoutReset(&exfilPlayout);
         Log(LOG_I, @"Audio resumed (%@): %d", why, (int)status);
+        if (status != noErr) ExfilAudioReopenLocked(why);
     }
     pthread_mutex_unlock(&exfilAudioLock);
 }
@@ -532,13 +565,32 @@ static void ExfilAudioKick(NSString* why)
 static void ExfilAudioReopen(NSString* why)
 {
     pthread_mutex_lock(&exfilAudioLock);
-    if (exfilAudioOpenedAt > 0) {
-        ExfilOutputClose();
-        ExfilPlayoutReset(&exfilPlayout);
-        BOOL opened = ExfilOutputOpen();
-        Log(opened ? LOG_I : LOG_E, @"Audio device %@ (%@)", opened ? @"reopened" : @"didn't reopen", why);
-    }
+    if (exfilAudioOpenedAt > 0) ExfilAudioReopenLocked(why);
     pthread_mutex_unlock(&exfilAudioLock);
+}
+
+// Sound is arriving but iOS refused the output earlier: see if it allows it now
+static void ExfilAudioRetry(void)
+{
+    exfilAudioRetryAt = CACurrentMediaTime() + EXFIL_AUDIO_RETRY;   // one at a time
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        pthread_mutex_lock(&exfilAudioLock);
+        if (exfilAudioOpenedAt > 0 && exfilOutput == NULL && audioDevice == 0) ExfilAudioReopenLocked(@"trying again");
+        pthread_mutex_unlock(&exfilAudioLock);
+    });
+}
+
+// Gives the audio session back once no stream has wanted it for a while. Not between the two
+// halves of a reconnect: iOS may refuse to hand it back while the phone is being folded
+static void ExfilAudioRest(void)
+{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        pthread_mutex_lock(&exfilAudioLock);
+        if (exfilAudioOpenedAt == 0) {
+            [[AVAudioSession sharedInstance] setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
+        }
+        pthread_mutex_unlock(&exfilAudioLock);
+    });
 }
 
 // 5 ms at a time crackles when a phone is too busy to keep up: settle for 10
@@ -640,7 +692,7 @@ void ArCleanup(void)
     
     pthread_mutex_lock(&exfilAudioLock);
     exfilAudioOpenedAt = 0;
-    BOOL direct = exfilOutput != NULL;
+    exfilAudioRetryAt = 0;
     ExfilOutputClose();
     pthread_mutex_unlock(&exfilAudioLock);
     ExfilPlayoutFree(&exfilPlayout);   // the output is closed, so nothing pulls any more
@@ -652,7 +704,7 @@ void ArCleanup(void)
     }
     
     if (SDL_WasInit(SDL_INIT_AUDIO) != 0) SDL_QuitSubSystem(SDL_INIT_AUDIO);
-    if (direct) [[AVAudioSession sharedInstance] setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
+    ExfilAudioRest();
 }
 
 void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
@@ -667,6 +719,9 @@ void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
         exfilAudioTroubleSince = 0;
         return;
     }
+
+    CFTimeInterval retryAt = exfilAudioRetryAt;
+    if (retryAt > 0 && arrived >= retryAt) ExfilAudioRetry();
 
     // Way behind (the phone stalled): skip ahead rather than play old sound
     if (LiGetPendingAudioDuration() > 120) {
@@ -742,8 +797,14 @@ void ClLogMessage(const char* format, ...)
 {
     va_list va;
     va_start(va, format);
+    char text[512];
+    va_list again;
+    va_copy(again, va);
+    vsnprintf(text, sizeof(text), format, again);
+    va_end(again);
     vfprintf(stderr, format, va);
     va_end(va);
+    ExfilReportNote(text);
 }
 
 void ClRumble(unsigned short controllerNumber, unsigned short lowFreqMotor, unsigned short highFreqMotor)
