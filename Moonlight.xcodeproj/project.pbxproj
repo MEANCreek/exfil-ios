@@ -16,6 +16,8 @@
 		E7F11A000000000000000103 /* RemotePlayGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A000000000000000003 /* RemotePlayGuide.swift */; };
 		E7F11A000000000000000104 /* SpeedTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A000000000000000004 /* SpeedTest.swift */; };
 		E7F11A0000000000000001F1 /* ScreenPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A0000000000000000F1 /* ScreenPicker.swift */; };
+		E7F11A0000000000000001F3 /* TrackpadBackground.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A0000000000000000F3 /* TrackpadBackground.swift */; };
+		E7F11A0000000000000001F2 /* ThemeArt.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A0000000000000000F2 /* ThemeArt.swift */; };
 		E7F11A000000000000000105 /* ControllerMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A000000000000000005 /* ControllerMap.swift */; };
 		E7F11A000000000000000106 /* ExfilTerms.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7F11A000000000000000006 /* ExfilTerms.swift */; };
 		E7F11A0000000000000000D2 /* TERMS.md in Resources */ = {isa = PBXBuildFile; fileRef = E7F11A0000000000000000D1 /* TERMS.md */; };
@@ -191,6 +193,8 @@
 		E7F11A000000000000000003 /* RemotePlayGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePlayGuide.swift; sourceTree = "<group>"; };
 		E7F11A000000000000000004 /* SpeedTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeedTest.swift; sourceTree = "<group>"; };
 		E7F11A0000000000000000F1 /* ScreenPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenPicker.swift; sourceTree = "<group>"; };
+		E7F11A0000000000000000F3 /* TrackpadBackground.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackpadBackground.swift; sourceTree = "<group>"; };
+		E7F11A0000000000000000F2 /* ThemeArt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeArt.swift; sourceTree = "<group>"; };
 		E7F11A000000000000000005 /* ControllerMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControllerMap.swift; sourceTree = "<group>"; };
 		E7F11A000000000000000006 /* ExfilTerms.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExfilTerms.swift; sourceTree = "<group>"; };
 		E7F11A0000000000000000D1 /* TERMS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = TERMS.md; path = docs/TERMS.md; sourceTree = SOURCE_ROOT; };
@@ -408,6 +412,8 @@
 				E7F11A000000000000000003 /* RemotePlayGuide.swift */,
 				E7F11A000000000000000004 /* SpeedTest.swift */,
 				E7F11A0000000000000000F1 /* ScreenPicker.swift */,
+				E7F11A0000000000000000F3 /* TrackpadBackground.swift */,
+				E7F11A0000000000000000F2 /* ThemeArt.swift */,
 				E7F11A000000000000000005 /* ControllerMap.swift */,
 				E7F11A000000000000000006 /* ExfilTerms.swift */,
 			);
@@ -950,6 +956,8 @@
 				E7F11A000000000000000103 /* RemotePlayGuide.swift in Sources */,
 				E7F11A000000000000000104 /* SpeedTest.swift in Sources */,
 				E7F11A0000000000000001F1 /* ScreenPicker.swift in Sources */,
+				E7F11A0000000000000001F3 /* TrackpadBackground.swift in Sources */,
+				E7F11A0000000000000001F2 /* ThemeArt.swift in Sources */,
 				E7F11A000000000000000105 /* ControllerMap.swift in Sources */,
 				E7F11A000000000000000106 /* ExfilTerms.swift in Sources */,
 				FB290D0719B2C406004C83CF /* Limelight.xcdatamodeld in Sources */,

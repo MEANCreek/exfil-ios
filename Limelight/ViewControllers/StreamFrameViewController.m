@@ -1781,8 +1781,7 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
     NSTimer* _dragTimer;
     UILabel* _label;
     UILabel* _hint;
-    UIImageView* _picture;   // the background you chose, if any
-    UIView* _dim;            // darkens it so the pad still reads as a pad
+    ExfilTrackpadBackdrop* _backdrop;   // the theme's artwork, or the photo you chose for it
     UIView* _press;          // tint while dragging
     UITouch* _steering;      // while dragging: the finger that moves the item; another can take over
 }
@@ -1792,15 +1791,8 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
         self.multipleTouchEnabled = YES;
         [Utils styleExfilPanel:self];
         self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035];
-        _picture = [[UIImageView alloc] init];
-        _picture.contentMode = UIViewContentModeScaleAspectFill;
-        _picture.clipsToBounds = YES;
-        _picture.userInteractionEnabled = NO;
-        [self addSubview:_picture];
-        _dim = [[UIView alloc] init];
-        _dim.backgroundColor = UIColor.blackColor;
-        _dim.userInteractionEnabled = NO;
-        [self addSubview:_dim];
+        _backdrop = [[ExfilTrackpadBackdrop alloc] initWithFrame:CGRectZero];
+        [self addSubview:_backdrop];
         _press = [[UIView alloc] init];
         _press.alpha = 0;
         _press.userInteractionEnabled = NO;
@@ -1833,26 +1825,25 @@ static void ExfilPresentAddButton(UIViewController* host, ExfilCombatOverlay* ov
 }
 
 - (void) applyExfilLook {
-    UIImage* image = [Utils exfilTrackpadImage];
-    _picture.image = image;
-    _picture.hidden = image == nil;
-    _dim.hidden = image == nil;
-    _dim.alpha = [Utils exfilTrackpadDim];
+    [_backdrop reload];
+    BOOL photo = _backdrop.hasPhoto;
     _press.backgroundColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.14];
     BOOL labels = [Utils exfilTrackpadLabels];
     _label.hidden = !labels;
     // On a picture the words need to be brighter to read
     _label.attributedText = [[NSAttributedString alloc] initWithString:@"TRACKPAD" attributes:@{
         NSFontAttributeName: [Utils exfilFontOfSize:15], NSKernAttributeName: @3,
-        NSForegroundColorAttributeName: [[Utils exfilKhaki] colorWithAlphaComponent:image != nil ? 0.75 : 0.35] }];
-    _hint.textColor = [[Utils exfilBone] colorWithAlphaComponent:image != nil ? 0.6 : 0.3];
+        NSForegroundColorAttributeName: [[Utils exfilKhaki] colorWithAlphaComponent:photo ? 0.75 : 0.45] }];
+    _hint.textColor = [[Utils exfilBone] colorWithAlphaComponent:photo ? 0.6 : 0.4];
     [self setNeedsLayout];
 }
 
 - (void) layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
-    for (UIView* v in @[_picture, _dim, _press]) {
+    // So the background editor can show this shape
+    if (self.window != nil && !self.hidden) [ExfilTrackpadPhotos padIsShown:self.bounds.size on:self.window.bounds.size];
+    for (UIView* v in @[_backdrop, _press]) {
         v.frame = self.bounds;
         v.layer.cornerRadius = self.layer.cornerRadius;
         v.layer.cornerCurve = self.layer.cornerCurve;
@@ -3762,6 +3753,11 @@ static UILabel* ExfilLinkLabel(UIColor* color) {
         self.backgroundColor = [Utils exfilBarColor];
         self.userInteractionEnabled = NO;
         self.accessibilityViewIsModal = NO;
+
+        ExfilThemeArtView* art = [[ExfilThemeArtView alloc] initWithStrength:0.4];
+        art.frame = self.bounds;
+        art.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self addSubview:art];
 
         _brackets = [CAShapeLayer layer];
         _brackets.strokeColor = [[Utils exfilKhaki] colorWithAlphaComponent:0.5].CGColor;

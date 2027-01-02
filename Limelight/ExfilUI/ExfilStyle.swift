@@ -16,7 +16,7 @@ enum GS {
     static let bad = Color(red: 0.95, green: 0.40, blue: 0.33)
     static var ink: Color { Color(uiColor: Utils.exfilInk()) }
     static let card = Color(white: 1, opacity: 0.06)
-    static let line = Color(white: 1, opacity: 0.09)
+    static var line: Color { Color(uiColor: Utils.exfilLineColor()) }
 
     static func din(_ size: CGFloat) -> Font { Font(Utils.exfilFont(ofSize: size)) }
     static func body(_ size: CGFloat) -> Font { Font(Utils.exfilBodyFont(ofSize: size)) }
@@ -27,14 +27,15 @@ enum GS {
                                     Color(uiColor: Utils.exfilBarColor()),
                                     Color.black],
                            startPoint: .top, endPoint: .bottom)
-            // Soft olive glow from the top instead of the old stash grid
+            // A soft glow from the top, and the theme's artwork
             RadialGradient(colors: [khaki.opacity(0.10), .clear], center: .top, startRadius: 0, endRadius: 520)
+            ThemeArtBackdrop()
         }
         .ignoresSafeArea()
     }
 
-    static let corner: CGFloat = 14
-    static let smallCorner: CGFloat = 9
+    static var corner: CGFloat { Utils.exfilCorner() }
+    static var smallCorner: CGFloat { Utils.exfilSmallCorner() }
 }
 
 /// Small L-shaped marks on each corner of a panel

@@ -290,6 +290,7 @@ static NSInteger exfilSessionSkin = -1;
     switch ([self exfilSkin]) {
         case ExfilSkinClean: return ExfilRGB(0.36, 0.86, 0.56);
         case ExfilSkinNeon:  return ExfilRGB(0.45, 1.00, 0.62);
+        case ExfilSkinEmber: return ExfilRGB(0.80, 0.90, 0.36);
         default:             return ExfilRGB(0.47, 1.00, 0.43);
     }
 }
@@ -310,11 +311,32 @@ static NSInteger exfilSessionSkin = -1;
     [[self exfilSurface] getRed:&r green:&g blue:&b alpha:&a];
     return [UIColor colorWithRed:MIN(1, r * k) green:MIN(1, g * k) blue:MIN(1, b * k) alpha:1];
 }
-+ (CGFloat) exfilCorner { return 14; }
-+ (CGFloat) exfilSmallCorner { return 9; }
-+ (UIColor*) exfilHairline { return [UIColor colorWithWhite:1 alpha:0.10]; }
+// Cut square for Tactical, rounder for the softer themes
++ (CGFloat) exfilCorner {
+    switch ([self exfilSkin]) {
+        case ExfilSkinClean: return 18;
+        case ExfilSkinNeon:  return 12;
+        case ExfilSkinEmber: return 16;
+        default:             return 8;
+    }
+}
++ (CGFloat) exfilSmallCorner {
+    switch ([self exfilSkin]) {
+        case ExfilSkinClean: return 12;
+        case ExfilSkinNeon:  return 8;
+        case ExfilSkinEmber: return 10;
+        default:             return 5;
+    }
+}
+/// Edges catch a little of the accent
++ (UIColor*) exfilEdgeWithAlpha:(CGFloat)alpha {
+    CGFloat r, g, b, a;
+    if (![[self exfilKhaki] getRed:&r green:&g blue:&b alpha:&a]) return [UIColor colorWithWhite:1 alpha:alpha];
+    return [UIColor colorWithRed:(r * 2 + 1) / 3 green:(g * 2 + 1) / 3 blue:(b * 2 + 1) / 3 alpha:alpha];
+}
++ (UIColor*) exfilHairline { return [self exfilEdgeWithAlpha:[self exfilSkin] == ExfilSkinNeon ? 0.26 : 0.18]; }
 + (UIColor*) exfilPanelColor { return [[self exfilShade:1.2] colorWithAlphaComponent:0.94]; }
-+ (UIColor*) exfilLineColor { return [UIColor colorWithWhite:1 alpha:0.09]; }
++ (UIColor*) exfilLineColor { return [self exfilEdgeWithAlpha:[self exfilSkin] == ExfilSkinNeon ? 0.24 : 0.15]; }
 
 static NSString* const kExfilBracketsName = @"ExfilBrackets";
 
@@ -516,11 +538,12 @@ static NSString* const kExfilGradientName = @"ExfilGradient";
 }
 
 + (void) applyExfilBackgroundToView:(UIView*)view {
-    // Clean near-black gradient. An empty pass-through view keeps the old
-    // tag at the very back so cards still slot in above it.
-    UIView* grainView = [[UIView alloc] initWithFrame:view.bounds];
+    // A near-black gradient with the theme's artwork over it, at the very back
+    // (cards slot in above it)
+    UIView* grainView = [[ExfilThemeArtView alloc] initWithStrength:0.5];
+    grainView.frame = view.bounds;
     grainView.userInteractionEnabled = NO;
-    grainView.tag = 7799; // Exfil background grain
+    grainView.tag = 7799; // Exfil background artwork
     grainView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [view insertSubview:grainView atIndex:0];
     view.backgroundColor = [UIColor blackColor];
@@ -545,6 +568,10 @@ static NSString* const kExfilGradientName = @"ExfilGradient";
             layer.frame = view.bounds;
             [CATransaction commit];
         }
+    }
+    // In a scrolling screen (Settings) the artwork stays put behind the rows too
+    for (UIView* v in view.subviews) {
+        if (v.tag == 7799 && !CGRectEqualToRect(v.frame, view.bounds)) v.frame = view.bounds;
     }
 }
 
@@ -935,44 +962,6 @@ static NSInteger ExfilClampedInteger(NSString* key, NSInteger fallback, NSIntege
 + (NSInteger) exfilMacroTextSize { return ExfilClampedInteger(@"ExfilMacroTextSize", 1, 0, 2); }
 + (void) setExfilMacroTextSize:(NSInteger)v { ExfilSetInteger(@"ExfilMacroTextSize", v); }
 
-static NSURL* ExfilTrackpadImageURL(void) {
-    NSURL* dir = [[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"Exfil"];
-    [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    return [dir URLByAppendingPathComponent:@"trackpad-background.jpg"];
-}
-static UIImage* sExfilTrackpadImage;
-static BOOL sExfilTrackpadImageLoaded;
-+ (UIImage*) exfilTrackpadImage {
-    if (!sExfilTrackpadImageLoaded) {
-        sExfilTrackpadImageLoaded = YES;
-        NSData* data = [NSData dataWithContentsOfURL:ExfilTrackpadImageURL()];
-        sExfilTrackpadImage = data != nil ? [UIImage imageWithData:data] : nil;
-    }
-    return sExfilTrackpadImage;
-}
-+ (void) setExfilTrackpadImage:(UIImage*)image {
-    NSURL* url = ExfilTrackpadImageURL();
-    if (image == nil) {
-        [NSFileManager.defaultManager removeItemAtURL:url error:nil];
-        sExfilTrackpadImage = nil;
-    } else {
-        // Shrink big photos: the pad is at most a few hundred points across
-        CGFloat longest = MAX(image.size.width, image.size.height);
-        CGFloat k = longest > 1600 ? 1600 / longest : 1;
-        CGSize size = CGSizeMake(round(image.size.width * k), round(image.size.height * k));
-        UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat preferredFormat];
-        format.scale = 1;
-        UIImage* small = [[[UIGraphicsImageRenderer alloc] initWithSize:size format:format] imageWithActions:^(UIGraphicsImageRendererContext* ctx) {
-            [image drawInRect:CGRectMake(0, 0, size.width, size.height)];
-        }];
-        [UIImageJPEGRepresentation(small, 0.85) writeToURL:url atomically:YES];
-        sExfilTrackpadImage = small;
-    }
-    sExfilTrackpadImageLoaded = YES;
-    ExfilLookChanged();
-}
-+ (double) exfilTrackpadDim { return ExfilClampedDouble(@"ExfilTrackpadDim", 0.45, 0, 0.85); }
-+ (void) setExfilTrackpadDim:(double)v { ExfilSetDouble(@"ExfilTrackpadDim", v); }
 + (BOOL) exfilTrackpadLabels { return [ExfilDefault(@"ExfilTrackpadLabels", @YES) boolValue]; }
 + (void) setExfilTrackpadLabels:(BOOL)on { [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"ExfilTrackpadLabels"]; ExfilLookChanged(); }
 
@@ -981,10 +970,10 @@ static BOOL sExfilTrackpadImageLoaded;
                             @"ExfilDockOpacity", @"ExfilDockSize", @"ExfilHudTextSize", @"ExfilHudOpacity",
                             @"ExfilStashOpacity", @"ExfilStripOpacity",
                             @"ExfilHudCorner", @"ExfilStripSide", @"ExfilStripLength", @"ExfilMacroStyle",
-                            @"ExfilMacroTextSize", @"ExfilTrackpadDim", @"ExfilTrackpadLabels"]) {
+                            @"ExfilMacroTextSize", @"ExfilTrackpadLabels"]) {
         [[NSUserDefaults standardUserDefaults] removeObjectForKey:key];
     }
-    [self setExfilTrackpadImage:nil];   // posts the change
+    [ExfilTrackpadPhotos removeAll];   // posts the change
 }
 
 + (void) exfilSelectionTick {

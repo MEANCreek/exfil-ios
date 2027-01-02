@@ -16,7 +16,6 @@
 
 #import <VideoToolbox/VideoToolbox.h>
 #import <AVFoundation/AVFoundation.h>
-#import <PhotosUI/PhotosUI.h>
 
 #if !TARGET_OS_TV
 /// A slider with its "NAME   VALUE" label, for the Make it yours rows
@@ -161,7 +160,7 @@ static const NSInteger kExfilSectionTag = 7701;     // a card's title
     NSMutableArray<UIControl*>* _tiles;
 }
 - (instancetype) init {
-    if ((self = [super initWithFrame:CGRectMake(0, 0, 300, 2 * 92 + 10)])) {
+    if ((self = [super initWithFrame:CGRectMake(0, 0, 300, 2 * 108 + 10)])) {
         _tiles = [NSMutableArray array];
         _skinIndex = [Utils exfilHomeSkin];
         for (NSInteger i = 0; i < [Utils exfilSkinCount]; i++) {
@@ -173,18 +172,20 @@ static const NSInteger kExfilSectionTag = 7701;     // a card's title
             tile.layer.cornerRadius = 14;
             tile.layer.cornerCurve = kCACornerCurveContinuous;
             tile.clipsToBounds = YES;
-            tile.accessibilityLabel = [NSString stringWithFormat:@"%@ skin: %@", [Utils exfilSkinName:skin], [Utils exfilSkinDetail:skin]];
+            tile.accessibilityLabel = [NSString stringWithFormat:@"%@ theme: %@", [Utils exfilSkinName:skin], [Utils exfilSkinDetail:skin]];
             tile.accessibilityTraits = UIAccessibilityTraitButton;
             tile.isAccessibilityElement = YES;
 
-            // A soft wash of the skin's accent from the corner
-            CAGradientLayer* glow = [CAGradientLayer layer];
-            glow.type = kCAGradientLayerRadial;
-            glow.colors = @[(id)[accent colorWithAlphaComponent:0.28].CGColor, (id)[accent colorWithAlphaComponent:0].CGColor];
-            glow.startPoint = CGPointMake(1, 0);
-            glow.endPoint = CGPointMake(0, 1.1);
-            glow.name = @"glow";
-            [tile.layer addSublayer:glow];
+            // The theme's own artwork, fading out behind the words
+            ExfilThemeArtView* art = [[ExfilThemeArtView alloc] initWithSkin:skin strength:1];
+            art.tag = 14;
+            art.detail = 0.5;
+            [tile addSubview:art];
+            CAGradientLayer* fade = [CAGradientLayer layer];
+            fade.colors = @[(id)[[Utils exfilSurfaceForSkin:skin] colorWithAlphaComponent:0].CGColor, (id)[[Utils exfilSurfaceForSkin:skin] colorWithAlphaComponent:0.62].CGColor];
+            fade.locations = @[@0.25, @0.75];
+            fade.name = @"fade";
+            [tile.layer addSublayer:fade];
 
             UIView* swatch = [[UIView alloc] init];
             swatch.backgroundColor = accent;
@@ -223,15 +224,16 @@ static const NSInteger kExfilSectionTag = 7701;     // a card's title
 }
 - (void) layoutSubviews {
     [super layoutSubviews];
-    CGFloat gap = 10, w = floor((self.bounds.size.width - gap) / 2), h = 92;
+    CGFloat gap = 10, w = floor((self.bounds.size.width - gap) / 2), h = 108;
     for (UIControl* tile in _tiles) {
         NSInteger i = tile.tag;
         tile.frame = CGRectMake((i % 2) * (w + gap), (i / 2) * (h + gap), w, h);
-        for (CALayer* l in tile.layer.sublayers) if ([l.name isEqualToString:@"glow"]) l.frame = tile.bounds;
+        for (CALayer* l in tile.layer.sublayers) if ([l.name isEqualToString:@"fade"]) l.frame = tile.bounds;
+        [tile viewWithTag:14].frame = tile.bounds;
         [tile viewWithTag:10].frame = CGRectMake(14, 16, 22, 10);
         [tile viewWithTag:13].frame = CGRectMake(w - 32, 10, 22, 22);
-        [tile viewWithTag:11].frame = CGRectMake(14, 34, w - 28, 24);
-        [tile viewWithTag:12].frame = CGRectMake(14, 58, w - 28, 28);
+        [tile viewWithTag:11].frame = CGRectMake(14, 50, w - 28, 24);
+        [tile viewWithTag:12].frame = CGRectMake(14, 74, w - 28, 28);
     }
 }
 - (void) refresh {
@@ -255,7 +257,7 @@ static const NSInteger kExfilSectionTag = 7701;     // a card's title
 }
 @end
 
-@interface SettingsViewController () <UIColorPickerViewControllerDelegate, PHPickerViewControllerDelegate>
+@interface SettingsViewController () <UIColorPickerViewControllerDelegate>
 @end
 
 @implementation SettingsViewController {
@@ -1179,14 +1181,16 @@ BOOL isCustomResolution(CGSize res) {
 
     NSArray* rows = @[
         section,
-        [self exfilSection:@"SKIN"],
+        [self exfilSection:@"THEME"],
         skins,
         [self exfilHeading:@"MATCH THE GAME YOU OPEN"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilSkinMatchGames] ? 1 : 0 action:@selector(exfilMatchGamesChanged:)],
         [self exfilSection:@"MAKE IT YOURS"],
         [self exfilHeading:@"ACCENT COLOUR"],
         [self exfilCardButton:@"PICK A COLOUR" symbol:@"paintpalette" action:@selector(exfilPickAccentTapped)],
-        [Utils exfilCustomAccent] != nil ? [self exfilCardButton:@"BACK TO THE SKIN'S COLOUR" symbol:@"arrow.uturn.backward" action:@selector(exfilClearAccentTapped)] : (id)[NSNull null],
+        [Utils exfilCustomAccent] != nil ? [self exfilCardButton:@"BACK TO THE THEME'S COLOUR" symbol:@"arrow.uturn.backward" action:@selector(exfilClearAccentTapped)] : (id)[NSNull null],
+        [self exfilHeading:@"EACH THEME HAS ITS OWN"],
+        [self exfilCardButton:@"TRACKPAD PHOTO" symbol:@"photo" action:@selector(exfilTrackpadBackgroundTapped)],
         [self exfilCardButton:@"RESET THE LOOK" symbol:@"arrow.counterclockwise" action:@selector(exfilResetLookTapped)],
         [self exfilSection:@"ON-SCREEN CONTROLLER"],
         [self exfilHeading:@"BUTTON STYLE"],
@@ -1215,12 +1219,6 @@ BOOL isCustomResolution(CGSize res) {
         _exfilPointerLabel, pointer,
         [self exfilHeading:@"POINTER ACCELERATION"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilPointerAcceleration] ? 1 : 0 action:@selector(exfilAccelerationChanged:)],
-        [self exfilHeading:@"TRACKPAD PICTURE"],
-        [self exfilCardButton:[Utils exfilTrackpadImage] != nil ? @"CHANGE PICTURE" : @"CHOOSE A PICTURE" symbol:@"photo" action:@selector(exfilPickTrackpadImageTapped)],
-        [Utils exfilTrackpadImage] != nil ? [self exfilCardButton:@"REMOVE PICTURE" symbol:@"xmark.circle" action:@selector(exfilRemoveTrackpadImageTapped)] : (id)[NSNull null],
-        [self exfilValueSliderNamed:@"PICTURE DIMMING" min:0 max:0.85 value:[Utils exfilTrackpadDim] step:0.05
-                             format:^NSString*(double v) { return [NSString stringWithFormat:@"%d%%", (int)round(v * 100)]; }
-                           onChange:^(double v) { [Utils setExfilTrackpadDim:v]; }],
         [self exfilHeading:@"WORDS ON THE TRACKPAD"],
         [self exfilSegments:@[@"Off", @"On"] selected:[Utils exfilTrackpadLabels] ? 1 : 0 action:@selector(exfilTrackpadLabelsChanged:)],
         [self exfilHeading:@"SCROLL STRIP SIDE (SIDEWAYS)"],
@@ -1488,7 +1486,7 @@ BOOL isCustomResolution(CGSize res) {
 
 - (void) exfilResetLookTapped {
     UIAlertController* ask = [UIAlertController alertControllerWithTitle:@"Reset the look?"
-                                                                 message:@"Colour, controller, control bar, status bar, scroll strip, keybind buttons and trackpad picture go back to how Exfil came."
+                                                                 message:@"Colour, controller, control bar, status bar, scroll strip, keybind buttons and every theme's trackpad background go back to how Exfil came."
                                                           preferredStyle:UIAlertControllerStyleAlert];
     [ask addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [ask addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* a) {
@@ -1518,34 +1516,11 @@ BOOL isCustomResolution(CGSize res) {
 - (void) exfilMacroTextChanged:(UIControl*)c { [Utils exfilSelectionTick]; [Utils setExfilMacroTextSize:[(id)c selectedSegmentIndex]]; }
 - (void) exfilTrackpadLabelsChanged:(UIControl*)c { [Utils exfilSelectionTick]; [Utils setExfilTrackpadLabels:[(id)c selectedSegmentIndex] == 1]; }
 
-- (void) exfilPickTrackpadImageTapped {
+- (void) exfilTrackpadBackgroundTapped {
     [Utils exfilImpact:UIImpactFeedbackStyleLight];
-    PHPickerConfiguration* config = [[PHPickerConfiguration alloc] init];
-    config.filter = [PHPickerFilter imagesFilter];
-    config.selectionLimit = 1;
-    PHPickerViewController* picker = [[PHPickerViewController alloc] initWithConfiguration:config];
-    picker.delegate = self;
-    [self presentViewController:picker animated:YES completion:nil];
-}
-
-- (void) picker:(PHPickerViewController*)picker didFinishPicking:(NSArray<PHPickerResult*>*)results {
-    [picker dismissViewControllerAnimated:YES completion:nil];
-    NSItemProvider* item = results.firstObject.itemProvider;
-    if (item == nil || ![item canLoadObjectOfClass:[UIImage class]]) return;
-    [item loadObjectOfClass:[UIImage class] completionHandler:^(id<NSItemProviderReading> object, NSError* error) {
-        if (![(NSObject*)object isKindOfClass:[UIImage class]]) return;
-        UIImage* image = (UIImage*)object;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [Utils setExfilTrackpadImage:image];
-            [self exfilRebuildForLook:^{}];   // the buttons' titles change
-        });
-    }];
-}
-
-- (void) exfilRemoveTrackpadImageTapped {
-    if ([Utils exfilTrackpadImage] == nil) return;
-    [Utils exfilImpact:UIImpactFeedbackStyleLight];
-    [self exfilRebuildForLook:^{ [Utils setExfilTrackpadImage:nil]; }];
+    ExfilTrackpadBackgroundEditor* editor = [[ExfilTrackpadBackgroundEditor alloc] init];
+    editor.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:editor animated:YES completion:nil];
 }
 
 - (void) updateExfilPointerLabel {

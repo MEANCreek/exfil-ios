@@ -64,7 +64,8 @@ FOUNDATION_EXPORT NSString *const deviceName;
 
 #if !TARGET_OS_TV
 // Exfil's look: dark olive-black, worn khaki, a green flare accent.
-// Skins: the whole look (accent, text, surfaces, lettering) follows the chosen one
+// Skins ("themes" in the app): the whole look (accent, text, surfaces, lettering, corners,
+// artwork) follows the chosen one. Each has its own trackpad background: TrackpadBackground.swift
 typedef NS_ENUM(NSInteger, ExfilSkin) {
     ExfilSkinTactical = 0,   // olive and khaki, stencil lettering: Tarkov, shooters, survival
     ExfilSkinClean,          // graphite and blue, SF lettering: remote work, everyday PC use
@@ -227,10 +228,6 @@ extern NSString* const ExfilSkinChangedNotification;
 + (void) setExfilMacroStyle:(NSInteger)style;
 + (NSInteger) exfilMacroTextSize;    // 0 small, 1 regular, 2 large
 + (void) setExfilMacroTextSize:(NSInteger)size;
-+ (UIImage*) exfilTrackpadImage;     // nil when none was chosen
-+ (void) setExfilTrackpadImage:(UIImage*)image;     // nil removes it
-+ (double) exfilTrackpadDim;         // darkening over the picture, 0 ... 0.85, default 0.45
-+ (void) setExfilTrackpadDim:(double)value;
 + (BOOL) exfilTrackpadLabels;        // "TRACKPAD" and the gesture hint on the pad
 + (void) setExfilTrackpadLabels:(BOOL)on;
 + (void) resetExfilLook;
