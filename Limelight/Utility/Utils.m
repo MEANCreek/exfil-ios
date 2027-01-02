@@ -8,6 +8,10 @@
 
 #import "Utils.h"
 #import <Network/Network.h>
+#if !TARGET_OS_TV
+#import <MessageUI/MessageUI.h>
+#import "Moonlight-Swift.h"
+#endif
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -991,6 +995,9 @@ static BOOL sExfilTrackpadImageLoaded;
 #endif
 
 #if !TARGET_OS_TV
+static NSString* const ExfilReportAddress = @"exfilsupport@gmail.com";
+static void (^exfilReportMailClosed)(MFMailComposeResult result);
+
 static UIViewController* ExfilTopController(void) {
     UIWindow* found = nil;
     for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
@@ -1025,7 +1032,7 @@ static UIViewController* ExfilTopController(void) {
     return ExfilReportRedact([lines componentsJoinedByString:@"\n"]);
 }
 
-/// The share sheet with the report as a text file
+/// An email to us with the report attached, or the share sheet where Mail isn't set up
 + (void) exfilShareReport:(NSString*)header done:(void (^)(void))done {
     void (^finish)(void) = ^{ if (done != nil) done(); };
     UIViewController* from = ExfilTopController();
@@ -1037,7 +1044,34 @@ static UIViewController* ExfilTopController(void) {
         finish();
         return;
     }
-    UIActivityViewController* share = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+    if (![MFMailComposeViewController canSendMail]) {
+        [Utils exfilShareReportFile:file from:from finish:finish];
+        return;
+    }
+    MFMailComposeViewController* mail = [[MFMailComposeViewController alloc] init];
+    mail.mailComposeDelegate = (id<MFMailComposeViewControllerDelegate>)self;
+    [mail setToRecipients:@[ExfilReportAddress]];
+    [mail setSubject:[NSString stringWithFormat:@"Exfil report: %@", [header componentsSeparatedByString:@"\n"].firstObject]];
+    [mail setMessageBody:@"What were you doing when it happened?\n\n\n" isHTML:NO];
+    [mail addAttachmentData:[text dataUsingEncoding:NSUTF8StringEncoding] mimeType:@"text/plain" fileName:file.lastPathComponent];
+    exfilReportMailClosed = ^(MFMailComposeResult result) {
+        if (result == MFMailComposeResultFailed) [Utils exfilShareReportFile:file from:from finish:finish];
+        else finish();
+    };
+    [from presentViewController:mail animated:YES completion:nil];
+}
+
++ (void) mailComposeController:(MFMailComposeViewController*)mail didFinishWithResult:(MFMailComposeResult)result error:(NSError*)error {
+    if (error != nil) Log(LOG_E, @"Couldn't email the report: %@", error);
+    void (^closed)(MFMailComposeResult) = exfilReportMailClosed;
+    exfilReportMailClosed = nil;
+    [mail dismissViewControllerAnimated:YES completion:^{ if (closed != nil) closed(result); }];
+}
+
++ (void) exfilShareReportFile:(NSURL*)file from:(UIViewController*)from finish:(void (^)(void))finish {
+    // The text says where to send it, as the sheet can't fill in an address
+    NSString* to = [NSString stringWithFormat:@"Exfil report, for %@", ExfilReportAddress];
+    UIActivityViewController* share = [[UIActivityViewController alloc] initWithActivityItems:@[to, file] applicationActivities:nil];
     share.popoverPresentationController.sourceView = from.view;
     share.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(from.view.bounds), CGRectGetMidY(from.view.bounds), 1, 1);
     share.popoverPresentationController.permittedArrowDirections = 0;
