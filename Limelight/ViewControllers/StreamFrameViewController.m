@@ -268,6 +268,115 @@ static NSString* ExfilLayoutName(NSInteger role) {
 
 static NSString* const kExfilLayoutKey = @"ExfilCombatLayout";
 
+#pragma mark Places that hold on every screen size
+//
+// A place is {"x", "y" (the middle, as fractions of the screen), "s" (size)} plus the
+// screen it was made on: "w", "h" and its safe edges "l", "t", "r", "b". On another
+// screen (the Duo folded, a smaller iPad window) it keeps its real distance from the
+// edge it's nearest to, as the built-in controls do; only the middle of the screen
+// stretches or shrinks. (Stash buttons are drawn smaller there, and closer to match.) "others" holds the places made on other screens.
+
+static NSMutableDictionary* ExfilStamp(NSDictionary* place, CGSize size, UIEdgeInsets safe) {
+    NSMutableDictionary* stamped = [(place ?: @{}) mutableCopy];
+    [stamped addEntriesFromDictionary:@{ @"w": @(size.width), @"h": @(size.height),
+        @"l": @(safe.left), @"t": @(safe.top), @"r": @(safe.right), @"b": @(safe.bottom) }];
+    return stamped;
+}
+
+static BOOL ExfilMadeOn(NSDictionary* place, CGSize size) {
+    return fabs([place[@"w"] doubleValue] - size.width) < 1 && fabs([place[@"h"] doubleValue] - size.height) < 1;
+}
+
+/// The largest screen this device has streamed on (on a Duo that's the open one), as it
+/// is sideways. One only seen upright so far is turned, its side edges taken to be clear.
+static NSDictionary* ExfilLargestScreen(CGSize size, UIEdgeInsets safe) {
+    static NSString* const key = @"ExfilLayoutScreen";
+    NSUserDefaults* d = [NSUserDefaults standardUserDefaults];
+    NSDictionary* largest = [d dictionaryForKey:key];
+    double area = [largest[@"w"] doubleValue] * [largest[@"h"] doubleValue];
+    BOOL upright = size.height > size.width;
+    BOOL known = !upright && largest[@"turned"] != nil && ExfilMadeOn(largest, size);   // now seen sideways
+    if (size.width > 0 && size.height > 0 && (known || size.width * size.height > area * 1.02)) {
+        NSMutableDictionary* seen = upright ? ExfilStamp(@{ @"turned": @YES }, CGSizeMake(size.height, size.width), UIEdgeInsetsMake(0, 0, safe.bottom, 0))
+            : ExfilStamp(nil, size, safe);
+        largest = seen;
+        [d setObject:largest forKey:key];
+    }
+    return largest;
+}
+
+/// How big buttons are drawn on a screen: 1 on the largest one, smaller on smaller ones
+static CGFloat ExfilScreenScale(CGSize size, NSDictionary* largest) {
+    if (largest == nil) return 1;
+    CGFloat w = [largest[@"w"] doubleValue], h = [largest[@"h"] doubleValue];
+    if (w <= 0 || h <= 0 || size.width <= 0 || size.height <= 0) return 1;
+    return MIN(1, MIN(MAX(size.width, size.height) / MAX(w, h), MIN(size.width, size.height) / MIN(w, h)));
+}
+
+/// Places saved before the screen was are taken to be made on the largest one
+static NSDictionary* ExfilStampOld(NSDictionary* place, CGSize size, UIEdgeInsets safe) {
+    if (place[@"w"] != nil) return place;
+    NSDictionary* largest = ExfilLargestScreen(size, safe);
+    if (largest == nil || ExfilMadeOn(largest, size)) return ExfilStamp(place, size, safe);
+    NSMutableDictionary* stamped = [place mutableCopy];
+    [stamped addEntriesFromDictionary:largest];
+    [stamped removeObjectForKey:@"turned"];
+    return stamped;
+}
+
+/// One direction: `p` on a screen `from` long with edges a and b, moved to one `to` long
+/// where things are `k` times the size
+static CGFloat ExfilMoveAlong(CGFloat p, CGFloat from, CGFloat a, CGFloat b, CGFloat to, CGFloat a2, CGFloat b2, CGFloat k) {
+    a = MAX(a, 12); b = MAX(b, 12); a2 = MAX(a2, 12); b2 = MAX(b2, 12);
+    CGFloat room = from - a - b, room2 = to - a2 - b2;
+    if (room <= 0 || room2 <= 0 || k <= 0) return from > 0 ? p / from * to : p;
+    CGFloat d = p - a, edge = MIN(room, room2 / k) / 3;
+    if (d <= edge) return a2 + d * k;
+    if (d >= room - edge) return a2 + room2 - (room - d) * k;
+    return a2 + edge * k + (d - edge) * (room2 - 2 * edge * k) / (room - 2 * edge);
+}
+
+/// `saved` as it is on this screen: "x" and "y" are fractions of it, and "exact" is set
+/// if it was made here. Nil if it was never moved. `shrinks` is for things drawn at
+/// ExfilScreenScale: the space around them shrinks as they do.
+static NSDictionary* ExfilPlaceHere(NSDictionary* saved, CGSize size, UIEdgeInsets safe, BOOL shrinks) {
+    if (saved[@"x"] == nil || size.width <= 0 || size.height <= 0) return nil;
+    NSDictionary* spot = ExfilStampOld(saved, size, safe);
+    if (!ExfilMadeOn(spot, size)) {
+        for (NSDictionary* other in saved[@"others"]) if (ExfilMadeOn(other, size)) { spot = other; break; }
+    }
+    CGFloat w = [spot[@"w"] doubleValue], h = [spot[@"h"] doubleValue], k = 1;
+    if (shrinks) {
+        NSDictionary* largest = ExfilLargestScreen(size, safe);
+        k = ExfilScreenScale(size, largest) / ExfilScreenScale(CGSizeMake(w, h), largest);
+    }
+    CGFloat x = ExfilMoveAlong([spot[@"x"] doubleValue] * w, w, [spot[@"l"] doubleValue], [spot[@"r"] doubleValue], size.width, safe.left, safe.right, k);
+    CGFloat y = ExfilMoveAlong([spot[@"y"] doubleValue] * h, h, [spot[@"t"] doubleValue], [spot[@"b"] doubleValue], size.height, safe.top, safe.bottom, k);
+    return @{ @"x": @(x / size.width), @"y": @(y / size.height), @"s": spot[@"s"] ?: @1, @"exact": @(ExfilMadeOn(spot, size)) };
+}
+
+/// `saved` with a new place on this screen; the ones made on other screens stay
+static NSDictionary* ExfilPlaceSet(NSDictionary* saved, CGPoint center, CGFloat scale, CGSize size, UIEdgeInsets safe) {
+    NSMutableDictionary* place = ExfilStamp(@{ @"x": @(center.x / size.width), @"y": @(center.y / size.height), @"s": @(scale) }, size, safe);
+    NSMutableArray* others = [NSMutableArray array];
+    if (saved[@"x"] != nil) {
+        NSMutableDictionary* last = [ExfilStampOld(saved, size, safe) mutableCopy];
+        [last removeObjectForKey:@"others"];
+        for (NSDictionary* other in [@[last] arrayByAddingObjectsFromArray:saved[@"others"] ?: @[]]) {
+            if (!ExfilMadeOn(other, size) && others.count < 7) [others addObject:other];
+        }
+    }
+    if (others.count > 0) place[@"others"] = others;
+    return place;
+}
+
+/// The middle of something `box` big at a place on this screen, kept fully on it
+static CGPoint ExfilPlaceCenter(NSDictionary* here, CGSize screen, CGSize box) {
+    CGFloat x = [here[@"x"] doubleValue] * screen.width, y = [here[@"y"] doubleValue] * screen.height;
+    return CGPointMake(MAX(box.width / 2, MIN(x, screen.width - box.width / 2)),
+                       MAX(box.height / 2, MIN(y, screen.height - box.height / 2)));
+}
+
 static NSString* ExfilBindingKey(NSInteger role) { return [NSString stringWithFormat:@"ExfilBind-%@", ExfilRoleName(role)]; }
 
 static NSDictionary* ExfilBinding(NSInteger role) {
@@ -406,7 +515,7 @@ static const int kExfilMiddleCode = -1;   // among the key codes: the middle mou
     UIImageView* _adsLock;
     ExfilHeldButtons* _held;                       // what the small buttons hold down, by touch
 
-    // Custom layout: role name -> {x, y (fractions of the screen), s (size scale)}
+    // Custom layout: role name -> its place (see ExfilPlaceHere)
     NSMutableDictionary<NSString*, NSDictionary*>* _layout;
     NSMutableDictionary<NSNumber*, NSNumber*>* _baseRadius;
     UIButton* _keyButton;
@@ -656,10 +765,8 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
     // Your layout: saved positions and sizes override the defaults
     for (NSNumber* role in _buttons) {
         [self applySizeForRole:role.integerValue];
-        NSDictionary* saved = _layout[ExfilLayoutName(role.integerValue)];
-        if (saved[@"x"] != nil) {
-            _buttons[role].center = CGPointMake([saved[@"x"] doubleValue] * W, [saved[@"y"] doubleValue] * H);
-        }
+        NSDictionary* here = ExfilPlaceHere(_layout[ExfilLayoutName(role.integerValue)], self.bounds.size, safe, NO);
+        if (here != nil) _buttons[role].center = ExfilPlaceCenter(here, self.bounds.size, _buttons[role].bounds.size);
     }
     [self applySizeForRole:ExfilRoleStick];
 
@@ -681,9 +788,9 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
 // Where the joystick waits when nobody is touching it
 - (void) restStick {
     UIEdgeInsets safe = self.safeAreaInsets;
-    NSDictionary* saved = _layout[ExfilLayoutName(ExfilRoleStick)];
-    if (saved[@"x"] != nil) {
-        _stickCenter = CGPointMake([saved[@"x"] doubleValue] * self.bounds.size.width, [saved[@"y"] doubleValue] * self.bounds.size.height);
+    NSDictionary* here = ExfilPlaceHere(_layout[ExfilLayoutName(ExfilRoleStick)], self.bounds.size, safe, NO);
+    if (here != nil) {
+        _stickCenter = ExfilPlaceCenter(here, self.bounds.size, _stickBase.bounds.size);
     } else {
         _stickCenter = CGPointMake(MAX(safe.left, 12) + 150, self.bounds.size.height - MAX(safe.bottom, 12) - 150);
     }
@@ -1188,7 +1295,7 @@ static const CGFloat kStickRadius = 72;   // default joystick radius (scaled by 
     CGFloat r = view.bounds.size.width / 2;
     CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
     CGPoint c = CGPointMake(MIN(MAX(p.x + _dragOffset.x, r), W - r), MIN(MAX(p.y + _dragOffset.y, r), H - r));
-    NSMutableDictionary* entry = [(_layout[ExfilLayoutName(_selected)] ?: @{}) mutableCopy];
+    NSMutableDictionary* entry = ExfilStamp(_layout[ExfilLayoutName(_selected)], self.bounds.size, self.safeAreaInsets);
     entry[@"x"] = @(c.x / W);
     entry[@"y"] = @(c.y / H);
     _layout[ExfilLayoutName(_selected)] = entry;
@@ -2916,8 +3023,8 @@ static BOOL ExfilIsModifierVK(short vk) { return vk == 0xA0 || vk == 0xA2 || vk 
 //
 // Your own buttons over the stash: R (rotate) to start with, and any more you
 // add. In the editor every button, the scroll strip and the TAB button can be
-// moved and resized. Buttons are [{"id", "binding", "label" (optional)}]; places
-// are id -> {"x", "y" (the middle, as fractions of the screen), "s" (size)}.
+// moved and resized. Buttons are [{"id", "binding", "label" (optional)}]; the layout
+// is id -> its place (see ExfilPlaceHere), remembered for each screen it's changed on.
 
 static NSString* const kExfilStashButtonsKey = @"ExfilStashButtons";
 static NSString* const kExfilStashLayoutKey = @"ExfilStashLayout";
@@ -2930,15 +3037,48 @@ static NSArray<NSDictionary*>* ExfilStashButtons(void) {
     return saved ?: @[@{ @"id": @"stash", @"binding": ExfilBinding(ExfilRoleStash) }];
 }
 
-static NSDictionary* ExfilStashPlace(NSString* identifier) {
-    return [[NSUserDefaults standardUserDefaults] dictionaryForKey:kExfilStashLayoutKey][identifier];
+/// Where you put one, on this screen; nil if it was never moved
+static NSDictionary* ExfilStashPlace(NSString* identifier, UIView* screen) {
+    NSDictionary* all = [[NSUserDefaults standardUserDefaults] dictionaryForKey:kExfilStashLayoutKey];
+    // The scroll strip and TAB keep their size
+    BOOL shrinks = ![identifier isEqualToString:kExfilStashStrip] && ![identifier isEqualToString:kExfilStashTab];
+    return ExfilPlaceHere(all[identifier], screen.bounds.size, screen.safeAreaInsets, shrinks);
 }
 
-/// The middle of something `box` big at a saved place, kept fully on screen
-static CGPoint ExfilStashCenter(NSDictionary* place, CGSize screen, CGSize box) {
-    CGFloat x = [place[@"x"] doubleValue] * screen.width, y = [place[@"y"] doubleValue] * screen.height;
-    return CGPointMake(MAX(box.width / 2, MIN(x, screen.width - box.width / 2)),
-                       MAX(box.height / 2, MIN(y, screen.height - box.height / 2)));
+/// How wide a button is on this screen, at the size you gave it: smaller on a smaller
+/// screen, but still easy to hit unless you made it smaller than that yourself
+static CGFloat ExfilStashWidth(CGFloat scale, UIView* screen) {
+    CGSize size = screen.bounds.size;
+    CGFloat full = kExfilStashButtonSize * scale;
+    return round(MAX(full * ExfilScreenScale(size, ExfilLargestScreen(size, screen.safeAreaInsets)), MIN(full, 44)));
+}
+
+/// The gap between a round button's middle and something in its way: round if it's as
+/// wide as it's tall, else a box
+static CGFloat ExfilStashGap(CGPoint c, CGRect thing) {
+    if (fabs(thing.size.width - thing.size.height) < 1) {
+        return hypot(c.x - CGRectGetMidX(thing), c.y - CGRectGetMidY(thing)) - thing.size.width / 2;
+    }
+    return hypot(MAX(0, MAX(CGRectGetMinX(thing) - c.x, c.x - CGRectGetMaxX(thing))),
+                 MAX(0, MAX(CGRectGetMinY(thing) - c.y, c.y - CGRectGetMaxY(thing))));
+}
+
+static BOOL ExfilStashIsClear(CGPoint c, CGFloat reach, NSArray<NSValue*>* things) {
+    for (NSValue* thing in things) if (ExfilStashGap(c, thing.CGRectValue) < reach) return NO;
+    return YES;
+}
+
+/// `c`, or if something is in the way there, the nearest spot that's clear
+static CGPoint ExfilStashClear(CGPoint c, CGFloat d, NSArray<NSValue*>* things, CGRect within) {
+    if (ExfilStashIsClear(c, d / 2 - 2, things)) return c;
+    CGRect room = CGRectInset(within, d / 2, d / 2);
+    for (CGFloat far = 6; far < within.size.width; far += 6) {
+        for (NSInteger i = 0; i < 24; i++) {
+            CGPoint p = CGPointMake(c.x + far * sin(i * M_PI / 12), c.y - far * cos(i * M_PI / 12));
+            if (CGRectContainsPoint(room, p) && ExfilStashIsClear(p, d / 2 + 8, things)) return p;
+        }
+    }
+    return c;
 }
 
 /// CTRL, SHIFT, ALT and Windows do nothing when tapped, so a quick tap keeps them held
@@ -2952,6 +3092,7 @@ static BOOL ExfilStashLocks(NSDictionary* binding) {
 @property (nonatomic, weak) UIView* strip;                // the scroll strip and TAB, arranged here too
 @property (nonatomic, weak) UIView* tab;
 @property (nonatomic) CGPoint home;                       // where the first button sits until it's moved
+@property (nonatomic, copy) NSArray<NSValue*>* inTheWay;  // what buttons you haven't put on this screen keep clear of
 @property (nonatomic, readonly) BOOL editing;
 @property (nonatomic, copy) BOOL (^itemHeld)(void);       // a finger is dragging an item
 @property (nonatomic, copy) void (^onToast)(NSString* text);
@@ -3058,21 +3199,65 @@ static BOOL ExfilStashLocks(NSDictionary* binding) {
     [self setNeedsLayout];
 }
 
+- (void) setInTheWay:(NSArray<NSValue*>*)inTheWay {
+    if ([inTheWay isEqualToArray:_inTheWay]) return;
+    _inTheWay = [inTheWay copy];
+    [self setNeedsLayout];
+}
+
+- (void) safeAreaInsetsDidChange {
+    [super safeAreaInsetsDidChange];
+    [self setNeedsLayout];
+}
+
+/// Each button's frame on this screen
+- (NSArray<NSValue*>*) frames {
+    CGSize screen = self.bounds.size;
+    CGRect within = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
+    NSMutableArray<NSValue*>* frames = [NSMutableArray array];
+    NSMutableArray<NSValue*>* column = [(_inTheWay ?: @[]) mutableCopy];
+    NSMutableArray<NSValue*>* taken = [(_inTheWay ?: @[]) mutableCopy];
+    NSMutableIndexSet* brought = [NSMutableIndexSet indexSet];
+    for (NSUInteger i = 0; i < _items.count; i++) {
+        NSDictionary* place = ExfilStashPlace(_items[i][@"id"], self);
+        CGFloat d = ExfilStashWidth(place ? [place[@"s"] doubleValue] : 1, self);
+        CGPoint c;
+        if (place == nil) {
+            // Until moved: a column from the first button, one below, one above, and so on,
+            // and beside it where a short screen has no more room
+            CGFloat step = ((i + 1) / 2) * (d + 12) * (i % 2 ? 1 : -1);
+            c = ExfilPlaceCenter(@{ @"x": @(_home.x / screen.width), @"y": @((_home.y + step) / screen.height) }, screen, CGSizeMake(d, d));
+            c = ExfilStashClear(c, d, column, within);
+        } else {
+            c = ExfilPlaceCenter(place, screen, CGSizeMake(d, d));
+        }
+        NSValue* frame = [NSValue valueWithCGRect:CGRectMake(c.x - d / 2, c.y - d / 2, d, d)];
+        [frames addObject:frame];
+        if (place == nil) [column addObject:frame];
+        if (place == nil || [place[@"exact"] boolValue]) [taken addObject:frame]; else [brought addIndex:i];
+    }
+    // Arranged on another screen: here they may need to make room for each other
+    [brought enumerateIndexesUsingBlock:^(NSUInteger i, BOOL* stop) {
+        CGRect frame = frames[i].CGRectValue;
+        CGFloat d = frame.size.width;
+        CGPoint c = ExfilStashClear(CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame)), d, taken, within);
+        frames[i] = [NSValue valueWithCGRect:CGRectMake(c.x - d / 2, c.y - d / 2, d, d)];
+        [taken addObject:frames[i]];
+    }];
+    return frames;
+}
+
 - (void) layoutSubviews {
     [super layoutSubviews];
     CGSize screen = self.bounds.size;
     if (screen.width <= 0 || screen.height <= 0) return;
+    NSArray<NSValue*>* frames = [self frames];
     for (NSUInteger i = 0; i < _keys.count; i++) {
-        NSDictionary* place = ExfilStashPlace(_items[i][@"id"]);
-        CGFloat d = round(kExfilStashButtonSize * (place ? [place[@"s"] doubleValue] : 1));
-        if (place == nil) {
-            // Until moved: a column from the first button, one below, one above, and so on
-            CGFloat step = ((i + 1) / 2) * (kExfilStashButtonSize + 12) * (i % 2 ? 1 : -1);
-            place = @{ @"x": @(_home.x / screen.width), @"y": @((_home.y + step) / screen.height) };
-        }
+        CGRect frame = frames[i].CGRectValue;
+        CGFloat d = frame.size.width;
         UIVisualEffectView* key = _keys[i];
         key.bounds = CGRectMake(0, 0, d, d);
-        key.center = ExfilStashCenter(place, screen, CGSizeMake(d, d));
+        key.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
         key.layer.cornerRadius = d / 2;
         key.alpha = [Utils exfilStashOpacity];
         UILabel* label = [key.contentView viewWithTag:900];
@@ -3289,14 +3474,35 @@ static BOOL ExfilStashLocks(NSDictionary* binding) {
 }
 
 - (CGFloat) scaleOf:(NSString*)identifier {
-    NSDictionary* place = ExfilStashPlace(identifier);
+    NSDictionary* place = ExfilStashPlace(identifier, self);
     return place ? [place[@"s"] doubleValue] : 1;
+}
+
+- (void) savePlaceOf:(NSString*)identifier at:(CGPoint)center scale:(CGFloat)scale {
+    NSDictionary* saved = [[NSUserDefaults standardUserDefaults] dictionaryForKey:kExfilStashLayoutKey][identifier];
+    [self savePlace:ExfilPlaceSet(saved, center, scale, self.bounds.size, self.safeAreaInsets) for:identifier];
+}
+
+/// Changing one thing makes this screen's layout its own: the rest stays as it's shown,
+/// rather than making room while you drag
+- (void) keepOthersThan:(NSString*)identifier {
+    NSMutableArray<NSString*>* all = [NSMutableArray arrayWithObjects:kExfilStashStrip, kExfilStashTab, nil];
+    for (NSDictionary* item in _items) [all addObject:item[@"id"]];
+    NSMutableDictionary<NSString*, NSValue*>* shown = [NSMutableDictionary dictionary];
+    for (NSString* other in all) {
+        NSDictionary* place = ExfilStashPlace(other, self);
+        CGRect frame = [self frameOf:other];
+        if (place == nil || [place[@"exact"] boolValue] || [other isEqualToString:identifier] || CGRectIsNull(frame)) continue;
+        shown[other] = [NSValue valueWithCGPoint:CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame))];
+    }
+    for (NSString* other in shown) [self savePlaceOf:other at:shown[other].CGPointValue scale:[self scaleOf:other]];
 }
 
 - (void) place:(NSString*)identifier at:(CGPoint)center scale:(CGFloat)scale {
     CGSize screen = self.bounds.size;
     if (screen.width <= 0 || screen.height <= 0) return;
-    [self savePlace:@{ @"x": @(center.x / screen.width), @"y": @(center.y / screen.height), @"s": @(scale) } for:identifier];
+    [self keepOthersThan:identifier];
+    [self savePlaceOf:identifier at:center scale:scale];
     if ([self isExtra:identifier] && self.onPlaced) self.onPlaced();
     [self setNeedsLayout];
     [self layoutIfNeeded];
@@ -3351,7 +3557,7 @@ static BOOL ExfilStashLocks(NSDictionary* binding) {
     CGPoint c = CGPointMake(MAX(box.width / 2, MIN(p.x + _grab.x, screen.width - box.width / 2)),
                             MAX(box.height / 2, MIN(p.y + _grab.y, screen.height - box.height / 2)));
     // A tap that only wobbles selects without moving
-    if (ExfilStashPlace(_selected) == nil && hypot(c.x - CGRectGetMidX(frame), c.y - CGRectGetMidY(frame)) < 4) return;
+    if (![ExfilStashPlace(_selected, self)[@"exact"] boolValue] && hypot(c.x - CGRectGetMidX(frame), c.y - CGRectGetMidY(frame)) < 4) return;
     [self place:_selected at:c scale:[self scaleOf:_selected]];
 }
 
@@ -6257,6 +6463,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
 - (void) viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     _linkView.contentRect = [self exfilStreamRect];
+    ExfilLargestScreen(self.view.bounds.size, self.view.safeAreaInsets);   // also seen upright
     [self exfilPlaceTab];
     [self layoutExfilTray];
     [self exfilSyncStash];
@@ -6328,7 +6535,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
     [_exfilTray layoutIfNeeded];
     [self exfilRefitPicture];
     CGRect slot = shown ? [self.view convertRect:_exfilTray.scrollSlot fromView:_exfilTray] : CGRectZero;
-    NSDictionary* place = CGRectIsEmpty(slot) ? ExfilStashPlace(kExfilStashStrip) : nil;
+    NSDictionary* place = CGRectIsEmpty(slot) ? ExfilStashPlace(kExfilStashStrip, self.view) : nil;
     if (_exfilStripTrailing != nil) {
         CGFloat trailing = -10, height = ((NSNumber*)@[@150, @210, @290][[Utils exfilStripLength]]).doubleValue, centerY = -30;
         // Not taller than the room between the top and the control bar
@@ -6342,7 +6549,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         } else if (place != nil) {
             // Where you put it, at the size you gave it
             height = MIN(MAX(120, height * [place[@"s"] doubleValue]), size.height - 16);
-            CGPoint c = ExfilStashCenter(place, size, CGSizeMake(40, height));
+            CGPoint c = ExfilPlaceCenter(place, size, CGSizeMake(40, height));
             trailing = c.x + 20 - size.width;
             centerY = c.y - (size.height - (shown ? h + safeBottom : 0)) / 2;
             left = NO;
@@ -6590,6 +6797,12 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
     return _exfilCombat != nil ? _exfilInventory : !_exfilHidden;
 }
 
+/// Where a view is laid out, whatever it's being moved or scaled to right now
+- (CGRect) exfilRestingFrameOf:(UIView*)view {
+    CGSize size = view.bounds.size;
+    return CGRectMake(view.center.x - size.width * view.layer.anchorPoint.x, view.center.y - size.height * view.layer.anchorPoint.y, size.width, size.height);
+}
+
 - (void) exfilSyncStash {
     if (![self exfilStashWanted]) {
         [self exfilRemoveStash];
@@ -6598,7 +6811,7 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
     if (_exfilStash == nil) [self exfilAddStash];
     _exfilStash.tab = _exfilBackToCombat;
     if (!CGRectEqualToRect(_exfilStash.frame, self.view.bounds)) _exfilStash.frame = self.view.bounds;
-    CGFloat size = kExfilStashButtonSize;
+    CGFloat size = ExfilStashWidth(1, self.view);
     CGRect bounds = self.view.bounds;
     UIEdgeInsets safe = self.view.safeAreaInsets;
     CGFloat x = [Utils exfilStripSide] == 1 ? bounds.size.width - MAX(16, safe.right + 6) - size : MAX(16, safe.left + 6);
@@ -6609,6 +6822,12 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
         if (CGRectGetMaxY(frame) > bounds.size.height - safe.bottom - 8) frame.origin.y = CGRectGetMinY(tab) - 14 - size;
     }
     _exfilStash.home = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+    NSMutableArray<NSValue*>* inTheWay = [NSMutableArray array];
+    if (!CGRectIsNull(tab)) [inTheWay addObject:[NSValue valueWithCGRect:tab]];
+    if (!_exfilScrollStrip.hidden) [inTheWay addObject:[NSValue valueWithCGRect:[self exfilRestingFrameOf:_exfilScrollStrip]]];
+    // The control bar's place, also while it's hidden, so nothing shifts as it comes and goes
+    if (_exfilDock.bounds.size.width > 0) [inTheWay addObject:[NSValue valueWithCGRect:[self exfilRestingFrameOf:_exfilDock]]];
+    _exfilStash.inTheWay = inTheWay;
     [self exfilUpdateLayoutButton];
 }
 
@@ -6690,10 +6909,10 @@ static NSString* ExfilFindPC(NSString* current, NSArray<NSString*>* others) {
 - (void) exfilPlaceTab {
     if (_exfilBackToCombat == nil || _exfilCombat == nil) return;
     CGRect frame = [self.view convertRect:[_exfilCombat tabButtonFrame] fromView:_exfilCombat];
-    NSDictionary* place = ExfilStashPlace(kExfilStashTab);
+    NSDictionary* place = ExfilStashPlace(kExfilStashTab, self.view);
     if (place != nil) {
         CGFloat d = frame.size.width * [place[@"s"] doubleValue];
-        CGPoint c = ExfilStashCenter(place, self.view.bounds.size, CGSizeMake(d, d));
+        CGPoint c = ExfilPlaceCenter(place, self.view.bounds.size, CGSizeMake(d, d));
         frame = CGRectMake(c.x - d / 2, c.y - d / 2, d, d);
     }
     if (CGRectEqualToRect(_exfilBackToCombat.frame, frame)) return;
